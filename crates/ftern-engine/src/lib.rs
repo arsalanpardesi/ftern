@@ -1,0 +1,19 @@
+//! The ftern engine (spec 06): model data, the native evaluator, versions and scenarios,
+//! writeback, recalculation, queries and explanations.
+
+pub mod data;
+pub mod engine;
+pub mod eval;
+pub mod finance;
+pub mod fx;
+pub mod query;
+pub mod value;
+
+pub use data::Member;
+pub use engine::{CellChange, CheckResult, Engine, RecalcReport, Settings, SpreadBy, VersionInfo, WriteMode, WriteOutcome, WriteReq};
+pub use eval::{Bind, Ctx};
+pub use query::{ExplainNode, QRow, QueryResult};
+pub use value::Val;
+
+#[cfg(test)]
+mod tests;

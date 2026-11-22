@@ -1,0 +1,5 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Actual", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "120"}}
+{"verb": "write", "args": {"version": "Actual", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "9"}}
+{"verb": "run", "args": {"operator": "pvm_v1", "args": {"volume": "Units", "rate": "Price", "left": "Actual", "right": "Budget", "mix": "Product", "filter": {"Time": "2026-01"}}}, "expect": {"ok": true, "summary": {"volume": "200 USD", "rate": "-100 USD", "cross": "-20 USD", "total": "80 USD", "identity_ok": true}}}

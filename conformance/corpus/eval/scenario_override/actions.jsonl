@@ -1,0 +1,5 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Upside", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "12"}}
+{"verb": "query", "args": {"query": "query Revenue where Product = Product.Widget and Time = @2026-01", "versions": ["Upside"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/Revenue", "1200.00 USD"]]}}
+{"verb": "query", "args": {"query": "query Revenue where Product = Product.Widget and Time = @2026-01", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/Revenue", "1000.00 USD"]]}}

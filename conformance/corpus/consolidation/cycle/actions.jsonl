@@ -1,0 +1,2 @@
+{"verb": "data", "args": {"kind": "ownership", "edges": [{"parent": "US", "child": "UK", "economic": "0.6", "valid_from": "2020-01-01", "valid_to": "2030-01-01"}, {"parent": "UK", "child": "US", "economic": "0.1", "valid_from": "2020-01-01", "valid_to": "2030-01-01"}]}}
+{"verb": "run", "args": {"operator": "consolidate_v1", "args": {"group": "US", "period": "2025-02", "currency": "USD", "books": {"US": "US.mgmt", "UK": "UK.mgmt"}}}, "expect": {"ok": false, "code": "FTERN_CYCLE"}}

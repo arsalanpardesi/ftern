@@ -1,0 +1,4 @@
+id = "ledger.statements"
+spec = "0.3"
+description = "TB balances; BS identity; both cash flow methods = \u0394cash (spec 08, 10)."
+model = "../../../models/ledger"

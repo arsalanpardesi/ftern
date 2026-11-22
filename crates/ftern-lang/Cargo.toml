@@ -1,0 +1,12 @@
+[package]
+name = "ftern-lang"
+description = "The Tern language: lexer, parser, checker (spec 05)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ftern-types.workspace = true

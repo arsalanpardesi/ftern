@@ -1,0 +1,4 @@
+id = "consolidation.nci"
+spec = "0.3"
+description = "80% subsidiary: NCI = 20% \u00d7 translated equity 1690 = 338 (spec 12 \u00a76)."
+model = "../../../models/ledger"

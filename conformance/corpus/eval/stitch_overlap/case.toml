@@ -1,0 +1,4 @@
+id = "eval.stitch_overlap"
+spec = "0.3"
+description = "Forecast values in actual periods are overlapped, not added (spec 09 \u00a73)."
+model = "../../../models/basic"

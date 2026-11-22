@@ -1,0 +1,4 @@
+id = "currency.translate"
+spec = "0.3"
+description = "NA 1300\u00d71.30 \u2212 equity 1000\u00d71.20 \u2212 NI (200\u00d71.25 + 100\u00d71.27) = CTA 113 (spec 11 \u00a75)."
+model = "../../../models/ledger"

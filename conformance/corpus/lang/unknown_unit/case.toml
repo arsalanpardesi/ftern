@@ -1,0 +1,4 @@
+id = "lang.unknown_unit"
+spec = "0.3"
+description = "Units must be declared (spec 03 \u00a74)."
+expect_model_error = "FTERN_UNIT"

@@ -1,0 +1,4 @@
+id = "lang.sum_intensive"
+spec = "0.3"
+description = "Prices do not add (spec 05 \u00a76.3)."
+expect_model_error = "FTERN_AGGREGATE"

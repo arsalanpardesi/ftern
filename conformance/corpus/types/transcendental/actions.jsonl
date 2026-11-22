@@ -1,0 +1,1 @@
+{"verb": "query", "args": {"query": "query sqrt(2) as a, exp(1) as b, ln(10) as c, pow(1.21, 0.5) as d", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/a", "1.414213562373095049"], ["/detail/first_page/0/b", "2.718281828459045235"], ["/detail/first_page/0/c", "2.302585092994045684"], ["/detail/first_page/0/d", "1.100000000000000000"]]}}

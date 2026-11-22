@@ -1,0 +1,4 @@
+id = "types.largest_remainder"
+spec = "0.3"
+description = "Thirds keep the cent; ties go to the first key (spec 03 \u00a72.1)."
+model = "../../../models/basic"

@@ -1,0 +1,4 @@
+id = "eval.required_missing"
+spec = "0.3"
+description = "A required input with no value is an error, not zero (spec 03 \u00a77)."
+model = "../../../models/basic"

@@ -1,0 +1,4 @@
+id = "lang.cycle"
+spec = "0.3"
+description = "Same-period cycles are errors outside solve blocks (spec 05 \u00a79)."
+expect_model_error = "FTERN_CYCLE"

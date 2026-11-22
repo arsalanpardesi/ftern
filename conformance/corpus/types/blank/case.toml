@@ -1,0 +1,4 @@
+id = "types.blank"
+spec = "0.3"
+description = "Blank acts as 0 in + and propagates through * (spec 03 \u00a77)."
+model = "../../../models/basic"

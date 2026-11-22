@@ -1,0 +1,4 @@
+id = "statements.three_statement_plan"
+spec = "0.3"
+description = "Plan postings make the plan balance sheet balance by construction (spec 10 \u00a74)."
+model = "../../../../examples/three_statement"

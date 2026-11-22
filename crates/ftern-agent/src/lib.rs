@@ -1,0 +1,528 @@
+//! The agent interface (spec 15): one entry point, `Agent::call(verb, args)`, used by MCP,
+//! the CLI and the conformance corpus. Every reply is an envelope: summary first, paged
+//! detail, citations, and structured errors with a fix (spec 16).
+
+pub mod conformance;
+pub mod guard;
+pub mod mcp;
+
+use ftern::json::*;
+use ftern::{OPERATORS, Workspace, entry_from_json};
+use ftern_engine::{Member, SpreadBy, Val, WriteMode, WriteReq};
+use ftern_lang::print::expr_text;
+use ftern_types::{Code, Error, Result};
+use serde_json::{Map, Value as J, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const PAGE_ROWS: usize = 50;
+
+pub const VERBS: &[(&str, &str, bool)] = &[
+    (
+        "orient",
+        "Workspace overview: model, dimensions, versions, measures, statements, operators.",
+        false,
+    ),
+    ("describe", "One object in full: a measure, input, metric, dimension or version.", false),
+    ("members", "Search a dimension's members (paged).", false),
+    ("query", "Run a Tern query; summary plus a first page of rows.", false),
+    ("explain", "Cell lineage tree with formulas and contributions.", false),
+    ("run", "Run an operator by name with arguments.", true),
+    ("detail", "Page through a run's detail rows.", false),
+    ("lineage", "Lineage rows of a run.", false),
+    ("write", "Write inputs (set, spread, adjust, clear, breakback). Use dry_run first.", true),
+    ("hold", "Hold or release input cells from spreading.", true),
+    ("post", "Post journal entries (all or none). dry_run validates only.", true),
+    ("version", "Create or lock a version.", true),
+    ("model_check", "Type-check proposed Tern source and evaluate it on a scratch copy.", false),
+    ("model_apply", "Load a model change that passed model_check.", true),
+    (
+        "data",
+        "Load reference data: members, relation rows, rates, ownership, account maps, period status.",
+        true,
+    ),
+    ("sql", "One guarded read-only SELECT.", false),
+    ("verify", "Recompute the audit chain and row hashes.", false),
+    ("tools", "This catalog.", false),
+];
+
+pub const USAGE_GUIDE: &str = "ftern is an exact finance engine. Loop: orient → describe → query/run → explain → (write with dry_run first) → write. \
+Rules: (1) blank is not zero; (2) an amount is never copied across a dimension it lacks; (3) statement amounts are presentation sign and variance is left − right (use favorable_variance for good/bad); \
+(4) read the summary first, page detail only if needed; (5) quote every number with its run_id or query and version, exactly as returned with currency. \
+If identity_ok is false or status is break, say so first.";
+
+pub struct Agent {
+    pub ws: Workspace,
+    pub read_only: bool,
+    checked: BTreeSet<String>,
+}
+
+fn err_json(e: &Error) -> J {
+    let mut at = Map::new();
+    for (k, v) in [
+        ("file", e.at.file.clone()),
+        ("measure", e.at.measure.clone()),
+        ("version", e.at.version.clone()),
+        ("entry", e.at.entry.clone()),
+        ("run", e.at.run.clone()),
+    ] {
+        if let Some(v) = v {
+            at.insert(k.into(), J::String(v));
+        }
+    }
+    if let Some(l) = e.at.line {
+        at.insert("line".into(), json!(l));
+    }
+    if let Some(c) = e.at.col {
+        at.insert("col".into(), json!(c));
+    }
+    json!({
+        "code": e.code.as_str(),
+        "message": e.message,
+        "at": at,
+        "cells": e.cells,
+        "fix": e.fix,
+        "spec_version": ftern_types::SPEC_VERSION,
+    })
+}
+
+fn files_of(a: &J) -> Result<Vec<(String, String)>> {
+    let mut out = vec![];
+    for f in a
+        .get("files")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| Error::new(Code::Type, "`files` must be a list of {path, content}"))?
+    {
+        out.push((s(f, "path")?.to_string(), s(f, "content")?.to_string()));
+    }
+    Ok(out)
+}
+
+impl Agent {
+    pub fn new(ws: Workspace, read_only: bool) -> Agent {
+        Agent {
+            ws,
+            read_only,
+            checked: BTreeSet::new(),
+        }
+    }
+
+    /// The single entry point (spec 15 §2).
+    pub fn call(&mut self, verb: &str, args: &J) -> J {
+        let writes = VERBS.iter().find(|v| v.0 == verb).map(|v| v.2);
+        let res = match writes {
+            None => Err(Error::new(Code::Name, format!("unknown verb {verb}")).fix("Call `tools` for the catalog.")),
+            Some(w) => {
+                // A writing verb is allowed read-only only when it cannot write: a dry run, or an
+                // operator run that neither posts nor stores plan entries.
+                let effective_write = w && !(matches!(verb, "write" | "post") && b(args, "dry_run")) && !(verb == "run" && is_read_only_op(args));
+                if self.read_only && effective_write {
+                    Err(Error::new(Code::Guard, format!("{verb} is not allowed: the server is read-only"))
+                        .fix("Use dry_run: true, or ask the user to start the server without --read-only."))
+                } else {
+                    self.dispatch(verb, args)
+                }
+            }
+        };
+        match res {
+            Ok(mut v) => {
+                if let J::Object(m) = &mut v {
+                    let mut out = Map::new();
+                    out.insert("ok".into(), J::Bool(true));
+                    out.insert("verb".into(), J::String(verb.into()));
+                    out.extend(std::mem::take(m));
+                    J::Object(out)
+                } else {
+                    json!({"ok": true, "verb": verb, "result": v})
+                }
+            }
+            Err(e) => json!({"ok": false, "verb": verb, "error": err_json(&e)}),
+        }
+    }
+
+    fn dispatch(&mut self, verb: &str, a: &J) -> Result<J> {
+        match verb {
+            "tools" => Ok(json!({
+                "verbs": VERBS.iter().map(|(n, d, w)| json!({"name": n, "description": d, "writes": w})).collect::<Vec<_>>(),
+                "operators": OPERATORS.iter().map(|(n, id, ex)| json!({"name": n, "identity": id, "example": serde_json::from_str::<J>(ex).unwrap_or(J::Null)})).collect::<Vec<_>>(),
+                "guide": USAGE_GUIDE,
+                "spec_version": ftern_types::SPEC_VERSION,
+            })),
+            "orient" => self.orient(),
+            "describe" => self.describe(s(a, "name")?),
+            "members" => {
+                let e = self.ws.engine()?;
+                let dn = s(a, "dim")?;
+                let d = e.data.dim(dn).ok_or_else(|| Error::new(Code::Name, format!("unknown dimension {dn}")))?;
+                let q = so(a, "search").unwrap_or("").to_lowercase();
+                let off = a.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let lim = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(PAGE_ROWS as u64).min(500) as usize;
+                let hits: Vec<J> = d
+                    .members
+                    .iter()
+                    .filter(|m| q.is_empty() || m.key.to_lowercase().contains(&q) || m.name.to_lowercase().contains(&q))
+                    .skip(off)
+                    .take(lim)
+                    .map(|m| json!({"key": m.key, "name": m.name, "attrs": m.attrs.iter().map(|(k, v)| (k.clone(), J::String(e.display_val(v)))).collect::<Map<_, _>>()}))
+                    .collect();
+                Ok(json!({"dim": dn, "total": d.len(), "members": hits}))
+            }
+            "query" => {
+                let versions: Vec<String> = a
+                    .get("versions")
+                    .and_then(|v| v.as_array())
+                    .map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let page = a.get("page_rows").and_then(|v| v.as_u64()).unwrap_or(PAGE_ROWS as u64) as usize;
+                let e = self.ws.engine()?;
+                let q = e.query(s(a, "query")?, &versions)?;
+                let body = query_json(&q, page, e);
+                let vs: BTreeSet<&String> = q.rows.iter().map(|r| &r.version).collect();
+                Ok(
+                    json!({"summary": {"rows": q.rows.len(), "versions": vs}, "detail": body, "cite": {"query": s(a, "query")?, "model_hash": self.ws.model_hash}}),
+                )
+            }
+            "explain" => {
+                let e = self.ws.engine()?;
+                let depth = a.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+                let maxc = a.get("max_children").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+                let version = so(a, "version").map(String::from).or_else(|| e.default_version()).unwrap_or_default();
+                let x = e.explain(s(a, "measure")?, &version, &map_ss(a, "cell"), depth, maxc)?;
+                Ok(json!({"summary": {"value": e.display_val(&x.value), "version": version}, "tree": explain_json(&x, e)}))
+            }
+            "run" => {
+                let op = s(a, "operator")?;
+                let args = a.get("args").cloned().unwrap_or(json!({}));
+                let (id, r) = self.ws.run(op, &args)?;
+                let mut out = run_json(&r, &id, PAGE_ROWS);
+                if let J::Object(m) = &mut out {
+                    m.insert("cite".into(), json!({"run_id": id, "model_hash": self.ws.model_hash}));
+                }
+                Ok(out)
+            }
+            "detail" => {
+                let off = a.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let lim = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(PAGE_ROWS as u64).min(1000) as usize;
+                let run = s(a, "run_id")?.trim_start_matches("det_");
+                Ok(json!({"rows": self.ws.run_detail(run, off, lim)?}))
+            }
+            "lineage" => Ok(json!({"rows": self.ws.lineage_of(s(a, "run_id")?, so(a, "key"))?})),
+            "write" => {
+                let mode = match so(a, "mode").unwrap_or("set") {
+                    "set" => WriteMode::Set,
+                    "spread" => WriteMode::Spread,
+                    "adjust" => WriteMode::Adjust,
+                    "clear" => WriteMode::Clear,
+                    "breakback" => WriteMode::Breakback,
+                    m => return Err(Error::new(Code::Type, format!("unknown write mode {m}"))),
+                };
+                let by = match so(a, "by").unwrap_or("even") {
+                    "even" => SpreadBy::Even,
+                    "days" => SpreadBy::Days,
+                    "current" => SpreadBy::Current,
+                    x if x.starts_with("version:") => SpreadBy::Version(x[8..].to_string()),
+                    x if x.starts_with("weights:") => SpreadBy::Weights(x[8..].to_string()),
+                    x => return Err(Error::new(Code::Type, format!("unknown spread rule {x}"))),
+                };
+                let req = WriteReq {
+                    version: s(a, "version")?.into(),
+                    target: s(a, "input").or_else(|_| s(a, "target"))?.into(),
+                    cell: map_ss(a, "cell"),
+                    value: d_opt(a, "value")?,
+                    mode,
+                    by,
+                    via: so(a, "via").map(String::from),
+                    dry_run: b(a, "dry_run"),
+                    preview: a
+                        .get("preview")
+                        .and_then(|v| v.as_array())
+                        .map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .unwrap_or_default(),
+                };
+                let out = self.ws.write(&req, so(a, "reason"))?;
+                let e = self.ws.engine()?;
+                Ok(json!({
+                    "summary": {"changed_cells": out.changes.len(), "committed": out.committed, "achieved": out.achieved.as_ref().map(|v| e.display_val(v))},
+                    "changes": out.changes.iter().take(PAGE_ROWS).map(|c| json!({"cell": c.keys.iter().cloned().collect::<BTreeMap<_, _>>(), "old": e.display_val(&c.old), "new": e.display_val(&c.new)})).collect::<Vec<_>>(),
+                    "preview": out.preview.iter().map(|(n, b, af)| json!({"measure": n, "before": e.display_val(b), "after": e.display_val(af)})).collect::<Vec<_>>(),
+                }))
+            }
+            "hold" => Ok(
+                json!({"cells": self.ws.hold(s(a, "version")?, s(a, "input")?, &map_ss(a, "cell"), a.get("held").and_then(|v| v.as_bool()).unwrap_or(true))?}),
+            ),
+            "post" => {
+                let mut entries = vec![];
+                for e in a
+                    .get("entries")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| Error::new(Code::Type, "`entries` must be a list"))?
+                {
+                    entries.push(entry_from_json(e)?);
+                }
+                if b(a, "dry_run") {
+                    let mut scratch = self.ws.ledger.clone();
+                    scratch.post_journals(entries, "dry_run")?;
+                    return Ok(json!({"summary": {"valid": true, "committed": false}}));
+                }
+                let ids = self.ws.post(entries)?;
+                Ok(json!({"summary": {"posted": ids.len(), "committed": true}, "entry_ids": ids}))
+            }
+            "version" => match s(a, "action")? {
+                "create" => {
+                    self.ws.create_version(s(a, "name")?, so(a, "kind").unwrap_or("scenario"), so(a, "parent"))?;
+                    Ok(json!({"summary": {"created": s(a, "name")?}}))
+                }
+                "lock" => Ok(json!({"summary": {"locked": s(a, "name")?, "cells": self.ws.lock_version(s(a, "name")?)?}})),
+                x => Err(Error::new(Code::Type, format!("version action must be create or lock, not {x}"))),
+            },
+            "model_check" => self.model_check(a),
+            "model_apply" => {
+                let files = files_of(a)?;
+                let h = content_hash(&files);
+                if !self.checked.contains(&h) {
+                    return Err(Error::new(Code::Guard, "model_apply needs a successful model_check of the same files first"));
+                }
+                let mh = self.ws.load_model(files)?;
+                Ok(json!({"summary": {"model_hash": mh, "applied": true}}))
+            }
+            "data" => self.data(a),
+            "sql" => {
+                let sql = s(a, "sql")?;
+                guard::validate_select(sql)?;
+                let lim = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).min(10_000) as usize;
+                let (cols, rows, more) = self.ws.store.select_guarded(sql, lim)?;
+                Ok(json!({"summary": {"rows": rows.len(), "more": more}, "columns": cols, "rows": rows}))
+            }
+            "verify" => Ok(json!({"summary": {"events": self.ws.verify()?, "ok": true}})),
+            _ => Err(Error::new(Code::Name, format!("unknown verb {verb}"))),
+        }
+    }
+
+    fn orient(&self) -> Result<J> {
+        let Some(e) = &self.ws.engine else {
+            return Ok(json!({"model": null, "hint": "No model loaded. Use model_check then model_apply, or `ftern load <dir>`."}));
+        };
+        let m = &e.model;
+        let dims: Vec<J> = e
+            .data
+            .dims
+            .iter()
+            .map(|d| json!({"name": d.name, "members": d.len(), "levels": d.levels.keys().collect::<Vec<_>>(), "time": d.is_time}))
+            .collect();
+        let cal = m.calendar();
+        let versions: Vec<J> = m
+            .version_order
+            .iter()
+            .chain(e.versions.keys().filter(|k| !m.version_order.contains(k)))
+            .map(|v| {
+                let vi = &e.versions[v];
+                json!({"name": v, "kind": vi.kind, "locked": vi.locked, "parent": vi.parent,
+                    "horizon": [cal.periods.get(vi.horizon.0).map(|p| p.key.clone()), cal.periods.get(vi.horizon.1.saturating_sub(1)).map(|p| p.key.clone())],
+                    "actuals_through": vi.actuals_through.map(|i| cal.periods[i].key.clone())})
+            })
+            .collect();
+        let nodes: Vec<J> = m
+            .node_order
+            .iter()
+            .map(|n| {
+                let ni = &m.nodes[n];
+                json!({"name": n, "kind": if ni.is_input() { "input" } else if ni.is_metric() { "metric" } else { "measure" },
+                    "type": ni.ty.vt.to_string(), "over": ftern_lang::types::shape_text(&ni.ty.shape), "class": ftern_lang::types::class_name(ni.ty.class)})
+            })
+            .collect();
+        Ok(json!({
+            "model": m.name, "pack": m.pack, "model_hash": self.ws.model_hash,
+            "dimensions": dims, "versions": versions, "nodes": nodes,
+            "statements": m.statements.keys().collect::<Vec<_>>(),
+            "books": self.ws.ledger.books.keys().collect::<Vec<_>>(),
+            "entities": self.ws.ledger.entities.keys().collect::<Vec<_>>(),
+            "journal_entries": self.ws.ledger.entries.len(),
+            "operators": OPERATORS.iter().map(|o| o.0).collect::<Vec<_>>(),
+            "guide": USAGE_GUIDE,
+        }))
+    }
+
+    fn describe(&self, name: &str) -> Result<J> {
+        let e = self.ws.engine()?;
+        let m = &e.model;
+        if let Some(ni) = m.nodes.get(name) {
+            let dependents: Vec<&String> = m.nodes.iter().filter(|(_, x)| x.deps.iter().any(|d| d.node == name)).map(|(k, _)| k).collect();
+            let deps: BTreeSet<&String> = ni.deps.iter().map(|d| &d.node).collect();
+            return Ok(
+                json!({"name": name, "kind": if ni.is_input() { "input" } else if ni.is_metric() { "metric" } else { "measure" },
+                "type": ni.ty.vt.to_string(), "over": ftern_lang::types::shape_text(&ni.ty.shape), "class": ftern_lang::types::class_name(ni.ty.class),
+                "formula": ni.expr().map(expr_text), "depends_on": deps, "used_by": dependents,
+                "solve_block": m.solve_of.get(name)}),
+            );
+        }
+        if let Some(d) = e.data.dim(name) {
+            let di = &m.dims[name];
+            return Ok(json!({"name": name, "kind": "dimension", "members": d.len(),
+                "attributes": di.attrs.iter().map(|(k, t)| (k.clone(), J::String(format!("{t:?}")))).collect::<Map<_, _>>(),
+                "levels": d.levels.iter().map(|(k, l)| (k.clone(), json!(l.values.len()))).collect::<Map<_, _>>(),
+                "sample": d.members.iter().take(20).map(|x| x.key.clone()).collect::<Vec<_>>()}));
+        }
+        if let Some(v) = e.versions.get(name) {
+            let mut chain = vec![];
+            let mut cur = v.parent.clone();
+            while let Some(p) = cur {
+                chain.push(p.clone());
+                cur = e.versions.get(&p).and_then(|x| x.parent.clone());
+            }
+            return Ok(json!({"name": name, "kind": "version", "version_kind": v.kind, "locked": v.locked, "parents": chain, "opening": v.opening}));
+        }
+        Err(Error::new(Code::Name, format!("no measure, dimension or version named {name}")))
+    }
+
+    fn model_check(&mut self, a: &J) -> Result<J> {
+        let files = files_of(a)?;
+        let cm = ftern_lang::compile(&files)?;
+        let mut changed = vec![];
+        if let Some(e) = &self.ws.engine {
+            for (n, ni) in &cm.nodes {
+                match e.model.nodes.get(n) {
+                    Some(old) if old.ty == ni.ty && old.expr().map(expr_text) == ni.expr().map(expr_text) => {}
+                    Some(old) => changed.push(json!({"name": n, "old": format!("{} over {}", old.ty.vt, ftern_lang::types::shape_text(&old.ty.shape)), "new": format!("{} over {}", ni.ty.vt, ftern_lang::types::shape_text(&ni.ty.shape))})),
+                    None => changed.push(json!({"name": n, "old": null, "new": format!("{} over {}", ni.ty.vt, ftern_lang::types::shape_text(&ni.ty.shape))})),
+                }
+            }
+            for n in e.model.nodes.keys() {
+                if !cm.nodes.contains_key(n) {
+                    changed.push(json!({"name": n, "removed": true}));
+                }
+            }
+        }
+        // Scratch evaluation on a copy of the workspace (spec 15 §4).
+        let dir = std::env::temp_dir().join(format!("ftern-check-{}-{}", std::process::id(), ftern_store::now_us()));
+        let dir_s = dir.to_string_lossy().to_string();
+        let scratch = (|| -> Result<J> {
+            self.ws.store.export(&dir_s)?;
+            let mut copy = Workspace::memory()?;
+            copy.store.import(&dir_s)?;
+            copy.reload()?;
+            copy.load_model(files.clone())?;
+            let e = copy.engine()?;
+            let unlocked: Vec<String> = e.versions.values().filter(|v| !v.locked).map(|v| v.name.clone()).collect();
+            let rep = copy.recalc(&unlocked)?;
+            Ok(
+                json!({"ok": true, "cells": rep.cells, "warnings": rep.checks.iter().map(|c| json!({"check": c.name, "version": c.version, "failed": c.failed.len()})).collect::<Vec<_>>(), "versions": unlocked}),
+            )
+        })();
+        let _ = std::fs::remove_dir_all(&dir);
+        let scratch = match scratch {
+            Ok(v) => v,
+            Err(e) => json!({"ok": false, "error": err_json(&e)}),
+        };
+        let ok = scratch.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        let h = content_hash(&files);
+        if ok {
+            self.checked.insert(h.clone());
+        }
+        Ok(
+            json!({"summary": {"compiles": true, "evaluates": ok, "changed": changed.len(), "content_hash": h}, "changed": changed, "scratch": scratch,
+            "locked_versions_unaffected": self.ws.engine.as_ref().map(|e| e.versions.values().filter(|v| v.locked).map(|v| v.name.clone()).collect::<Vec<_>>())}),
+        )
+    }
+
+    fn data(&mut self, a: &J) -> Result<J> {
+        let n = match s(a, "kind")? {
+            "members" => {
+                let mut ms = vec![];
+                for m in a.get("members").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    let key = s(&m, "key")?.to_string();
+                    ms.push(Member {
+                        name: so(&m, "name").unwrap_or(&key).to_string(),
+                        key,
+                        attrs: map_ss(&m, "attrs").into_iter().map(|(k, v)| (k, Val::text(&v))).collect(),
+                    });
+                }
+                self.ws.set_members(s(a, "dim")?, ms)?
+            }
+            "relation" => {
+                let rows: Vec<BTreeMap<String, Val>> = a
+                    .get("rows")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|r| map_ss(r, "fields").into_iter().map(|(k, v)| (k, Val::text(&v))).collect())
+                    .collect();
+                self.ws.set_relation_rows(s(a, "relation")?, rows)?
+            }
+            "rates" => self.ws.add_rate_json(a.get("rates").unwrap_or(&J::Null))?,
+            "ownership" => self.ws.add_ownership_json(a.get("edges").unwrap_or(&J::Null))?,
+            "account_map" => {
+                let mut rows = vec![];
+                for r in a.get("rows").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    rows.push(ftern_ops::ledger::AccountMapRow {
+                        book: s(&r, "book")?.into(),
+                        source: s(&r, "source")?.into(),
+                        account: s(&r, "account")?.into(),
+                    });
+                }
+                self.ws.add_account_map(rows)?
+            }
+            "trial_balance" => {
+                let mut rows = vec![];
+                for r in a.get("rows").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    rows.push((s(&r, "period")?.to_string(), s(&r, "account")?.to_string(), d(&r, "balance")?));
+                }
+                let book = s(a, "book")?.to_string();
+                // Build the entries on a scratch ledger, then post them through the workspace
+                // so they are validated, persisted and audited like any other post.
+                let mut scratch = self.ws.ledger.clone();
+                let before = scratch.entries.len();
+                scratch.load_trial_balance(&book, &rows, "tb", so(a, "suspense"))?;
+                let new: Vec<ftern_ops::Entry> = scratch.entries[before..]
+                    .iter()
+                    .cloned()
+                    .map(|mut e| {
+                        e.id = String::new();
+                        e
+                    })
+                    .collect();
+                self.ws.post(new)?.len()
+            }
+            "period_status" => {
+                let st = match s(a, "status")? {
+                    "open" => ftern_ops::PeriodStatus::Open,
+                    "soft_closed" => ftern_ops::PeriodStatus::SoftClosed,
+                    "hard_closed" => ftern_ops::PeriodStatus::HardClosed,
+                    x => return Err(Error::new(Code::Type, format!("unknown period status {x}"))),
+                };
+                self.ws.set_period_status(s(a, "book")?, s(a, "period")?, st)?;
+                1
+            }
+            x => return Err(Error::new(Code::Type, format!("unknown data kind {x}"))),
+        };
+        Ok(json!({"summary": {"rows": n}}))
+    }
+}
+
+fn is_read_only_op(a: &J) -> bool {
+    let op = so(a, "operator").unwrap_or("");
+    let args = a.get("args").cloned().unwrap_or(J::Null);
+    op != "plan_postings_v1" && !b(&args, "post")
+}
+
+fn content_hash(files: &[(String, String)]) -> String {
+    let mut s = String::new();
+    for (p, c) in files {
+        s.push_str(p);
+        s.push('\0');
+        s.push_str(c);
+        s.push('\0');
+    }
+    ftern_store::sha256_hex(&s)
+}
+
+fn explain_json(x: &ftern_engine::ExplainNode, e: &ftern_engine::Engine) -> J {
+    json!({
+        "node": x.node, "kind": x.kind, "version": x.version,
+        "cell": x.cell.iter().cloned().collect::<BTreeMap<_, _>>(),
+        "value": e.display_val(&x.value),
+        "formula": x.formula,
+        "contribution": x.contribution.as_ref().map(|v| e.display_val(v)),
+        "children": x.children.iter().map(|c| explain_json(c, e)).collect::<Vec<_>>(),
+        "more": x.more,
+    })
+}

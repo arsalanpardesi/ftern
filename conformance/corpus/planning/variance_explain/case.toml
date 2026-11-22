@@ -1,0 +1,4 @@
+id = "planning.variance_explain"
+spec = "0.3"
+description = "\u03a3 contributions = total variance (spec 09 \u00a74.1)."
+model = "../../../models/basic"

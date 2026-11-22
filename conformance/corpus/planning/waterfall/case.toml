@@ -1,0 +1,4 @@
+id = "planning.waterfall"
+spec = "0.3"
+description = "Opening + steps = close, or an identity error (spec 09 \u00a74.3)."
+model = "../../../models/basic"

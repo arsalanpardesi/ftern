@@ -1,0 +1,62 @@
+# Rust
+/target
+target/
+**/*.rs.bk
+*.pdb
+
+# Pinned security tools (scripts/install_tools.py)
+.tools/
+
+# ftern workspaces and DuckDB files created locally
+*.ftern
+*.ftern.wal
+*.duckdb
+*.duckdb.wal
+*.wal
+
+# Python bindings and tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.whl
+
+# Node / WASM bindings
+node_modules/
+pkg/
+*.node
+npm-debug.log*
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Environment and secrets (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Coverage, profiling, benchmarks
+*.profraw
+*.profdata
+lcov.info
+coverage/
+bench_work/
+flamegraph.svg
+perf.data*
+
+# Claude Code local settings
+.claude/settings.local.json

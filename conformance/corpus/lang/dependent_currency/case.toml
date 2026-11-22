@@ -1,0 +1,4 @@
+id = "lang.dependent_currency"
+spec = "0.3"
+description = "Aggregating over the dimension a currency depends on is refused (spec 05 \u00a75)."
+expect_model_error = "FTERN_CURRENCY"

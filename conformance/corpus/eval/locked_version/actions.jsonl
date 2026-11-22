@@ -1,0 +1,2 @@
+{"verb": "version", "args": {"action": "lock", "name": "Budget"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "1"}, "expect": {"ok": false, "code": "FTERN_VERSION_LOCK"}}

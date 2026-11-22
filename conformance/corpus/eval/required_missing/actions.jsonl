@@ -1,0 +1,1 @@
+{"verb": "query", "args": {"query": "query UsesRequired where Product = Product.Widget", "versions": ["Budget"]}, "expect": {"ok": false, "code": "FTERN_MISSING"}}

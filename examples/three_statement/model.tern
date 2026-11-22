@@ -1,0 +1,68 @@
+# A small three-statement SaaS plan: drivers → postings → statements.
+tern 1.0
+model acme
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2026-01-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit seat
+unit head
+
+dimension Entity { member US name "Acme US" { currency: "USD" } }
+
+dimension Account {
+  member "1000" name "Cash"                     { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1100" name "Accounts receivable"      { type: asset, cf_class: operating, monetary: true, tags: "ar" }
+  member "1500" name "Equipment"                { type: asset, cf_class: investing }
+  member "1510" name "Accumulated depreciation" { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "2100" name "Accrued payroll"          { type: liability, cf_class: operating, monetary: true }
+  member "3000" name "Share capital"            { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"        { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings"    { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "4000" name "Subscription revenue"     { type: revenue }
+  member "5000" name "Salaries"                 { type: expense }
+  member "5100" name "Depreciation"             { type: expense, tags: "depreciation" }
+}
+
+dimension Product { members ["Core", "Pro"] }
+dimension Department { members ["Sales", "RnD"] }
+
+version Actual kind actual
+version Budget kind budget   horizon @FY26 opening Actual
+version Fcst   kind forecast horizon @FY26 actuals_through @2026-03 opening Actual
+
+# Revenue drivers
+input Seats: quantity<seat> over [Product, Time]
+input SeatPrice: money<USD>/seat over [Product]
+measure Revenue: money<USD> over [Product, Time] = Seats * SeatPrice
+measure Collections: money<USD> over [Product, Time] = prev(Revenue, default: 0 USD)
+
+# People
+input Heads: quantity<head> over [Department, Time]
+input MonthlyCost: money<USD>/head over [Department]
+measure Payroll: money<USD> over [Department, Time] = Heads * MonthlyCost
+measure PayrollPaid: money<USD> over [Department, Time] = Payroll
+
+# Capital spending, depreciated straight-line over 36 months
+input Capex: money<USD> over [Time] default 0 USD
+measure DepExpense: money<USD> over [Time] round 2 = cum(Capex) / 36
+
+metric RevenuePerHead: money<USD>/head = sum(Revenue over Product) / sum(Heads over Department)
+check SeatsNonNegative: Seats >= 0 seat
+
+# Three-statement postings
+post Revenue     dr AccountsReceivable cr SubscriptionRevenue dims [Product]
+post Collections dr Cash               cr AccountsReceivable  dims [Product]
+post Payroll     dr Salaries           cr AccruedPayroll      dims [Department]
+post PayrollPaid dr AccruedPayroll     cr Cash                dims [Department]
+post Capex       dr Equipment          cr Cash
+post DepExpense  dr Depreciation       cr AccumulatedDepreciation
+
+statement IncomeStatement kind income {
+  line Revenue = accounts(type: [revenue, contra_revenue])
+  line Payroll = accounts(keys: ["5000"])
+  subtotal EBITDA = Revenue - Payroll
+  line DandA = accounts(tag: [depreciation])
+  subtotal NetIncome = EBITDA - DandA
+  metric EbitdaMargin = EBITDA / Revenue format percent
+}

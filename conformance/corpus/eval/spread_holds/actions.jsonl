@@ -1,0 +1,4 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"}}
+{"verb": "hold", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "held": true}}
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "@FY26.Q1"}, "value": "1000", "mode": "spread"}}
+{"verb": "query", "args": {"query": "query Units by Time where Product = Product.Widget and Time in @FY26.Q1", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/Units", "100 seat"], ["/detail/first_page/1/Units", "450 seat"], ["/detail/first_page/2/Units", "450 seat"]]}}

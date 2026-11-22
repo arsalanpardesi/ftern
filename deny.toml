@@ -1,0 +1,43 @@
+# cargo-deny policy for ftern. Run through scripts/security_scan.py.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+# An exception needs a reason and an expiry date, written as "expires YYYY-MM-DD" in the
+# reason. scripts/security_scan.py fails the gate when an exception has expired or has
+# no date. Known-malicious packages are never excepted.
+ignore = [
+    # chrono is unmaintained (not a known vulnerability; no safe upgrade). It arrives
+    # through duckdb -> arrow, which ftern cannot drop. ftern itself does not use chrono.
+    # Revisit when arrow moves to jiff or time.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained date crate via duckdb -> arrow; no safe upgrade; expires 2027-02-17" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# Licences the product may carry: everything here is compatible with Apache-2.0.
+allow = [
+    "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
+    "ISC", "Unicode-3.0", "Zlib", "CC0-1.0", "MPL-2.0", "BSL-1.0", "0BSD", "CDLA-Permissive-2.0",
+]
+
+[licenses.private]
+# ftern crates are publish = false until M0 publishing; their licence is Apache-2.0.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+# Workspace crates depend on each other by path; they are publish = false.
+allow-wildcard-paths = true
+
+[sources]
+# Locked packages come from crates.io and nowhere else.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

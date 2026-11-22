@@ -1,0 +1,74 @@
+# Security
+
+ftern is an embedded finance engine that agents and applications call. It
+holds an organization's actuals, plans and ledger. This file covers:
+- how to report a vulnerability;
+- what ftern trusts;
+- how the code and its dependencies are kept safe.
+
+## Reporting a vulnerability
+
+Write to **security@ (address to be set before the first public release)**.
+Please do not open a public issue.
+
+Say what you found, how to reproduce it, and what it lets someone do.
+
+| What | Target |
+|---|---|
+| Acknowledge the report | 2 working days |
+| Say how serious it is and what happens next | 5 working days |
+| Fix a **critical** issue | within 7 days |
+| Fix a **high** issue | within 30 days |
+| Fix anything else | in the next planned release |
+
+**Critical** for ftern means any of:
+- an agent connected through MCP or HTTP writes in read-only mode, or reads
+  files, URLs or settings outside its allowance;
+- SQL sent by an agent escapes the guard (DDL, DML, file or network access);
+- a posted journal, input history or audit record is changed without
+  `ftern verify` detecting it;
+- an identity check can be bypassed so that an unbalanced entry or a
+  non-tying result is returned as `ok`.
+
+## What ftern trusts
+
+| Party | Trust |
+|---|---|
+| The host application or CLI user | Trusted. It opens the workspace and chooses settings. |
+| Agents (MCP, HTTP, `ftern call`) | Untrusted. They reach only the verbs, guarded read-only SQL, and writes when the server is not `--read-only`. They cannot change settings. |
+| Model source (`.tern`) | Trusted code, but it is checked: sources cannot reach the network unless `allow_remote_sources` is on. |
+| Data (source tables, files, member names, memos, documents) | Untrusted content. It is never interpreted as instructions. |
+
+## Defences in the code
+
+- **Guarded SQL** (`ftern-agent/src/guard.rs`): it accepts one `SELECT`,
+  rejects DDL, DML, `COPY`, `ATTACH`, `INSTALL`, `LOAD`, `PRAGMA`, `SET` and
+  file or URL table functions, and runs on a read-only connection with a row
+  limit.
+- **Bound parameters** for every value in SQL. The gate counts `format!`
+  inside SQL calls.
+- **Append-only tables and a hash-chained audit log.** `ftern verify`
+  recomputes the chain and the row hashes.
+- **No network in the core.** Only `ftern serve` and `ftern mcp` open sockets
+  or stdio servers. HTTP binds to loopback by default.
+
+## Supply chain
+
+- `scripts/security_scan.py` runs on every push. It checks:
+  - RustSec advisories, licences and sources (cargo-deny);
+  - the seven-day dependency cooldown;
+  - secrets (gitleaks);
+  - the reviewed baseline of `unsafe`, process spawn, shell, TLS, SQL
+    `format!` and float constructs;
+  - workflow pinning;
+  - toolchain agreement;
+  - clippy.
+- Dependencies come from crates.io only and are locked with checksums.
+- Pinned tools are installed by `scripts/install_tools.py` and verified by
+  sha256.
+
+## Not in place yet
+
+- A security contact address and named `CODEOWNERS`.
+- Signed releases and SLSA provenance (spec 02 §6). These arrive with the
+  first published packages.

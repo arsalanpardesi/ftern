@@ -1,0 +1,4 @@
+id = "planning.headcount_debt"
+spec = "0.3"
+description = "Roster identities; straight-line debt repays to zero (spec 09 \u00a75.1, \u00a78)."
+model = "../../../models/basic"

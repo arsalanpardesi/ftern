@@ -1,0 +1,6 @@
+{"verb": "write", "args": {"version": "Budget", "input": "OpeningHeads", "cell": {"Department": "Sales"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Budget", "input": "OpeningHeads", "cell": {"Department": "RnD"}, "value": "5"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Hires", "cell": {"Department": "Sales", "Time": "2026-03"}, "value": "2"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Terms", "cell": {"Department": "Sales", "Time": "2026-05"}, "value": "1"}}
+{"verb": "query", "args": {"query": "query Heads by Time where Department = Department.Sales and Time in (@2026-02, @2026-03, @2026-05)", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/Heads", "10 head"], ["/detail/first_page/1/Heads", "12 head"], ["/detail/first_page/2/Heads", "11 head"]]}}
+{"verb": "query", "args": {"query": "query Heads where Time = @FY26", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/Heads", "16 head"]]}}

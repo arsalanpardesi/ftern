@@ -1,0 +1,1 @@
+{"verb": "run", "args": {"operator": "allocate_v1", "args": {"pool": "100.00", "targets": {"a": "1", "b": "1", "c": "1"}, "currency": "USD"}}, "expect": {"ok": true, "summary": {"allocated": "100.00 USD", "identity_ok": true}, "at": [["/detail/first_page/0/2", "33.34 USD"], ["/detail/first_page/1/2", "33.33 USD"]]}}

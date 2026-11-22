@@ -1,0 +1,4 @@
+id = "ledger.trial_balance_load"
+spec = "0.3"
+description = "A TB load reproduces the TB; an unbalanced TB is rejected (spec 08 \u00a73)."
+model = "../../../models/ledger"

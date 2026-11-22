@@ -1,0 +1,13 @@
+# Paths that need a named owner before this repository takes outside changes.
+# No owners yet. Replace OWNER with a GitHub handle or team and uncomment.
+#
+# /crates/ftern-store/      OWNER
+# /crates/ftern-agent/      OWNER
+# /crates/ftern-cli/        OWNER
+# /scripts/                 OWNER
+# /security/                OWNER
+# /deny.toml                OWNER
+# /Cargo.lock               OWNER
+# /rust-toolchain.toml      OWNER
+# /.github/                 OWNER
+# /SECURITY.md              OWNER

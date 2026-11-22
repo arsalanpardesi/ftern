@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.100.0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      # Checked out with git directly: no third-party action runs in this workflow.
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          # GitHub's git endpoint takes the job token as basic auth, not as a bearer token.
+          auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${auth}"
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Toolchain
+        run: |
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal -c clippy -c rustfmt
+          rustup default "${RUST_TOOLCHAIN}"
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Release build
+        run: cargo build --locked --release --workspace
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out with history
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          # GitHub's git endpoint takes the job token as basic auth, not as a bearer token.
+          auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${auth}"
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch -q origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Toolchain
+        run: |
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal -c clippy
+          rustup default "${RUST_TOOLCHAIN}"
+      - name: Pinned tools
+        run: python3 scripts/install_tools.py --sbom
+      - name: Security gate
+        run: python3 scripts/security_scan.py --sbom

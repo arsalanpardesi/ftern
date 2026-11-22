@@ -1,0 +1,2 @@
+{"verb": "run", "args": {"operator": "allocate_stepdown_v1", "args": {"currency": "USD", "services": [{"name": "S1", "cost": "100", "to": {"S2": "1", "P1": "1"}}, {"name": "S2", "cost": "200", "to": {"P1": "1", "P2": "1"}}]}}, "expect": {"ok": true, "summary": {"total": "300.00 USD"}}}
+{"verb": "run", "args": {"operator": "allocate_stepdown_v1", "args": {"currency": "USD", "services": [{"name": "S1", "cost": "100", "to": {"S2": "1"}}, {"name": "S2", "cost": "1", "to": {"S1": "1"}}]}}, "expect": {"ok": false, "code": "FTERN_ALLOC"}}

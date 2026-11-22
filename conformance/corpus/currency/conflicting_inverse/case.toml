@@ -1,0 +1,4 @@
+id = "currency.conflicting_inverse"
+spec = "0.3"
+description = "Direct and inverse rates that disagree are an error (spec 11 \u00a71)."
+model = "../../../models/ledger"

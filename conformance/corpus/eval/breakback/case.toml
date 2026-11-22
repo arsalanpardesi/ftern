@@ -1,0 +1,4 @@
+id = "eval.breakback"
+spec = "0.3"
+description = "Breakback on a linear path hits the target; ambiguous paths are refused (spec 06 \u00a78)."
+model = "../../../models/basic"

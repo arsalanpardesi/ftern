@@ -1,0 +1,4 @@
+id = "eval.spread_even_cents"
+spec = "0.3"
+description = "spread_even keeps every cent (spec 05 \u00a78.6)."
+model = "../../../models/basic"

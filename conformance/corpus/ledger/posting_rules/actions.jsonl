@@ -1,0 +1,5 @@
+{"verb": "post", "args": {"entries": [{"book": "US.mgmt", "entity": "US", "period": "2025-01", "currency": "USD", "lines": [{"account": "1000", "debit": "10.00"}, {"account": "4000", "credit": "9.99"}]}]}, "expect": {"ok": false, "code": "FTERN_UNBALANCED"}}
+{"verb": "post", "args": {"entries": [{"book": "US.mgmt", "entity": "US", "period": "2025-01", "currency": "USD", "lines": [{"account": "1000", "debit": "1.001"}, {"account": "4000", "credit": "1.001"}]}]}, "expect": {"ok": false, "code": "FTERN_CURRENCY"}}
+{"verb": "data", "args": {"kind": "period_status", "book": "US.mgmt", "period": "2025-01", "status": "hard_closed"}}
+{"verb": "post", "args": {"entries": [{"book": "US.mgmt", "entity": "US", "period": "2025-01", "currency": "USD", "lines": [{"account": "1000", "debit": "1.00"}, {"account": "4000", "credit": "1.00"}]}]}, "expect": {"ok": false, "code": "FTERN_PERIOD_LOCK"}}
+{"verb": "post", "args": {"entries": [{"book": "US.mgmt", "entity": "US", "period": "2025-02", "currency": "USD", "lines": [{"account": "1000", "debit": "1.00"}, {"account": "4000", "credit": "1.00"}]}]}, "expect": {"ok": true, "summary": {"posted": 1}}}

@@ -1,0 +1,1043 @@
+//! The workspace (spec 14 §1): one store, one compiled model, the engine, the ledger, rates
+//! and ownership. Every write is persisted append-only with an audit event before it is
+//! visible in memory.
+
+use duckdb::types::Value as DV;
+use ftern_engine::fx::{Rate, RateStore};
+use ftern_engine::{Engine, Member, Settings, Val, WriteOutcome, WriteReq};
+use ftern_lang::CheckedModel;
+use ftern_ops::consol::OwnershipEdge;
+use ftern_ops::ledger::*;
+use ftern_store::{Store, canon, now_us};
+use ftern_types::{Code, Date, Dec, Error, Result};
+use serde_json::{Value as J, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Member keys per dimension, and a value.
+type KeyedVal = (BTreeMap<String, String>, Val);
+
+pub struct Workspace {
+    pub store: Store,
+    pub engine: Option<Engine>,
+    pub ledger: Ledger,
+    pub rates: RateStore,
+    pub edges: Vec<OwnershipEdge>,
+    pub actor: String,
+    pub model_hash: Option<String>,
+    pub sources: Vec<(String, String)>,
+}
+
+fn hi(d: &Dec) -> DV {
+    DV::HugeInt(d.coef())
+}
+fn sc(d: &Dec) -> DV {
+    DV::UTinyInt(d.scale())
+}
+fn txt(s: &str) -> DV {
+    DV::Text(s.to_string())
+}
+fn opt(s: &Option<String>) -> DV {
+    match s {
+        Some(x) => DV::Text(x.clone()),
+        None => DV::Null,
+    }
+}
+fn j_str(v: &J) -> String {
+    match v {
+        J::String(s) => s.clone(),
+        J::Null => String::new(),
+        o => o.to_string(),
+    }
+}
+fn j_dec(c: &J, s: &J) -> Result<Option<Dec>> {
+    if c.is_null() {
+        return Ok(None);
+    }
+    let coef: i128 = j_str(c).parse().map_err(|_| Error::new(Code::Schema, "bad stored amount"))?;
+    let scale = s.as_u64().unwrap_or(0) as u8;
+    Dec::new(coef, scale).map(Some)
+}
+
+/// SHA-256 over the declarations with source positions removed, so reformatting a model does
+/// not change its hash (spec 04 §8).
+pub fn model_hash(cm: &CheckedModel) -> String {
+    let dbg = format!("{}{:?}{:?}", cm.ast.name, cm.ast.pack, cm.ast.decls);
+    let mut out = String::with_capacity(dbg.len());
+    let mut rest = dbg.as_str();
+    while let Some(i) = rest.find("span: Span {") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let end = tail.find('}').map(|x| x + 1).unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    ftern_store::sha256_hex(&out)
+}
+
+impl Workspace {
+    pub fn open(path: &str) -> Result<Workspace> {
+        Workspace::from_store(Store::open(path)?)
+    }
+
+    pub fn memory() -> Result<Workspace> {
+        Workspace::from_store(Store::memory()?)
+    }
+
+    fn from_store(store: Store) -> Result<Workspace> {
+        let mut ws = Workspace {
+            store,
+            engine: None,
+            ledger: Ledger::default(),
+            rates: RateStore::default(),
+            edges: vec![],
+            actor: "local".into(),
+            model_hash: None,
+            sources: vec![],
+        };
+        ws.reload()?;
+        Ok(ws)
+    }
+
+    pub fn engine(&self) -> Result<&Engine> {
+        self.engine
+            .as_ref()
+            .ok_or_else(|| Error::new(Code::Name, "no model is loaded").fix("Load one with `ftern load <dir>` or ws.load_model()."))
+    }
+    pub fn engine_mut(&mut self) -> Result<&mut Engine> {
+        self.engine.as_mut().ok_or_else(|| Error::new(Code::Name, "no model is loaded"))
+    }
+
+    pub fn settings(&self) -> Result<Settings> {
+        match &self.engine {
+            Some(e) => Ok(e.settings.clone()),
+            None => Settings::for_pack("fpa_v1", &BTreeMap::new()),
+        }
+    }
+
+    // ---------- model ----------
+
+    /// Compile and store a model; the workspace's data is replayed onto the new model.
+    pub fn load_model(&mut self, files: Vec<(String, String)>) -> Result<String> {
+        let cm = ftern_lang::compile(&files)?;
+        let hash = model_hash(&cm);
+        // Validate the model against existing data before storing it.
+        let mut trial = Workspace {
+            store: Store::memory()?,
+            engine: None,
+            ledger: Ledger::default(),
+            rates: RateStore::default(),
+            edges: vec![],
+            actor: self.actor.clone(),
+            model_hash: None,
+            sources: vec![],
+        };
+        trial.install(cm.clone())?;
+        let seq = self.store.next_seq()?;
+        let at = now_us();
+        self.store.tx(|s| {
+            s.exec("UPDATE ftern_model.model SET active = false WHERE active", &[])?;
+            s.exec(
+                "INSERT INTO ftern_model.model VALUES (?, ?, make_timestamp(?), ?, true, ?)",
+                &[txt(&hash), txt(&cm.ast.tern_version), DV::BigInt(at), txt(&self.actor), DV::BigInt(seq)],
+            )?;
+            for (path, content) in &files {
+                s.exec(
+                    "INSERT INTO ftern_model.source_file VALUES (?, ?, ?, ?)",
+                    &[txt(&hash), txt(path), txt(content), txt(&ftern_store::sha256_hex(content))],
+                )?;
+            }
+            s.audit(&self.actor, "load_model", &hash, &hash)
+        })?;
+        self.reload()?;
+        Ok(hash)
+    }
+
+    fn install(&mut self, cm: CheckedModel) -> Result<()> {
+        self.model_hash = Some(model_hash(&cm));
+        let engine = Engine::new(cm)?;
+        self.ledger = Ledger {
+            calendar: Some(engine.model.calendar().clone()),
+            allow_restatement: engine.settings.flag("allow_restatement"),
+            ..Default::default()
+        };
+        self.engine = Some(engine);
+        self.ledger_from_model()?;
+        Ok(())
+    }
+
+    /// Entities, books and accounts declared as members of the Entity, Book and Account
+    /// dimensions (spec 04 §3, §4).
+    fn ledger_from_model(&mut self) -> Result<()> {
+        let e = self.engine()?;
+        let attr = |d: &ftern_engine::data::DimData, i: usize, a: &str| -> String {
+            match d.members[i].attrs.get(a) {
+                Some(Val::Text(s)) => s.to_string(),
+                Some(Val::Blank) | None => String::new(),
+                Some(o) => o.to_string(),
+            }
+        };
+        let mut entities = BTreeMap::new();
+        if let Some(d) = e.data.dim("Entity") {
+            for (i, m) in d.members.iter().enumerate() {
+                let ccy = attr(d, i, "currency");
+                if ccy.is_empty() {
+                    return Err(Error::new(Code::Currency, format!("entity {} needs a currency", m.key)));
+                }
+                let cp = attr(d, i, "counterparty_code");
+                entities.insert(
+                    m.key.clone(),
+                    Entity {
+                        key: m.key.clone(),
+                        name: m.name.clone(),
+                        currency: ccy,
+                        counterparty_code: (!cp.is_empty()).then_some(cp),
+                    },
+                );
+            }
+        }
+        let mut books = BTreeMap::new();
+        if let Some(d) = e.data.dim("Book") {
+            for (i, m) in d.members.iter().enumerate() {
+                let ent = attr(d, i, "entity");
+                let ccy = entities
+                    .get(&ent)
+                    .map(|x: &Entity| x.currency.clone())
+                    .unwrap_or_else(|| attr(d, i, "currency"));
+                books.insert(
+                    m.key.clone(),
+                    Book {
+                        key: m.key.clone(),
+                        entity: ent,
+                        basis: attr(d, i, "basis"),
+                        role: attr(d, i, "role"),
+                        currency: ccy,
+                    },
+                );
+            }
+        } else {
+            let single = entities.len() == 1;
+            for ent in entities.values() {
+                let key = if single { "mgmt".to_string() } else { format!("{}.mgmt", ent.key) };
+                books.insert(
+                    key.clone(),
+                    Book {
+                        key,
+                        entity: ent.key.clone(),
+                        basis: "management".into(),
+                        role: "local".into(),
+                        currency: ent.currency.clone(),
+                    },
+                );
+            }
+        }
+        let mut accounts = BTreeMap::new();
+        if let Some(d) = e.data.dim("Account") {
+            for (i, m) in d.members.iter().enumerate() {
+                let ty_s = attr(d, i, "type");
+                let ty = AccountType::parse(&ty_s).ok_or_else(|| {
+                    Error::new(
+                        Code::Account,
+                        format!(
+                            "account {} has type `{ty_s}`; use asset, liability, equity, revenue, expense (or contra_/statistical/memo)",
+                            m.key
+                        ),
+                    )
+                })?;
+                let tags: BTreeSet<String> = attr(d, i, "tags").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                let cf = attr(d, i, "cf_class");
+                let cfc = attr(d, i, "cf_code");
+                let only = attr(d, i, "book");
+                let monetary = matches!(d.members[i].attrs.get("monetary"), Some(Val::Bool(true)));
+                if ty.is_bs() && cf.is_empty() {
+                    return Err(Error::new(
+                        Code::Tag,
+                        format!(
+                            "balance sheet account {} needs cf_class (operating, investing, financing, cash or non_cash)",
+                            m.key
+                        ),
+                    ));
+                }
+                for bk in books.keys() {
+                    if !only.is_empty() && &only != bk {
+                        continue;
+                    }
+                    accounts.insert(
+                        (bk.clone(), m.key.clone()),
+                        Account {
+                            book: bk.clone(),
+                            key: m.key.clone(),
+                            name: m.name.clone(),
+                            ty,
+                            monetary,
+                            cf_class: (!cf.is_empty()).then(|| cf.clone()),
+                            cf_code: (!cfc.is_empty()).then(|| cfc.clone()),
+                            tags: tags.clone(),
+                            required_dims: vec![],
+                        },
+                    );
+                }
+            }
+        }
+        self.ledger.entities = entities;
+        self.ledger.books = books;
+        self.ledger.accounts = accounts;
+        Ok(())
+    }
+
+    /// Rebuild in-memory state from the store.
+    pub fn reload(&mut self) -> Result<()> {
+        let m = self
+            .store
+            .rows("SELECT model_hash FROM ftern_model.model WHERE active ORDER BY seq DESC LIMIT 1", &[])?;
+        self.engine = None;
+        self.ledger = Ledger::default();
+        self.rates = RateStore::default();
+        self.edges = vec![];
+        if let Some(r) = m.first() {
+            let hash = j_str(&r[0]);
+            let files: Vec<(String, String)> = self
+                .store
+                .rows(
+                    "SELECT path, content FROM ftern_model.source_file WHERE model_hash = ? ORDER BY path",
+                    &[txt(&hash)],
+                )?
+                .into_iter()
+                .map(|r| (j_str(&r[0]), j_str(&r[1])))
+                .collect();
+            let cm = ftern_lang::compile(&files)?;
+            self.sources = files;
+            self.install(cm)?;
+            self.replay()?;
+        }
+        Ok(())
+    }
+
+    fn replay(&mut self) -> Result<()> {
+        // Members: the latest batch per dimension replaces the members.
+        let rows = self.store.rows("SELECT dim, key, name, attrs, seq FROM ftern.member WHERE seq = (SELECT max(seq) FROM ftern.member m2 WHERE m2.dim = ftern.member.dim) ORDER BY dim, key", &[])?;
+        let mut by_dim: BTreeMap<String, Vec<Member>> = BTreeMap::new();
+        for r in rows {
+            let attrs: BTreeMap<String, Val> = serde_json::from_str::<BTreeMap<String, J>>(&j_str(&r[3]))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(k, v)| (k, if v.is_null() { Val::Blank } else { Val::text(&j_str(&v)) }))
+                .collect();
+            by_dim.entry(j_str(&r[0])).or_default().push(Member {
+                key: j_str(&r[1]),
+                name: j_str(&r[2]),
+                attrs,
+            });
+        }
+        for (d, ms) in by_dim {
+            self.engine_mut()?.set_members(&d, ms)?;
+        }
+        if !self.engine()?.data.dims.is_empty() {
+            self.ledger_from_model()?;
+        }
+        let edges = self.store.rows("SELECT dim, parent, child FROM ftern.hierarchy_edge ORDER BY seq", &[])?;
+        let mut he: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for r in edges {
+            he.entry(j_str(&r[0])).or_default().push((j_str(&r[1]), j_str(&r[2])));
+        }
+        for (d, es) in he {
+            self.engine_mut()?.data.set_hierarchy_edges(&d, &es)?;
+        }
+        let rel = self.store.rows("SELECT relation, fields FROM ftern.relation_row WHERE seq = (SELECT max(seq) FROM ftern.relation_row r2 WHERE r2.relation = ftern.relation_row.relation) ORDER BY relation, row_id", &[])?;
+        let mut by_rel: BTreeMap<String, Vec<BTreeMap<String, Val>>> = BTreeMap::new();
+        for r in rel {
+            let f: BTreeMap<String, J> = serde_json::from_str(&j_str(&r[1])).unwrap_or_default();
+            by_rel
+                .entry(j_str(&r[0]))
+                .or_default()
+                .push(f.into_iter().map(|(k, v)| (k, Val::text(&j_str(&v)))).collect());
+        }
+        for (rn, rows) in by_rel {
+            self.engine_mut()?.set_relation_rows(&rn, rows)?;
+        }
+        // Versions created or locked at run time.
+        let vs = self.store.rows(
+            "SELECT version, kind, parent, horizon_from, horizon_to, locked FROM ftern.version ORDER BY seq",
+            &[],
+        )?;
+        for r in vs {
+            let name = j_str(&r[0]);
+            let e = self.engine_mut()?;
+            if !e.versions.contains_key(&name) {
+                let hz = match (r[3].as_i64(), r[4].as_i64()) {
+                    (Some(a), Some(b)) => Some((a as usize, b as usize)),
+                    _ => None,
+                };
+                let parent = j_str(&r[2]);
+                e.create_version(&name, &j_str(&r[1]), (!parent.is_empty()).then_some(parent.as_str()), hz)?;
+            }
+            if r[5].as_bool() == Some(true) {
+                e.versions.get_mut(&name).expect("version").locked = true;
+            }
+        }
+        // Rates and ownership.
+        for r in self.store.rows(
+            "SELECT rate_id, base, quote, rate_type, valid_from, valid_to, price_coef, price_scale, source FROM ftern.fx_rate ORDER BY seq",
+            &[],
+        )? {
+            self.rates.add(Rate {
+                id: j_str(&r[0]),
+                base: j_str(&r[1]),
+                quote: j_str(&r[2]),
+                rate_type: j_str(&r[3]),
+                valid_from: Date::parse(&j_str(&r[4]))?,
+                valid_to: Date::parse(&j_str(&r[5]))?,
+                price: j_dec(&r[6], &r[7])?.unwrap_or(Dec::ONE),
+                source: j_str(&r[8]),
+            })?;
+        }
+        if let Some(Val::Text(p)) = self.engine()?.settings.values.get("fx_pivot") {
+            self.rates.pivot = Some(p.to_string());
+        }
+        self.engine_mut()?.rates = self.rates.clone();
+        for r in self.store.rows("SELECT parent, child, economic_coef, economic_scale, voting_coef, voting_scale, control, method_override, valid_from, valid_to FROM ftern.ownership_edge ORDER BY seq", &[])? {
+            self.edges.push(OwnershipEdge {
+                parent: j_str(&r[0]),
+                child: j_str(&r[1]),
+                economic: j_dec(&r[2], &r[3])?.unwrap_or(Dec::ZERO),
+                voting: j_dec(&r[4], &r[5])?.unwrap_or(Dec::ZERO),
+                control: r[6].as_bool().unwrap_or(false),
+                method_override: (!j_str(&r[7]).is_empty()).then(|| j_str(&r[7])),
+                valid_from: Date::parse(&j_str(&r[8]))?,
+                valid_to: Date::parse(&j_str(&r[9]))?,
+            });
+        }
+        // Ledger.
+        for r in self.store.rows("SELECT book, source, account FROM ftern.account_map ORDER BY seq", &[])? {
+            self.ledger.account_map.push(AccountMapRow {
+                book: j_str(&r[0]),
+                source: j_str(&r[1]),
+                account: j_str(&r[2]),
+            });
+        }
+        for r in self
+            .store
+            .rows("SELECT book, period_key, status, seq FROM ftern.period_status ORDER BY seq", &[])?
+        {
+            let st = match j_str(&r[2]).as_str() {
+                "hard_closed" => PeriodStatus::HardClosed,
+                "soft_closed" => PeriodStatus::SoftClosed,
+                _ => PeriodStatus::Open,
+            };
+            let seq = r[3].as_u64().unwrap_or(0);
+            self.ledger.status.entry((j_str(&r[0]), j_str(&r[1]))).or_default().push((seq, st));
+            self.ledger.seq = self.ledger.seq.max(seq);
+        }
+        self.load_entries()?;
+        // Inputs: current values.
+        let cells = self.store.rows(
+            "SELECT input, version, coords, value_coef, value_scale, value_text, blank FROM ftern.v_input_current ORDER BY input, version, seq",
+            &[],
+        )?;
+        let mut grouped: BTreeMap<(String, String), Vec<KeyedVal>> = BTreeMap::new();
+        for r in cells {
+            let keys: BTreeMap<String, String> = serde_json::from_str(&j_str(&r[2])).unwrap_or_default();
+            let v = if r[6].as_bool() == Some(true) {
+                Val::Blank
+            } else if let Some(d) = j_dec(&r[3], &r[4])? {
+                Val::Num(d)
+            } else {
+                Val::text(&j_str(&r[5]))
+            };
+            grouped.entry((j_str(&r[0]), j_str(&r[1]))).or_default().push((keys, v));
+        }
+        for ((input, version), rows) in grouped {
+            let e = self.engine_mut()?;
+            if e.model.nodes.contains_key(&input) && (version == "*" || e.versions.contains_key(&version)) {
+                let v = if version == "*" {
+                    e.model.version_order.first().cloned().unwrap_or_default()
+                } else {
+                    version
+                };
+                e.load_input_cells(&input, &v, &rows)?;
+            }
+        }
+        for r in self.store.rows("SELECT version, input, coords, held FROM ftern.hold ORDER BY seq", &[])? {
+            let keys: BTreeMap<String, String> = serde_json::from_str(&j_str(&r[2])).unwrap_or_default();
+            let held = r[3].as_bool().unwrap_or(false);
+            self.engine_mut()?.hold(&j_str(&r[0]), &j_str(&r[1]), &keys, held)?;
+        }
+        self.refresh_ledger_inputs()?;
+        Ok(())
+    }
+
+    fn load_entries(&mut self) -> Result<()> {
+        let es = self.store.rows(
+            "SELECT entry_id, book, entity, period_key, entry_type, entry_date, posted_seq, posted_by, reverses_entry_id, description, txn_ccy, late, version, source_document_id FROM ftern.journal_entry ORDER BY posted_seq",
+            &[],
+        )?;
+        let lines = self.store.rows(
+            "SELECT entry_id, line_no, account, debit_coef, debit_scale, credit_coef, credit_scale, fdebit_coef, fdebit_scale, fcredit_coef, fcredit_scale, rate_id, counterparty_entity, memo FROM ftern.journal_line ORDER BY entry_id, line_no",
+            &[],
+        )?;
+        let dims = self.store.rows("SELECT entry_id, line_no, dim, member FROM ftern.journal_line_dim", &[])?;
+        let mut by_entry: BTreeMap<String, Vec<Line>> = BTreeMap::new();
+        let mut dim_map: BTreeMap<(String, i64), BTreeMap<String, String>> = BTreeMap::new();
+        for r in dims {
+            dim_map
+                .entry((j_str(&r[0]), r[1].as_i64().unwrap_or(0)))
+                .or_default()
+                .insert(j_str(&r[2]), j_str(&r[3]));
+        }
+        for r in lines {
+            let id = j_str(&r[0]);
+            let no = r[1].as_i64().unwrap_or(0);
+            by_entry.entry(id.clone()).or_default().push(Line {
+                account: j_str(&r[2]),
+                debit: j_dec(&r[3], &r[4])?.unwrap_or(Dec::ZERO),
+                credit: j_dec(&r[5], &r[6])?.unwrap_or(Dec::ZERO),
+                fdebit: j_dec(&r[7], &r[8])?,
+                fcredit: j_dec(&r[9], &r[10])?,
+                rate_id: (!j_str(&r[11]).is_empty()).then(|| j_str(&r[11])),
+                counterparty: (!j_str(&r[12]).is_empty()).then(|| j_str(&r[12])),
+                dims: dim_map.remove(&(id, no)).unwrap_or_default(),
+                memo: (!j_str(&r[13]).is_empty()).then(|| j_str(&r[13])),
+            });
+        }
+        // Plan entries: only the latest generation per version is current.
+        let mut latest_plan: BTreeMap<String, u64> = BTreeMap::new();
+        for r in &es {
+            let v = j_str(&r[12]);
+            if !v.is_empty() {
+                let s = r[6].as_u64().unwrap_or(0);
+                let generation = j_str(&r[9]);
+                let g = generation.rsplit(" gen ").next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(s);
+                let e = latest_plan.entry(v).or_insert(0);
+                *e = (*e).max(g);
+            }
+        }
+        for r in es {
+            let id = j_str(&r[0]);
+            let version = j_str(&r[12]);
+            if !version.is_empty() {
+                let generation = j_str(&r[9]);
+                let g = generation.rsplit(" gen ").next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+                if Some(&g) != latest_plan.get(&version) {
+                    continue;
+                }
+            }
+            let ty = EntryType::parse(&j_str(&r[4])).ok_or_else(|| Error::new(Code::Schema, "bad entry type"))?;
+            let seq = r[6].as_u64().unwrap_or(0);
+            self.ledger.seq = self.ledger.seq.max(seq);
+            self.ledger.entries.push(Entry {
+                lines: by_entry.remove(&id).unwrap_or_default(),
+                id,
+                book: j_str(&r[1]),
+                entity: j_str(&r[2]),
+                period: j_str(&r[3]),
+                entry_type: ty,
+                date: Date::parse(&j_str(&r[5]))?,
+                txn_ccy: j_str(&r[10]),
+                reverses: (!j_str(&r[8]).is_empty()).then(|| j_str(&r[8])),
+                description: j_str(&r[9]),
+                posted_seq: seq,
+                posted_by: j_str(&r[7]),
+                late: r[11].as_bool().unwrap_or(false),
+                version: (!version.is_empty()).then_some(version),
+                source_document: (!j_str(&r[13]).is_empty()).then(|| j_str(&r[13])),
+                confidence: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Load ledger-bound inputs (`source ledger.activity(book: B)` / `ledger.balance`) for
+    /// every actual version (spec 09 §1).
+    pub fn refresh_ledger_inputs(&mut self) -> Result<()> {
+        let Some(e) = &self.engine else { return Ok(()) };
+        let model = e.model.clone();
+        let actual_versions: Vec<String> = e.versions.values().filter(|v| v.kind == "actual").map(|v| v.name.clone()).collect();
+        for (name, node) in &model.nodes {
+            let ftern_lang::NodeKind::Input(decl) = &node.kind else { continue };
+            let Some((kind, book)) = &decl.source else { continue };
+            if !kind.starts_with("ledger") {
+                continue;
+            }
+            let cumulative = kind == "ledger.balance";
+            let dims: Vec<String> = node.ty.shape.keys().cloned().collect();
+            let cal = model.calendar();
+            let mut cells: BTreeMap<BTreeMap<String, String>, Dec> = BTreeMap::new();
+            for en in self
+                .ledger
+                .entries
+                .iter()
+                .filter(|x| &x.book == book && x.version.is_none() && x.entry_type != EntryType::Close)
+            {
+                let Some(pi) = cal.by_key(&en.period) else { continue };
+                for ln in &en.lines {
+                    let acct = self.ledger.account(book, &ln.account)?;
+                    let net = ln.fnet()?.unwrap_or(ln.net()?);
+                    let v = if decl.signed_presentation && !acct.ty.debit_normal() {
+                        net.neg()
+                    } else {
+                        net
+                    };
+                    let periods: Vec<usize> = if cumulative { (pi..cal.periods.len()).collect() } else { vec![pi] };
+                    for p in periods {
+                        let mut k = BTreeMap::new();
+                        for d in &dims {
+                            let val = match d.as_str() {
+                                "Account" => ln.account.clone(),
+                                "Entity" => en.entity.clone(),
+                                x if *x == model.time_dim => cal.periods[p].key.clone(),
+                                x => match ln.dims.get(x) {
+                                    Some(m) => m.clone(),
+                                    None => {
+                                        return Err(Error::new(
+                                            Code::Dimension,
+                                            format!("input {name} needs dimension {x} on every ledger line (entry {})", en.id),
+                                        ));
+                                    }
+                                },
+                            };
+                            k.insert(d.clone(), val);
+                        }
+                        let c = cells.entry(k).or_insert(Dec::ZERO);
+                        *c = c.add(&v)?;
+                    }
+                }
+            }
+            let rows: Vec<(BTreeMap<String, String>, Val)> = cells.into_iter().map(|(k, v)| (k, Val::Num(v))).collect();
+            for v in &actual_versions {
+                self.engine_mut()?.load_input_cells(name, v, &rows)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---------- writes ----------
+
+    pub fn write(&mut self, req: &WriteReq, reason: Option<&str>) -> Result<WriteOutcome> {
+        let out = self.engine_mut()?.write(req)?;
+        if req.dry_run || out.changes.is_empty() {
+            return Ok(out);
+        }
+        let batch = format!("B{:010}", self.store.next_seq()?);
+        let at = now_us();
+        let actor = self.actor.clone();
+        let mode = format!("{:?}", req.mode).to_lowercase();
+        let shared = matches!(&self.engine()?.model.nodes.get(&out.changes[0].input).map(|n| &n.kind), Some(ftern_lang::NodeKind::Input(d)) if d.shared);
+        let res = self.store.tx(|s| {
+            for ch in &out.changes {
+                let keys: BTreeMap<String, String> = ch.keys.iter().cloned().collect();
+                let coords = canon(&json!(keys));
+                let seq = s.next_seq()?;
+                let (c, scv, t, blank) = match &ch.new {
+                    Val::Num(d) => (hi(d), sc(d), DV::Null, false),
+                    Val::Blank => (DV::Null, DV::Null, DV::Null, true),
+                    o => (DV::Null, DV::Null, DV::Text(o.to_string()), false),
+                };
+                let version = if shared { "*".to_string() } else { ch.version.clone() };
+                s.exec(
+                    "INSERT INTO ftern.input_cell VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, make_timestamp(?), ?, NULL)",
+                    &[
+                        DV::BigInt(seq),
+                        txt(&ch.input),
+                        txt(&version),
+                        txt(&coords),
+                        txt(&ftern_store::sha256_hex(&coords)),
+                        c,
+                        scv,
+                        t,
+                        DV::Boolean(blank),
+                        txt(&batch),
+                        txt(&mode),
+                        txt(&actor),
+                        DV::BigInt(at),
+                        match reason {
+                            Some(r) => txt(r),
+                            None => DV::Null,
+                        },
+                    ],
+                )?;
+            }
+            let h = s.batch_hash(&batch)?;
+            s.audit(&actor, "write_input", &batch, &h)
+        });
+        if let Err(e) = res {
+            // Undo the in-memory change: the store is the source of truth.
+            self.reload()?;
+            return Err(e);
+        }
+        Ok(out)
+    }
+
+    pub fn hold(&mut self, version: &str, input: &str, cell: &BTreeMap<String, String>, held: bool) -> Result<usize> {
+        let n = self.engine_mut()?.hold(version, input, cell, held)?;
+        let seq = self.store.next_seq()?;
+        self.store.tx(|s| {
+            s.exec(
+                "INSERT INTO ftern.hold VALUES (?, ?, ?, ?, make_timestamp(?), ?)",
+                &[
+                    txt(version),
+                    txt(input),
+                    txt(&canon(&json!(cell))),
+                    DV::Boolean(held),
+                    DV::BigInt(now_us()),
+                    DV::BigInt(seq),
+                ],
+            )?;
+            s.audit(
+                &self.actor,
+                "hold",
+                &format!("{version}/{input}"),
+                &ftern_store::sha256_hex(&canon(&json!(cell))),
+            )
+        })?;
+        Ok(n)
+    }
+
+    pub fn create_version(&mut self, name: &str, kind: &str, parent: Option<&str>) -> Result<()> {
+        self.engine_mut()?.create_version(name, kind, parent, None)?;
+        let vi = self.engine()?.versions[name].clone();
+        let seq = self.store.next_seq()?;
+        let hash = self.model_hash.clone().unwrap_or_default();
+        self.store.tx(|s| {
+            s.exec(
+                "INSERT INTO ftern.version VALUES (?, ?, ?, ?, ?, ?, false, NULL, NULL, ?, make_timestamp(?), ?)",
+                &[
+                    txt(name),
+                    txt(kind),
+                    opt(&vi.parent),
+                    DV::Int(vi.horizon.0 as i32),
+                    DV::Int(vi.horizon.1 as i32),
+                    vi.actuals_through.map(|x| DV::Int(x as i32)).unwrap_or(DV::Null),
+                    txt(&hash),
+                    DV::BigInt(now_us()),
+                    DV::BigInt(seq),
+                ],
+            )?;
+            s.audit(&self.actor, "create_version", name, &hash)
+        })
+    }
+
+    pub fn lock_version(&mut self, name: &str) -> Result<usize> {
+        let n = self.engine_mut()?.lock_version(name)?;
+        let vi = self.engine()?.versions[name].clone();
+        let seq = self.store.next_seq()?;
+        let hash = self.model_hash.clone().unwrap_or_default();
+        let at = now_us();
+        self.store.tx(|s| {
+            s.exec(
+                "INSERT INTO ftern.version VALUES (?, ?, ?, ?, ?, ?, true, make_timestamp(?), ?, ?, make_timestamp(?), ?)",
+                &[
+                    txt(name),
+                    txt(&vi.kind),
+                    opt(&vi.parent),
+                    DV::Int(vi.horizon.0 as i32),
+                    DV::Int(vi.horizon.1 as i32),
+                    vi.actuals_through.map(|x| DV::Int(x as i32)).unwrap_or(DV::Null),
+                    DV::BigInt(at),
+                    txt(&self.actor),
+                    txt(&hash),
+                    DV::BigInt(at),
+                    DV::BigInt(seq),
+                ],
+            )?;
+            s.audit(&self.actor, "lock_version", name, &hash)
+        })?;
+        Ok(n)
+    }
+
+    pub fn set_members(&mut self, dim: &str, members: Vec<Member>) -> Result<usize> {
+        self.engine_mut()?.set_members(dim, members.clone())?;
+        let seq = self.store.next_seq()?;
+        let at = now_us();
+        let n = members.len();
+        let e = self.engine.as_ref().expect("engine");
+        let res = self.store.tx(|s| {
+            for m in &members {
+                let attrs: BTreeMap<String, J> = m
+                    .attrs
+                    .iter()
+                    .map(|(k, v)| (k.clone(), if v.is_blank() { J::Null } else { J::String(e.display_val(v)) }))
+                    .collect();
+                s.exec(
+                    "INSERT INTO ftern.member VALUES (?, ?, ?, ?, make_timestamp(?), ?)",
+                    &[txt(dim), txt(&m.key), txt(&m.name), txt(&canon(&json!(attrs))), DV::BigInt(at), DV::BigInt(seq)],
+                )?;
+            }
+            s.audit(&self.actor, "set_members", dim, &ftern_store::sha256_hex(&n.to_string()))
+        });
+        if let Err(err) = res {
+            self.reload()?;
+            return Err(err);
+        }
+        self.ledger_from_model()?;
+        Ok(n)
+    }
+
+    pub fn set_relation_rows(&mut self, rel: &str, rows: Vec<BTreeMap<String, Val>>) -> Result<usize> {
+        self.engine_mut()?.set_relation_rows(rel, rows.clone())?;
+        let seq = self.store.next_seq()?;
+        let at = now_us();
+        let e = self.engine.as_ref().expect("engine");
+        self.store.tx(|s| {
+            for (i, r) in rows.iter().enumerate() {
+                let f: BTreeMap<String, J> = r.iter().map(|(k, v)| (k.clone(), J::String(e.display_val(v)))).collect();
+                s.exec(
+                    "INSERT INTO ftern.relation_row VALUES (?, ?, ?, make_timestamp(?), ?)",
+                    &[txt(rel), DV::BigInt(i as i64), txt(&canon(&json!(f))), DV::BigInt(at), DV::BigInt(seq)],
+                )?;
+            }
+            s.audit(&self.actor, "set_relation", rel, "")
+        })?;
+        Ok(rows.len())
+    }
+
+    pub fn add_rates(&mut self, rates: Vec<Rate>) -> Result<usize> {
+        let mut trial = self.rates.clone();
+        for r in &rates {
+            trial.add(r.clone())?;
+        }
+        let at = now_us();
+        self.store.tx(|s| {
+            for r in &rates {
+                let seq = s.next_seq()?;
+                s.exec(
+                    "INSERT INTO ftern.fx_rate VALUES (?, ?, ?, ?, CAST(? AS DATE), CAST(? AS DATE), ?, ?, ?, make_timestamp(?), ?)",
+                    &[
+                        txt(&r.id),
+                        txt(&r.base),
+                        txt(&r.quote),
+                        txt(&r.rate_type),
+                        txt(&r.valid_from.to_string()),
+                        txt(&r.valid_to.to_string()),
+                        hi(&r.price),
+                        sc(&r.price),
+                        txt(&r.source),
+                        DV::BigInt(at),
+                        DV::BigInt(seq),
+                    ],
+                )?;
+            }
+            s.audit(&self.actor, "add_rates", &rates.len().to_string(), "")
+        })?;
+        self.rates = trial;
+        if let Some(e) = self.engine.as_mut() {
+            e.rates = self.rates.clone();
+            e.invalidate();
+        }
+        Ok(rates.len())
+    }
+
+    pub fn add_ownership(&mut self, edges: Vec<OwnershipEdge>) -> Result<usize> {
+        let at = now_us();
+        self.store.tx(|s| {
+            for e in &edges {
+                let seq = s.next_seq()?;
+                s.exec(
+                    "INSERT INTO ftern.ownership_edge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS DATE), CAST(? AS DATE), make_timestamp(?), ?)",
+                    &[
+                        txt(&format!("OE{seq}")),
+                        txt(&e.parent),
+                        txt(&e.child),
+                        hi(&e.economic),
+                        sc(&e.economic),
+                        hi(&e.voting),
+                        sc(&e.voting),
+                        DV::Boolean(e.control),
+                        opt(&e.method_override),
+                        txt(&e.valid_from.to_string()),
+                        txt(&e.valid_to.to_string()),
+                        DV::BigInt(at),
+                        DV::BigInt(seq),
+                    ],
+                )?;
+            }
+            s.audit(&self.actor, "add_ownership", &edges.len().to_string(), "")
+        })?;
+        self.edges.extend(edges.iter().cloned());
+        Ok(edges.len())
+    }
+
+    pub fn add_account_map(&mut self, rows: Vec<AccountMapRow>) -> Result<usize> {
+        let at = now_us();
+        self.store.tx(|s| {
+            for r in &rows {
+                let seq = s.next_seq()?;
+                s.exec(
+                    "INSERT INTO ftern.account_map VALUES (?, ?, ?, make_timestamp(?), ?)",
+                    &[txt(&r.book), txt(&r.source), txt(&r.account), DV::BigInt(at), DV::BigInt(seq)],
+                )?;
+            }
+            s.audit(&self.actor, "add_account_map", &rows.len().to_string(), "")
+        })?;
+        self.ledger.account_map.extend(rows.iter().cloned());
+        Ok(rows.len())
+    }
+
+    pub fn set_period_status(&mut self, book: &str, period: &str, st: PeriodStatus) -> Result<()> {
+        self.ledger.set_status(book, period, st)?;
+        let seq = self.ledger.seq as i64;
+        let name = match st {
+            PeriodStatus::Open => "open",
+            PeriodStatus::SoftClosed => "soft_closed",
+            PeriodStatus::HardClosed => "hard_closed",
+        };
+        self.store.tx(|s| {
+            s.exec(
+                "INSERT INTO ftern.period_status VALUES (?, ?, ?, ?, make_timestamp(?), ?)",
+                &[txt(book), txt(period), txt(name), txt(&self.actor), DV::BigInt(now_us()), DV::BigInt(seq)],
+            )?;
+            s.audit(&self.actor, "period_status", &format!("{book}/{period}/{name}"), "")
+        })
+    }
+
+    fn persist_entries(&self, entries: &[Entry]) -> Result<()> {
+        let at = now_us();
+        let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+        self.store.tx(|s| {
+            for e in entries {
+                let seq = s.next_seq()?;
+                let (cc, cs) = match &e.confidence {
+                    Some(c) => (hi(c), sc(c)),
+                    None => (DV::Null, DV::Null),
+                };
+                s.exec(
+                    "INSERT INTO ftern.journal_entry VALUES (?, ?, ?, ?, ?, CAST(? AS DATE), make_timestamp(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    &[
+                        txt(&e.id),
+                        txt(&e.book),
+                        txt(&e.entity),
+                        txt(&e.period),
+                        txt(e.entry_type.as_str()),
+                        txt(&e.date.to_string()),
+                        DV::BigInt(at),
+                        txt(&e.posted_by),
+                        DV::BigInt(e.posted_seq as i64),
+                        opt(&e.reverses),
+                        txt(&e.description),
+                        txt(&e.txn_ccy),
+                        DV::Boolean(e.late),
+                        opt(&e.version),
+                        opt(&e.source_document),
+                        cc,
+                        cs,
+                        DV::BigInt(seq),
+                    ],
+                )?;
+                for (i, l) in e.lines.iter().enumerate() {
+                    let f = |x: &Option<Dec>| match x {
+                        Some(d) => (hi(d), sc(d)),
+                        None => (DV::Null, DV::Null),
+                    };
+                    let (fdc, fds) = f(&l.fdebit);
+                    let (fcc, fcs) = f(&l.fcredit);
+                    s.exec(
+                        "INSERT INTO ftern.journal_line VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        &[
+                            txt(&e.id),
+                            DV::Int(i as i32 + 1),
+                            txt(&l.account),
+                            hi(&l.debit),
+                            sc(&l.debit),
+                            txt(&e.txn_ccy),
+                            hi(&l.credit),
+                            sc(&l.credit),
+                            txt(&e.txn_ccy),
+                            fdc,
+                            fds,
+                            fcc,
+                            fcs,
+                            opt(&l.rate_id),
+                            opt(&l.counterparty),
+                            opt(&l.memo),
+                        ],
+                    )?;
+                    for (d, m) in &l.dims {
+                        s.exec(
+                            "INSERT INTO ftern.journal_line_dim VALUES (?, ?, ?, ?)",
+                            &[txt(&e.id), DV::Int(i as i32 + 1), txt(d), txt(m)],
+                        )?;
+                    }
+                }
+            }
+            let target = ids.join(",");
+            let h = s.entries_hash(&target)?;
+            s.audit(&self.actor, "post_journal", &target, &h)
+        })
+    }
+
+    /// post_journal / post_journals (spec 08 §2): validate all, commit all or none.
+    pub fn post(&mut self, entries: Vec<Entry>) -> Result<Vec<String>> {
+        let before = self.ledger.entries.len();
+        let seq_before = self.ledger.seq;
+        let ids = self.ledger.post_journals(entries, &self.actor.clone())?;
+        let posted: Vec<Entry> = self.ledger.entries[before..].to_vec();
+        if let Err(e) = self.persist_entries(&posted) {
+            self.ledger.entries.truncate(before);
+            self.ledger.seq = seq_before;
+            return Err(e);
+        }
+        self.refresh_ledger_inputs()?;
+        Ok(ids)
+    }
+
+    /// Replace the plan entries of a version with a new generation (spec 10 §4).
+    pub fn store_plan_entries(&mut self, version: &str, entries: Vec<Entry>) -> Result<usize> {
+        let generation = self.store.next_seq()? as u64;
+        let mut stamped = vec![];
+        for mut e in entries {
+            self.ledger.seq += 1;
+            e.posted_seq = self.ledger.seq;
+            e.posted_by = self.actor.clone();
+            e.id = format!("PE{:08}", self.ledger.seq);
+            e.description = format!("plan postings {version} gen {generation}");
+            stamped.push(e);
+        }
+        self.persist_entries(&stamped)?;
+        self.ledger.entries.retain(|e| e.version.as_deref() != Some(version));
+        let n = stamped.len();
+        self.ledger.entries.extend(stamped);
+        Ok(n)
+    }
+
+    pub fn recalc(&self, versions: &[String]) -> Result<ftern_engine::RecalcReport> {
+        self.engine()?.recalc(versions)
+    }
+
+    pub fn verify(&self) -> Result<usize> {
+        self.store.verify()
+    }
+}
+
+/// Helper for tests and callers: an entry from JSON (`{book, entity, period, type, date,
+/// currency, lines: [{account, debit|credit, ...}]}`).
+pub fn entry_from_json(v: &J) -> Result<Entry> {
+    use crate::json::*;
+    let ty = EntryType::parse(so(v, "type").unwrap_or("origin")).ok_or_else(|| Error::new(Code::Type, "unknown entry type"))?;
+    let period = s(v, "period")?;
+    let date = match so(v, "date") {
+        Some(x) => Date::parse(x)?,
+        None => Date::parse(&format!("{period}-01")).unwrap_or(Date(0)),
+    };
+    let mut lines = vec![];
+    for l in v
+        .get("lines")
+        .and_then(|x| x.as_array())
+        .ok_or_else(|| Error::new(Code::Type, "entry needs lines"))?
+    {
+        let account = s(l, "account")?;
+        let mut line = Line::dr(account, Dec::ZERO);
+        line.debit = d_opt(l, "debit")?.unwrap_or(Dec::ZERO);
+        line.credit = d_opt(l, "credit")?.unwrap_or(Dec::ZERO);
+        line.fdebit = d_opt(l, "functional_debit")?;
+        line.fcredit = d_opt(l, "functional_credit")?;
+        line.rate_id = so(l, "rate_id").map(String::from);
+        line.counterparty = so(l, "counterparty").map(String::from);
+        line.memo = so(l, "memo").map(String::from);
+        line.dims = map_ss(l, "dims");
+        lines.push(line);
+    }
+    let mut e = Entry::new(s(v, "book")?, s(v, "entity")?, period, ty, date, s(v, "currency")?, lines);
+    e.description = so(v, "description").unwrap_or("").to_string();
+    e.reverses = so(v, "reverses").map(String::from);
+    e.source_document = so(v, "source_document").map(String::from);
+    e.confidence = d_opt(v, "confidence")?;
+    Ok(e)
+}

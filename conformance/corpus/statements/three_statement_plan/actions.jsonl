@@ -1,0 +1,46 @@
+{"verb": "post", "args": {"entries": [{"book": "mgmt", "entity": "US", "period": "2026-01", "currency": "USD", "lines": [{"account": "1000", "debit": "10000.00"}, {"account": "3000", "credit": "10000.00"}]}]}}
+{"verb": "write", "args": {"version": "Fcst", "input": "SeatPrice", "cell": {"Product": "Core"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "SeatPrice", "cell": {"Product": "Pro"}, "value": "25"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "MonthlyCost", "cell": {"Department": "Sales"}, "value": "1000"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "MonthlyCost", "cell": {"Department": "RnD"}, "value": "1200"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Core", "Time": "2026-04"}, "value": "140"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Pro", "Time": "2026-04"}, "value": "40"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "Sales", "Time": "2026-04"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "RnD", "Time": "2026-04"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Core", "Time": "2026-05"}, "value": "150"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Pro", "Time": "2026-05"}, "value": "40"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "Sales", "Time": "2026-05"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "RnD", "Time": "2026-05"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Core", "Time": "2026-06"}, "value": "160"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Pro", "Time": "2026-06"}, "value": "40"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "Sales", "Time": "2026-06"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "RnD", "Time": "2026-06"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Core", "Time": "2026-07"}, "value": "170"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Pro", "Time": "2026-07"}, "value": "40"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "Sales", "Time": "2026-07"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "RnD", "Time": "2026-07"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Core", "Time": "2026-08"}, "value": "180"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Pro", "Time": "2026-08"}, "value": "40"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "Sales", "Time": "2026-08"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "RnD", "Time": "2026-08"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Core", "Time": "2026-09"}, "value": "190"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Pro", "Time": "2026-09"}, "value": "40"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "Sales", "Time": "2026-09"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "RnD", "Time": "2026-09"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Core", "Time": "2026-10"}, "value": "200"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Pro", "Time": "2026-10"}, "value": "40"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "Sales", "Time": "2026-10"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "RnD", "Time": "2026-10"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Core", "Time": "2026-11"}, "value": "210"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Pro", "Time": "2026-11"}, "value": "40"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "Sales", "Time": "2026-11"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "RnD", "Time": "2026-11"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Core", "Time": "2026-12"}, "value": "220"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Seats", "cell": {"Product": "Pro", "Time": "2026-12"}, "value": "40"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "Sales", "Time": "2026-12"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Heads", "cell": {"Department": "RnD", "Time": "2026-12"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Capex", "cell": {"Time": "2026-06"}, "value": "3600.00"}}
+{"verb": "run", "args": {"operator": "plan_postings_v1", "args": {"version": "Fcst", "book": "mgmt"}}, "expect": {"ok": true, "summary": {"identity_ok": true}}}
+{"verb": "run", "args": {"operator": "balance_sheet_v1", "args": {"book": "mgmt", "period": "2026-12", "version": "Fcst"}}, "expect": {"ok": true, "summary": {"identity_ok": true}}}
+{"verb": "run", "args": {"operator": "cash_flow_indirect_v1", "args": {"book": "mgmt", "from": "2026-01", "to": "2026-12", "version": "Fcst", "strict": true}}, "expect": {"ok": true, "summary": {"identity_ok": true}}}
+{"verb": "run", "args": {"operator": "cash_forecast_v1", "args": {"book": "mgmt", "from": "2026-04", "to": "2026-12", "version": "Fcst"}}, "expect": {"ok": true, "summary": {"identity_ok": true}}}

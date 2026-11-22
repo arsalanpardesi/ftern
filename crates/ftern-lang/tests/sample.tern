@@ -1,0 +1,42 @@
+tern 1.0
+model acme_plan
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2025-02-01, end: 2028-02-01, fiscal_year_start: Feb)
+time Time = Fiscal
+unit seat
+unit head
+
+dimension Product {
+  members ["Widget", "Gadget"]
+  attribute family: text
+  level Family = family
+}
+dimension Department { members ["Sales", "R&D", "G&A"] }
+
+version Actual    kind actual    source ledger(book: mgmt)
+version Budget26  kind budget    horizon @FY26
+version Fcst06    kind forecast  horizon @FY26 actuals_through @FY26-06 opening Actual
+version Upside    kind scenario  parent Fcst06
+
+input Units: quantity<seat> over [Product, Time] required
+input Price: money<USD>/seat over [Product, Time]
+input Discount: number over [Product] default 0% range 0%..60%
+
+measure GrossRevenue: money<USD> over [Product, Time] = Units * Price
+measure Revenue: money<USD> over [Product, Time] = GrossRevenue * (1 - Discount)
+measure RevenueByFamily = sum(Revenue by Product.Family)
+
+input OpeningHeads: quantity<head> over [Department] required
+input Hires: quantity<head> over [Department, Time] default 0 head
+input Terms: quantity<head> over [Department, Time] default 0 head
+input Salary: money<USD>/head over [Department] required
+
+measure Heads: quantity<head> over [Department, Time] stock =
+  prev(Heads, default: OpeningHeads) + Hires - Terms
+
+measure Payroll: money<USD> over [Department, Time] =
+  avg_of(prev(Heads, default: OpeningHeads), Heads) * Salary * yearfrac(Time, ACT/365)
+
+metric PayrollPerHead: money<USD>/head = Payroll / Heads
+check HeadsNonNegative: Heads >= 0 head

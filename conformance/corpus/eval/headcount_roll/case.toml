@@ -1,0 +1,4 @@
+id = "eval.headcount_roll"
+spec = "0.3"
+description = "closing = prev + hires \u2212 terms; stocks read the closing value over a year (spec 09 \u00a75.1)."
+model = "../../../models/basic"

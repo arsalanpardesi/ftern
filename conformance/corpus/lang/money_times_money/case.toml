@@ -1,0 +1,4 @@
+id = "lang.money_times_money"
+spec = "0.3"
+description = "money \u00d7 money has no meaning (spec 03 \u00a74)."
+expect_model_error = "FTERN_UNIT"

@@ -1,0 +1,4 @@
+{
+  "comment": "A dependency release younger than seven days may be locked only if it is named here with a reason and an expiry date. Use this for a security fix that cannot wait.",
+  "exceptions": []
+}

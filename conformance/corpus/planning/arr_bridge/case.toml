@@ -1,0 +1,4 @@
+id = "planning.arr_bridge"
+spec = "0.3"
+description = "The A/B/C/D fixture (spec 09 \u00a77.1)."
+model = "../../../models/basic"

@@ -1,0 +1,4 @@
+id = "planning.pvm_fixture"
+spec = "0.3"
+description = "Budget 100@10, actual 120@9 \u2192 volume 200, rate \u2212100, cross \u221220 (spec 09 \u00a74.2)."
+model = "../../../models/basic"

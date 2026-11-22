@@ -1,0 +1,4 @@
+id = "planning.stepdown"
+spec = "0.3"
+description = "Step-down never allocates back (spec 09 \u00a76.2)."
+model = "../../../models/basic"

@@ -1,0 +1,5 @@
+{
+  "comment": "Reviewed security-relevant constructs, as a count per file. scripts/security_scan.py fails when a count rises. Record a new one with --update-baseline only after review, and say why below.",
+  "reviewed": {},
+  "why": {}
+}

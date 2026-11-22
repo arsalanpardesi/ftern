@@ -1,0 +1,4 @@
+id = "planning.reciprocal"
+spec = "0.3"
+description = "Exact reciprocal solve: x1 = 120/0.98 (spec 09 \u00a76.3)."
+model = "../../../models/basic"

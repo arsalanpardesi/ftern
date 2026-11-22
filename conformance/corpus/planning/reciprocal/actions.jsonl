@@ -1,0 +1,2 @@
+{"verb": "run", "args": {"operator": "allocate_reciprocal_v1", "args": {"currency": "USD", "services": [{"name": "S1", "cost": "100", "to": {"S2": "0.2", "P1": "0.4", "P2": "0.4"}}, {"name": "S2", "cost": "200", "to": {"S1": "0.1", "P1": "0.45", "P2": "0.45"}}]}}, "expect": {"ok": true, "summary": {"total": "300.00 USD", "service_total_S1": "122.448979591836734694 USD"}}}
+{"verb": "run", "args": {"operator": "allocate_reciprocal_v1", "args": {"currency": "USD", "services": [{"name": "S1", "cost": "100", "to": {"S1": "1"}}]}}, "expect": {"ok": false, "code": "FTERN_ALLOC"}}

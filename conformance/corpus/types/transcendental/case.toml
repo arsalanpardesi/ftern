@@ -1,0 +1,4 @@
+id = "types.transcendental"
+spec = "0.3"
+description = "Reference transcendental digits (spec 03 \u00a71.1)."
+model = "../../../models/basic"

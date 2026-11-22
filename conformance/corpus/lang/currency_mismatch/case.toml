@@ -1,0 +1,4 @@
+id = "lang.currency_mismatch"
+spec = "0.3"
+description = "No implicit currency conversion (spec 03 \u00a73)."
+expect_model_error = "FTERN_CURRENCY"

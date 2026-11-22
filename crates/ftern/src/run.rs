@@ -1,0 +1,644 @@
+//! Operator dispatch and run persistence (spec 13 §1, 14 §5).
+
+use crate::json::*;
+use crate::workspace::Workspace;
+use duckdb::types::Value as DV;
+use ftern_engine::fx::Rate;
+use ftern_ops::consol::{Acquisition, OwnershipEdge};
+use ftern_ops::ledger::{CcyMode, RevenueSchedule};
+use ftern_ops::planning::{Employee, Instrument, RecurringLine};
+use ftern_ops::statements::{Scope, StatementDef};
+use ftern_ops::{RunResult, statements};
+use ftern_store::{canon, now_us};
+use ftern_types::{Code, Date, DayCount, Dec, Error, Result};
+use serde_json::{Value as J, json};
+use std::collections::BTreeMap;
+
+pub const OPERATORS: &[(&str, &str, &str)] = &[
+    ("trial_balance_v1", "Σ debit = Σ credit", r#"{"book":"mgmt","period":"2026-06"}"#),
+    (
+        "income_statement_v1",
+        "NetIncome line = ledger net income",
+        r#"{"book":"mgmt","from":"2026-01","to":"2026-06","version":"Fcst06"}"#,
+    ),
+    (
+        "balance_sheet_v1",
+        "assets = liabilities + equity; CYE = YTD net income",
+        r#"{"book":"mgmt","period":"2026-06"}"#,
+    ),
+    (
+        "cash_flow_indirect_v1",
+        "net change in cash = movement of cash accounts (a miss is status break)",
+        r#"{"book":"mgmt","from":"2026-01","to":"2026-06"}"#,
+    ),
+    (
+        "cash_flow_direct_v1",
+        "Σ direct lines = change in cash",
+        r#"{"book":"mgmt","from":"2026-01","to":"2026-06"}"#,
+    ),
+    (
+        "cash_forecast_v1",
+        "opening + receipts − disbursements = closing",
+        r#"{"book":"mgmt","from":"2026-07","to":"2026-12","version":"Fcst06"}"#,
+    ),
+    (
+        "close_period_v1",
+        "closing entry net = net income",
+        r#"{"book":"mgmt","entity":"US","period":"2026-06","post":false}"#,
+    ),
+    (
+        "tie_out_v1",
+        "reports difference; never adjusts",
+        r#"{"book":"mgmt","entity":"US","accounts":["1100"],"period":"2026-06","subledger_total":"1000.00"}"#,
+    ),
+    (
+        "recognize_revenue_v1",
+        "schedules sum to their price; nothing recognized twice",
+        r#"{"book":"mgmt","entity":"US","period":"2026-06","schedules":[]}"#,
+    ),
+    ("plan_postings_v1", "every plan entry balances", r#"{"version":"Fcst06","book":"mgmt"}"#),
+    (
+        "rolling_forecast_v1",
+        "horizon total = actual part + forecast part",
+        r#"{"measure":"Revenue","actual":"Actual","forecast":"Fcst06"}"#,
+    ),
+    (
+        "variance_explain_v1",
+        "Σ contributions = total variance",
+        r#"{"measure":"Revenue","left":"Fcst06","right":"Budget26","dim":"Product"}"#,
+    ),
+    (
+        "pvm_v1",
+        "volume + rate + cross = total",
+        r#"{"volume":"Units","rate":"Price","left":"Actual","right":"Budget26","mix":"Product"}"#,
+    ),
+    (
+        "waterfall_v1",
+        "opening + steps = close",
+        r#"{"opening":"100","steps":[["a","10"]],"currency":"USD"}"#,
+    ),
+    (
+        "allocate_v1",
+        "Σ parts = pool (largest remainder)",
+        r#"{"pool":"100.00","targets":{"a":"1","b":"2"},"currency":"USD"}"#,
+    ),
+    (
+        "allocate_stepdown_v1",
+        "Σ to production = Σ service cost",
+        r#"{"services":[{"name":"IT","cost":"100","to":{"Ops":"1"}}],"currency":"USD"}"#,
+    ),
+    (
+        "allocate_reciprocal_v1",
+        "Σ to production = Σ service cost (exact solve)",
+        r#"{"services":[],"currency":"USD"}"#,
+    ),
+    (
+        "arr_bridge_v1",
+        "S + new + expansion + reactivation − contraction − churn (+ fx) = E",
+        r#"{"lines":[],"from":"2025-12-31","to":"2026-12-31","currency":"USD"}"#,
+    ),
+    (
+        "retention_v1",
+        "cohort grid",
+        r#"{"lines":[],"from":"2026-01","to":"2026-12","currency":"USD"}"#,
+    ),
+    (
+        "tie_arr_to_revenue_v1",
+        "buckets = gap",
+        r#"{"arr":"1000","recurring_revenue":"900","timing":"50","nonrecurring":"0","usage":"20","currency":"USD"}"#,
+    ),
+    (
+        "headcount_v1",
+        "closing = opening + hires − terms; Σ people = department cost",
+        r#"{"employees":[],"from":"2026-01","to":"2026-12","currency":"USD"}"#,
+    ),
+    (
+        "debt_schedule_v1",
+        "opening + draws − repayments = closing",
+        r#"{"instrument":{"principal":"1000"},"from":"2026-01","to":"2026-12","currency":"USD"}"#,
+    ),
+    (
+        "fx_remeasure_v1",
+        "monetary balances = transaction balance × closing rate",
+        r#"{"book":"mgmt","entity":"UK","period":"2026-06"}"#,
+    ),
+    (
+        "fx_translate_v1",
+        "CTA by balancing = CTA by formula",
+        r#"{"book":"uk.mgmt","entity":"UK","period":"2026-06","to":"USD"}"#,
+    ),
+    (
+        "fx_variance_v1",
+        "operational + fx = total",
+        r#"{"actual":"100","plan":"90","actual_rate":"1.3","plan_rate":"1.25","currency":"USD"}"#,
+    ),
+    (
+        "consolidate_v1",
+        "consolidated TB balances; IC breaks reported, not plugged",
+        r#"{"group":"US","period":"2026-06","currency":"USD","books":{"US":"us.mgmt","UK":"uk.mgmt"}}"#,
+    ),
+];
+
+impl Workspace {
+    fn scope_version<'a>(&'a self, a: &'a J) -> Result<Option<(&'a str, usize)>> {
+        let Some(v) = so(a, "version") else { return Ok(None) };
+        let e = self.engine()?;
+        let vi = e.versions.get(v).ok_or_else(|| Error::new(Code::Name, format!("unknown version {v}")))?;
+        if vi.kind == "actual" {
+            return Ok(None);
+        }
+        Ok(Some((v, vi.actuals_through.map(|x| x + 1).unwrap_or(vi.horizon.0))))
+    }
+
+    fn period(&self, a: &J, k: &str) -> Result<usize> {
+        self.ledger.period_idx(s(a, k)?)
+    }
+
+    fn statement_def(&self, a: &J, kind: &str) -> Result<StatementDef> {
+        let e = self.engine()?;
+        if let Some(name) = so(a, "statement") {
+            let d = e
+                .model
+                .statements
+                .get(name)
+                .ok_or_else(|| Error::new(Code::Name, format!("unknown statement {name}")))?;
+            return StatementDef::from_decl(d);
+        }
+        if let Some(d) = e.model.statements.values().find(|s| s.kind == kind) {
+            return StatementDef::from_decl(d);
+        }
+        Ok(if kind == "income" {
+            StatementDef::default_income()
+        } else {
+            StatementDef::default_balance()
+        })
+    }
+
+    /// Run an operator by name with JSON arguments; the run is persisted with its summary,
+    /// detail and lineage. Proposed entries are posted only when `post: true`.
+    pub fn run(&mut self, op: &str, a: &J) -> Result<(String, RunResult)> {
+        let settings = self.settings()?;
+        let mut post_after: Option<Vec<ftern_ops::Entry>> = None;
+        let r: RunResult = match op {
+            "trial_balance_v1" => {
+                let to = self.period(a, "period")?;
+                let from = match so(a, "from") {
+                    Some(f) => Some(self.ledger.period_idx(f)?),
+                    None => None,
+                };
+                self.ledger.trial_balance(
+                    s(a, "book")?,
+                    so(a, "entity"),
+                    from,
+                    to,
+                    None,
+                    if so(a, "currency_mode") == Some("transaction") {
+                        CcyMode::Transaction
+                    } else {
+                        CcyMode::Functional
+                    },
+                )?
+            }
+            "income_statement_v1" | "balance_sheet_v1" | "cash_flow_indirect_v1" | "cash_flow_direct_v1" | "cash_forecast_v1" => {
+                let book = s(a, "book")?;
+                let sc = Scope {
+                    book,
+                    entity: so(a, "entity"),
+                    as_recorded: None,
+                    plan: self.scope_version(a)?,
+                };
+                let version = so(a, "version").map(String::from);
+                let e = self.engine()?;
+                let cal = e.model.calendar().clone();
+                match op {
+                    "balance_sheet_v1" => {
+                        let at = self.period(a, "period")?;
+                        let def = self.statement_def(a, "balance")?;
+                        let mut m = |name: &str| -> Result<Option<Dec>> {
+                            let mut c = BTreeMap::new();
+                            c.insert(e.model.time_dim.clone(), cal.periods[at].key.clone());
+                            Ok(e.value_at(name, version.as_deref().unwrap_or(&e.default_version().unwrap_or_default()), &c)?
+                                .num()
+                                .copied())
+                        };
+                        statements::balance_sheet(&self.ledger, &def, &sc, at, &mut m)?
+                    }
+                    _ => {
+                        let from = self.period(a, "from")?;
+                        let to = self.period(a, "to")?;
+                        match op {
+                            "income_statement_v1" => {
+                                let def = self.statement_def(a, "income")?;
+                                let mut m = |name: &str| -> Result<Option<Dec>> {
+                                    let mut c = BTreeMap::new();
+                                    c.insert(e.model.time_dim.clone(), format!("{}..{}", cal.periods[from].key, cal.periods[to].key));
+                                    Ok(e.value_at(name, version.as_deref().unwrap_or(&e.default_version().unwrap_or_default()), &c)?
+                                        .num()
+                                        .copied())
+                                };
+                                statements::income_statement(&self.ledger, &def, &sc, from, to, &mut m)?
+                            }
+                            "cash_flow_indirect_v1" => statements::cash_flow_indirect(&self.ledger, &sc, from, to, b(a, "strict"))?,
+                            "cash_flow_direct_v1" => statements::cash_flow_direct(&self.ledger, &sc, from, to)?,
+                            _ => statements::cash_forecast(&self.ledger, &sc, from, to, d_opt(a, "minimum_cash")?)?,
+                        }
+                    }
+                }
+            }
+            "close_period_v1" => {
+                let r = self.ledger.close_period(s(a, "book")?, s(a, "entity")?, s(a, "period")?)?;
+                if b(a, "post") {
+                    post_after = Some(r.proposed.clone());
+                }
+                r
+            }
+            "tie_out_v1" => {
+                let accts: Vec<String> = a
+                    .get("accounts")
+                    .and_then(|x| x.as_array())
+                    .map(|v| v.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
+                    .unwrap_or_default();
+                self.ledger.tie_out(
+                    s(a, "book")?,
+                    s(a, "entity")?,
+                    &accts,
+                    s(a, "period")?,
+                    d(a, "subledger_total")?,
+                    d_opt(a, "reference")?,
+                    &settings,
+                )?
+            }
+            "recognize_revenue_v1" => {
+                let mut sch = vec![];
+                for x in a.get("schedules").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    sch.push(RevenueSchedule {
+                        id: s(&x, "id")?.into(),
+                        book: s(a, "book")?.into(),
+                        entity: s(a, "entity")?.into(),
+                        contract: so(&x, "contract").unwrap_or("").into(),
+                        amount: d(&x, "amount")?,
+                        ccy: s(&x, "currency")?.into(),
+                        straight_line: so(&x, "pattern").unwrap_or("straight_line") == "straight_line",
+                        start: date(&x, "start")?,
+                        end: so(&x, "end").map(Date::parse).transpose()?,
+                        recognize_on: so(&x, "recognize_on").map(Date::parse).transpose()?,
+                        deferred_account: s(&x, "deferred_account")?.into(),
+                        revenue_account: s(&x, "revenue_account")?.into(),
+                    });
+                }
+                let r = self.ledger.recognize_revenue(&sch, s(a, "book")?, s(a, "entity")?, s(a, "period")?)?;
+                if b(a, "post") {
+                    post_after = Some(r.proposed.clone());
+                }
+                r
+            }
+            "plan_postings_v1" => {
+                let version = s(a, "version")?.to_string();
+                let (entries, r) = statements::plan_postings(self.engine()?, &self.ledger, &version, s(a, "book")?, settings.rounding)?;
+                self.store_plan_entries(&version, entries)?;
+                r
+            }
+            "rolling_forecast_v1" => {
+                ftern_ops::planning::rolling_forecast(self.engine()?, s(a, "measure")?, s(a, "actual")?, s(a, "forecast")?, so(a, "compare"))?
+            }
+            "variance_explain_v1" => ftern_ops::planning::variance_explain(
+                self.engine()?,
+                s(a, "measure")?,
+                s(a, "left")?,
+                s(a, "right")?,
+                s(a, "dim")?,
+                &map_ss(a, "filter"),
+                b(a, "cost"),
+            )?,
+            "pvm_v1" => ftern_ops::planning::pvm(
+                self.engine()?,
+                s(a, "volume")?,
+                s(a, "rate")?,
+                s(a, "left")?,
+                s(a, "right")?,
+                s(a, "mix")?,
+                &map_ss(a, "filter"),
+            )?,
+            "waterfall_v1" => {
+                let mut steps = vec![];
+                for x in a.get("steps").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    let label = x.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    steps.push((label, dec_of(x.get(1).unwrap_or(&J::Null), "step amount")?));
+                }
+                ftern_ops::planning::waterfall(d(a, "opening")?, &steps, d_opt(a, "close")?, so(a, "currency").unwrap_or(""))?
+            }
+            "allocate_v1" => {
+                let targets: Vec<(String, Dec)> = a
+                    .get("targets")
+                    .and_then(|v| v.as_object())
+                    .map(|m| m.iter().map(|(k, v)| dec_of(v, k).map(|d| (k.clone(), d))).collect::<Result<_>>())
+                    .transpose()?
+                    .unwrap_or_default();
+                let ccy = so(a, "currency").unwrap_or("");
+                let scale = a
+                    .get("scale")
+                    .and_then(|v| v.as_u64())
+                    .map(|x| x as u8)
+                    .unwrap_or_else(|| ftern_types::currency::iso_minor(ccy).unwrap_or(2));
+                ftern_ops::planning::allocate(d(a, "pool")?, &targets, scale, ccy)?
+            }
+            "allocate_stepdown_v1" | "allocate_reciprocal_v1" => {
+                let mut svc = vec![];
+                for x in a.get("services").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    let to: Vec<(String, Dec)> = x
+                        .get("to")
+                        .and_then(|v| v.as_object())
+                        .map(|m| m.iter().map(|(k, v)| dec_of(v, k).map(|d| (k.clone(), d))).collect::<Result<_>>())
+                        .transpose()?
+                        .unwrap_or_default();
+                    svc.push((s(&x, "name")?.to_string(), d(&x, "cost")?, to));
+                }
+                let ccy = so(a, "currency").unwrap_or("");
+                let scale = ftern_types::currency::iso_minor(ccy).unwrap_or(2);
+                if op == "allocate_stepdown_v1" {
+                    ftern_ops::planning::allocate_stepdown(&svc, scale, ccy)?
+                } else {
+                    ftern_ops::planning::allocate_reciprocal(&svc, scale, ccy)?
+                }
+            }
+            "arr_bridge_v1" | "retention_v1" => {
+                let ccy = s(a, "currency")?.to_string();
+                let mut lines = vec![];
+                for x in a.get("lines").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    lines.push(RecurringLine {
+                        id: so(&x, "id").unwrap_or("").into(),
+                        customer: s(&x, "customer")?.into(),
+                        product: so(&x, "product").map(String::from),
+                        usage: so(&x, "class") == Some("usage_variable"),
+                        valid_from: date(&x, "valid_from")?,
+                        valid_to: date(&x, "valid_to")?,
+                        qty: d_opt(&x, "qty")?.unwrap_or(Dec::ONE),
+                        price: d(&x, "price")?,
+                        ccy: so(&x, "currency").unwrap_or(&ccy).into(),
+                        periods_per_year: match so(&x, "billing_frequency").unwrap_or("annual") {
+                            "monthly" => 12,
+                            "quarterly" => 4,
+                            _ => 1,
+                        },
+                    });
+                }
+                let rates = self.rates.clone();
+                if op == "retention_v1" {
+                    let to_ccy = ccy.clone();
+                    let cal = self.engine()?.model.calendar().clone();
+                    let (f, t) = (self.period(a, "from")?, self.period(a, "to")?);
+                    let on = cal.periods[t].end.add_days(-1);
+                    let conv = |x: &Dec, c: &str| -> Result<Dec> { Ok(rates.convert(x, c, &to_ccy, "closing", on)?.0) };
+                    ftern_ops::planning::retention(&lines, &cal, f, t, &ccy, &conv)?
+                } else {
+                    let from = date(a, "from")?;
+                    let to = date(a, "to")?;
+                    let lookback = from.add_months(-(a.get("lookback_periods").and_then(|v| v.as_i64()).unwrap_or(12) as i32));
+                    let to_ccy = ccy.clone();
+                    let conv = |x: &Dec, c: &str| -> Result<Dec> { Ok(rates.convert(x, c, &to_ccy, "closing", to)?.0) };
+                    let conv_from = |x: &Dec, c: &str| -> Result<Dec> { Ok(rates.convert(x, c, &to_ccy, "closing", from)?.0) };
+                    let reported = so(a, "fx_mode") == Some("reported");
+                    ftern_ops::planning::arr_bridge(
+                        &lines,
+                        from,
+                        to,
+                        lookback,
+                        b(a, "include_usage"),
+                        &ccy,
+                        &conv,
+                        if reported { Some(&conv_from) } else { None },
+                    )?
+                }
+            }
+            "tie_arr_to_revenue_v1" => ftern_ops::planning::tie_arr_to_revenue(
+                d(a, "arr")?,
+                d(a, "recurring_revenue")?,
+                d(a, "timing")?,
+                d(a, "nonrecurring")?,
+                d(a, "usage")?,
+                s(a, "currency")?,
+            )?,
+            "headcount_v1" => {
+                let mut emps = vec![];
+                for x in a.get("employees").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    emps.push(Employee {
+                        id: s(&x, "id")?.into(),
+                        department: s(&x, "department")?.into(),
+                        start: date(&x, "start")?,
+                        end: so(&x, "end").map(Date::parse).transpose()?,
+                        annual_salary: d(&x, "annual_salary")?,
+                    });
+                }
+                let cal = self.engine()?.model.calendar().clone();
+                ftern_ops::planning::headcount_roster(&emps, &cal, self.period(a, "from")?, self.period(a, "to")?, s(a, "currency")?)?
+            }
+            "debt_schedule_v1" => {
+                let x = a.get("instrument").cloned().unwrap_or(J::Null);
+                let sched = |k: &str| -> Result<Vec<(usize, Dec)>> {
+                    let mut out = vec![];
+                    for p in x.get(k).and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                        out.push((self.ledger.period_idx(s(&p, "period")?)?, d(&p, "amount")?));
+                    }
+                    Ok(out)
+                };
+                let draws = sched("draws")?;
+                let reps = sched("repayments")?;
+                let ins = Instrument {
+                    id: so(&x, "id").unwrap_or("loan").into(),
+                    opening_principal: d_opt(&x, "principal")?.unwrap_or(Dec::ZERO),
+                    draws,
+                    repayments: reps,
+                    annual_rate: d_opt(&x, "rate")?.unwrap_or(Dec::ZERO),
+                    day_count: so(&x, "day_count").and_then(DayCount::parse).unwrap_or(settings.day_count),
+                    amortization: so(&x, "amortization").unwrap_or("bullet").into(),
+                    maturity: so(&x, "maturity").map(|p| self.ledger.period_idx(p)).transpose()?,
+                };
+                let cal = self.engine()?.model.calendar().clone();
+                ftern_ops::planning::debt_schedule(&ins, &cal, self.period(a, "from")?, self.period(a, "to")?, s(a, "currency")?)?
+            }
+            "fx_remeasure_v1" => {
+                let r = ftern_ops::fxops::remeasure(&self.ledger, &self.rates, s(a, "book")?, s(a, "entity")?, s(a, "period")?)?;
+                if b(a, "post") {
+                    post_after = Some(r.proposed.clone());
+                }
+                r
+            }
+            "fx_translate_v1" => ftern_ops::fxops::translate(&self.ledger, &self.rates, s(a, "book")?, s(a, "entity")?, s(a, "period")?, s(a, "to")?)?,
+            "fx_variance_v1" => ftern_ops::planning::fx_variance(d(a, "actual")?, d(a, "plan")?, d(a, "actual_rate")?, d(a, "plan_rate")?, s(a, "currency")?)?,
+            "consolidate_v1" => {
+                let books = map_ss(a, "books");
+                let mut acq = vec![];
+                for x in a.get("acquisitions").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    acq.push(Acquisition {
+                        entity: s(&x, "entity")?.into(),
+                        equity_at_acquisition: d(&x, "equity_at_acquisition")?,
+                        goodwill: d_opt(&x, "goodwill")?.unwrap_or(Dec::ZERO),
+                    });
+                }
+                let r = ftern_ops::consol::consolidate(
+                    &self.ledger,
+                    &self.rates,
+                    &books,
+                    s(a, "group")?,
+                    s(a, "period")?,
+                    s(a, "currency")?,
+                    &self.edges,
+                    &acq,
+                    &settings,
+                )?;
+                if b(a, "post") {
+                    post_after = Some(r.proposed.clone());
+                }
+                r
+            }
+            _ => return Err(Error::new(Code::Name, format!("unknown operator {op}")).fix("List operators with the `tools` verb.")),
+        };
+        if let Some(entries) = post_after
+            && !entries.is_empty()
+        {
+            self.post(entries)?;
+        }
+        let run_id = self.persist_run(op, a, &r)?;
+        Ok((run_id, r))
+    }
+
+    fn persist_run(&self, op: &str, a: &J, r: &RunResult) -> Result<String> {
+        let seq = self.store.next_seq()?;
+        let run_id = format!("R{seq:010}");
+        let summary: serde_json::Map<String, J> = r.summary.iter().map(|(k, v)| (k.clone(), sval_json(v))).collect();
+        let hash = self.model_hash.clone().unwrap_or_default();
+        let pack = self.engine.as_ref().map(|e| e.model.pack.clone()).unwrap_or_default();
+        self.store.tx(|s| {
+            s.exec(
+                "INSERT INTO ftern_run.run VALUES (?, ?, ?, ?, ?, ?, make_timestamp(?), true, NULL, ?)",
+                &[
+                    DV::Text(run_id.clone()),
+                    DV::Text(op.into()),
+                    DV::Text(r.rule_version.clone()),
+                    DV::Text(pack),
+                    DV::Text(hash),
+                    DV::Text(canon(a)),
+                    DV::BigInt(now_us()),
+                    DV::BigInt(seq),
+                ],
+            )?;
+            s.exec(
+                "INSERT INTO ftern_run.summary VALUES (?, ?, ?, ?, ?)",
+                &[
+                    DV::Text(run_id.clone()),
+                    DV::Boolean(r.identity_ok),
+                    DV::Text(r.status.as_str().into()),
+                    DV::BigInt(r.rows.len() as i64),
+                    DV::Text(canon(&J::Object(summary))),
+                ],
+            )?;
+            for (i, row) in r.rows.iter().enumerate() {
+                s.exec(
+                    "INSERT INTO ftern_run.detail VALUES (?, ?, ?)",
+                    &[
+                        DV::Text(run_id.clone()),
+                        DV::BigInt(i as i64),
+                        DV::Text(J::Array(row.iter().map(sval_json).collect()).to_string()),
+                    ],
+                )?;
+            }
+            for l in &r.lineage {
+                let (c, sc, cc) = match &l.contribution {
+                    Some((d, c)) => (DV::HugeInt(d.coef()), DV::UTinyInt(d.scale()), DV::Text(c.clone())),
+                    None => (DV::Null, DV::Null, DV::Null),
+                };
+                s.exec(
+                    "INSERT INTO ftern_run.lineage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    &[
+                        DV::Text(run_id.clone()),
+                        DV::Text(l.output_key.clone()),
+                        DV::Text(l.source_kind.clone()),
+                        DV::Text(l.source_key.clone()),
+                        c,
+                        sc,
+                        cc,
+                        DV::Text(l.role.clone()),
+                        match &l.note {
+                            Some(n) => DV::Text(n.clone()),
+                            None => DV::Null,
+                        },
+                    ],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(run_id)
+    }
+
+    /// Detail rows of a stored run, paged.
+    pub fn run_detail(&self, run_id: &str, offset: usize, limit: usize) -> Result<Vec<J>> {
+        let rows = self.store.rows(
+            "SELECT row FROM ftern_run.detail WHERE run_id = ? ORDER BY row_no LIMIT ? OFFSET ?",
+            &[DV::Text(run_id.into()), DV::BigInt(limit as i64), DV::BigInt(offset as i64)],
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|r| serde_json::from_str(r[0].as_str().unwrap_or("null")).unwrap_or(J::Null))
+            .collect())
+    }
+
+    pub fn lineage_of(&self, run_id: &str, key: Option<&str>) -> Result<Vec<J>> {
+        let rows = self.store.rows("SELECT output_key, source_kind, source_key, contribution_coef, contribution_scale, contribution_ccy, role, note FROM ftern_run.lineage WHERE run_id = ?", &[DV::Text(run_id.into())])?;
+        let mut out = vec![];
+        for r in rows {
+            if key.is_some_and(|k| r[0].as_str() != Some(k)) {
+                continue;
+            }
+            let contrib = match (&r[3], &r[4]) {
+                (J::String(c), J::Number(s)) => Dec::new(c.parse().unwrap_or(0), s.as_u64().unwrap_or(0) as u8)
+                    .map(|d| format!("{d} {}", r[5].as_str().unwrap_or("")))
+                    .ok(),
+                _ => None,
+            };
+            out.push(json!({"output_key": r[0], "source_kind": r[1], "source_key": r[2], "contribution": contrib, "role": r[6], "note": r[7]}));
+        }
+        Ok(out)
+    }
+
+    pub fn add_rate_json(&mut self, v: &J) -> Result<usize> {
+        let mut rates = vec![];
+        for x in v.as_array().cloned().unwrap_or_default() {
+            rates.push(Rate {
+                id: so(&x, "id").map(String::from).unwrap_or_else(|| {
+                    format!(
+                        "{}{}{}{}",
+                        so(&x, "base").unwrap_or(""),
+                        so(&x, "quote").unwrap_or(""),
+                        so(&x, "type").unwrap_or(""),
+                        so(&x, "valid_from").unwrap_or("")
+                    )
+                }),
+                base: s(&x, "base")?.into(),
+                quote: s(&x, "quote")?.into(),
+                rate_type: s(&x, "type")?.into(),
+                valid_from: date(&x, "valid_from")?,
+                valid_to: date(&x, "valid_to")?,
+                price: d(&x, "price")?,
+                source: so(&x, "source").unwrap_or("").into(),
+            });
+        }
+        self.add_rates(rates)
+    }
+
+    pub fn add_ownership_json(&mut self, v: &J) -> Result<usize> {
+        let mut edges = vec![];
+        for x in v.as_array().cloned().unwrap_or_default() {
+            edges.push(OwnershipEdge {
+                parent: s(&x, "parent")?.into(),
+                child: s(&x, "child")?.into(),
+                economic: d(&x, "economic")?,
+                voting: d_opt(&x, "voting")?.unwrap_or(d(&x, "economic")?),
+                control: b(&x, "control"),
+                method_override: so(&x, "method").map(String::from),
+                valid_from: date(&x, "valid_from")?,
+                valid_to: date(&x, "valid_to")?,
+            });
+        }
+        self.add_ownership(edges)
+    }
+}

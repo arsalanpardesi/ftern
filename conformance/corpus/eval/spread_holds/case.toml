@@ -1,0 +1,4 @@
+id = "eval.spread_holds"
+spec = "0.3"
+description = "Spread is exact and skips held cells (spec 06 \u00a78)."
+model = "../../../models/basic"

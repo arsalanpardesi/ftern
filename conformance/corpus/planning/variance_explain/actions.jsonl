@@ -1,0 +1,6 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Gadget", "Time": "2026-01"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Gadget", "Time": "2026-01"}, "value": "20"}}
+{"verb": "write", "args": {"version": "Upside", "input": "Units", "cell": {"Product": "Gadget", "Time": "2026-01"}, "value": "15"}}
+{"verb": "run", "args": {"operator": "variance_explain_v1", "args": {"measure": "Revenue", "left": "Upside", "right": "Budget", "dim": "Product", "filter": {"Time": "2026-01"}}}, "expect": {"ok": true, "summary": {"total_variance": "100.00 USD", "identity_ok": true}}}

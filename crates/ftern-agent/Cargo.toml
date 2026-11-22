@@ -1,0 +1,21 @@
+[package]
+name = "ftern-agent"
+description = "Agent verbs, envelopes, guarded SQL and MCP (spec 15)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ftern-types.workspace = true
+ftern.workspace = true
+serde_json.workspace = true
+sqlparser.workspace = true
+
+ftern-store.workspace = true
+ftern-engine.workspace = true
+ftern-lang.workspace = true
+ftern-ops.workspace = true
+toml.workspace = true

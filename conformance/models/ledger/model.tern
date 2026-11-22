@@ -1,0 +1,29 @@
+tern 1.0
+model ledger
+uses pack fpa_v1
+calendar Fiscal = monthly(start: 2025-01-01, end: 2027-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+dimension Entity {
+  member US { currency: "USD" }
+  member UK { currency: "GBP" }
+}
+dimension Account {
+  member "1000" name "Cash"              { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1100" name "Receivables"       { type: asset, cf_class: operating, monetary: true, tags: "ar,ic_receivable" }
+  member "1500" name "Equipment"         { type: asset, cf_class: investing }
+  member "1510" name "Acc depreciation"  { type: contra_asset, cf_class: non_cash }
+  member "1600" name "Investments"       { type: asset, cf_class: investing, tags: "ic_investment" }
+  member "1700" name "Goodwill"          { type: asset, cf_class: investing, tags: "goodwill" }
+  member "2000" name "Payables"          { type: liability, cf_class: operating, monetary: true, tags: "ap,ic_payable" }
+  member "3000" name "Share capital"     { type: equity, cf_class: financing, tags: "ic_equity" }
+  member "3100" name "Retained earnings" { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "CYE"               { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "3300" name "CTA"               { type: equity, cf_class: non_cash, tags: "cta" }
+  member "3400" name "NCI"               { type: equity, cf_class: financing, tags: "nci_equity" }
+  member "4000" name "Revenue"           { type: revenue }
+  member "4100" name "Returns"           { type: contra_revenue }
+  member "5000" name "Salaries"          { type: expense }
+  member "5100" name "Depreciation"      { type: expense, tags: "depreciation" }
+  member "5200" name "FX gain loss"      { type: expense, tags: "fx_gain_loss" }
+}
+version Actual kind actual

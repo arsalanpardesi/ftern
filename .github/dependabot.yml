@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # The same seven-day cooldown the security gate enforces.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5

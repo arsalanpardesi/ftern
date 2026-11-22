@@ -1,0 +1,4 @@
+id = "lang.replication"
+spec = "0.3"
+description = "An amount is not copied across a dimension it lacks (spec 05 \u00a76.2)."
+expect_model_error = "FTERN_REPLICATE"

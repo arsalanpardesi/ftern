@@ -1,0 +1,4 @@
+id = "eval.locked_version"
+spec = "0.3"
+description = "A locked version rejects writes (spec 04 \u00a75)."
+model = "../../../models/basic"

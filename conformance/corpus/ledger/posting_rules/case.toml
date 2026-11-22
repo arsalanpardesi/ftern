@@ -1,0 +1,4 @@
+id = "ledger.posting_rules"
+spec = "0.3"
+description = "Unbalanced, hard-closed and statistical posts are rejected (spec 08 \u00a72)."
+model = "../../../models/ledger"

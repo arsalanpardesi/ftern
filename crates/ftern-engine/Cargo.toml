@@ -1,0 +1,13 @@
+[package]
+name = "ftern-engine"
+description = "Model data, native evaluator, versions, writeback and queries (spec 06)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ftern-types.workspace = true
+ftern-lang.workspace = true

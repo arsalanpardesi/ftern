@@ -1,0 +1,6 @@
+{"verb": "write", "args": {"version": "Actual", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "1"}}
+{"verb": "write", "args": {"version": "Actual", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "999"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-04"}, "value": "5"}}
+{"verb": "write", "args": {"version": "Fcst", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-04"}, "value": "10"}}
+{"verb": "run", "args": {"operator": "rolling_forecast_v1", "args": {"measure": "Revenue", "actual": "Actual", "forecast": "Fcst"}}, "expect": {"ok": true, "summary": {"horizon_total": "60.00 USD", "actual_part": "10.00 USD", "forecast_part": "50.00 USD", "overlapped": 1, "identity_ok": true}}}

@@ -1,0 +1,2 @@
+{"verb": "run", "args": {"operator": "waterfall_v1", "args": {"opening": "100", "steps": [["a", "10"], ["b", "-5"]], "close": "105", "currency": "USD"}}, "expect": {"ok": true, "summary": {"close": "105 USD"}}}
+{"verb": "run", "args": {"operator": "waterfall_v1", "args": {"opening": "100", "steps": [["a", "10"]], "close": "111", "currency": "USD"}}, "expect": {"ok": false, "code": "FTERN_IDENTITY"}}

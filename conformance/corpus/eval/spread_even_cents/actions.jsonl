@@ -1,0 +1,3 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Annual", "cell": {"Department": "RnD"}, "value": "100.00"}}
+{"verb": "query", "args": {"query": "query Seasonal where Department = Department.RnD and Time = @FY26", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/Seasonal", "100.00 USD"]]}}
+{"verb": "query", "args": {"query": "query Seasonal where Department = Department.RnD and Time = @2026-01", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/Seasonal", "8.34 USD"]]}}

@@ -1,0 +1,8 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-02"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-03"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-02"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-03"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Budget", "target": "Revenue", "cell": {"Product": "Widget", "Time": "@FY26.Q1"}, "value": "6000", "mode": "breakback", "via": "Units", "by": "current"}, "expect": {"ok": true, "summary": {"achieved": "6000.0000"}}}
+{"verb": "write", "args": {"version": "Budget", "target": "Revenue", "cell": {"Product": "Widget", "Time": "@FY26.Q1"}, "value": "6000", "mode": "breakback"}, "expect": {"ok": false, "code": "FTERN_BREAKBACK"}}

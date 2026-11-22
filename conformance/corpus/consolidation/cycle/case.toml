@@ -1,0 +1,4 @@
+id = "consolidation.cycle"
+spec = "0.3"
+description = "Ownership cycles are errors (spec 12 \u00a71)."
+model = "../../../models/ledger"
