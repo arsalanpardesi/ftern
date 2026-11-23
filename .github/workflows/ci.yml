@@ -1,8 +1,15 @@
 name: ci
 
+# Pull requests, plus pushes to main. A branch with an open PR runs once, not twice.
 on:
   push:
+    branches: [main]
   pull_request:
+
+# A newer commit on a PR replaces its running check. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -12,39 +19,13 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  # One job, so lint, tests and the security gate share one compile of DuckDB.
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       # Checked out with git directly: no third-party action runs in this workflow.
-      - name: Check out
-        run: |
-          git init -q .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          # GitHub's git endpoint takes the job token as basic auth, not as a bearer token.
-          auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
-          echo "::add-mask::${auth}"
-          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch -q --depth 1 origin "${GITHUB_SHA}"
-          git checkout -q FETCH_HEAD
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - name: Toolchain
-        run: |
-          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal -c clippy -c rustfmt
-          rustup default "${RUST_TOOLCHAIN}"
-      - name: Format
-        run: cargo fmt --check
-      - name: Lint
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --locked --workspace
-      - name: Release build
-        run: cargo build --locked --release --workspace
-
-  security:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
+      # Full history: the security gate scans all of it for secrets.
       - name: Check out with history
         run: |
           git init -q .
@@ -58,9 +39,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - name: Toolchain
         run: |
-          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal -c clippy
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal -c clippy -c rustfmt
           rustup default "${RUST_TOOLCHAIN}"
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
       - name: Pinned tools
         run: python3 scripts/install_tools.py --sbom
       - name: Security gate
         run: python3 scripts/security_scan.py --sbom
+      # The slowest step: it recompiles DuckDB with release settings, so only main pays for it.
+      - name: Release build
+        if: github.event_name == 'push'
+        run: cargo build --locked --release --workspace

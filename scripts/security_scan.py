@@ -234,9 +234,21 @@ def write_sbom():
     res = run(["cargo", "cyclonedx", "--format", "json", "--override-filename", "ftern.cdx"])
     if res.returncode != 0:
         return fail("sbom", "cargo cyclonedx failed: " + res.stderr[-400:])
-    os.makedirs(os.path.join(ROOT, "target", "security"), exist_ok=True)
-    os.replace(os.path.join(ROOT, "ftern.cdx.json"), os.path.join(ROOT, "target", "security", "ftern.cdx.json"))
-    notes.append("bill of materials: target/security/ftern.cdx.json")
+    # In a workspace, cargo-cyclonedx writes one file beside each crate's manifest.
+    dest = os.path.join(ROOT, "target", "security", "sbom")
+    os.makedirs(dest, exist_ok=True)
+    crates_dir = os.path.join(ROOT, "crates")
+    crates = [c for c in sorted(os.listdir(crates_dir)) if os.path.exists(os.path.join(crates_dir, c, "Cargo.toml"))]
+    missing = []
+    for crate in crates:
+        src = os.path.join(crates_dir, crate, "ftern.cdx.json")
+        if os.path.exists(src):
+            os.replace(src, os.path.join(dest, crate + ".cdx.json"))
+        else:
+            missing.append(crate)
+    if missing:
+        return fail("sbom", "cargo cyclonedx wrote no bill of materials for: " + ", ".join(missing))
+    notes.append("bills of materials: target/security/sbom/ (%d crates)" % len(crates))
 
 
 if __name__ == "__main__":

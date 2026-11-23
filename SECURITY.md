@@ -54,7 +54,17 @@ Say what you found, how to reproduce it, and what it lets someone do.
 
 ## Supply chain
 
-- `scripts/security_scan.py` runs on every push. It checks:
+- `scripts/security_scan.py` is run locally before every push. GitHub Actions
+  is turned off for now and will be turned back on when the repo matures.
+  Until then, nothing enforces these checks automatically. Before pushing, run:
+
+  ```
+  python3 scripts/install_tools.py   # once
+  python3 scripts/security_scan.py
+  cargo test --locked --workspace
+  ```
+
+  The security gate checks:
   - RustSec advisories, licences and sources (cargo-deny);
   - the seven-day dependency cooldown;
   - secrets (gitleaks);
@@ -69,6 +79,8 @@ Say what you found, how to reproduce it, and what it lets someone do.
 
 ## Not in place yet
 
+- Automated CI and scheduled security scans. Checks are local for now, so a
+  new advisory is caught only when someone runs the gate.
 - A security contact address and named `CODEOWNERS`.
 - Signed releases and SLSA provenance (spec 02 §6). These arrive with the
   first published packages.
