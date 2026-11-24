@@ -8,6 +8,8 @@ use serde_json::{Value as J, json};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+mod lsp;
+
 const EXAMPLE_MODEL: &str = include_str!("../../../examples/three_statement/model.tern");
 
 #[derive(Parser)]
@@ -22,6 +24,10 @@ struct Cli {
     /// Actor recorded in the audit log.
     #[arg(long, global = true, default_value = "cli")]
     actor: String,
+    /// Open the workspace as it had been recorded at this instant (UTC, e.g.
+    /// 2026-11-21T10:00:00Z). Read-only.
+    #[arg(long, global = true)]
+    as_recorded: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -32,6 +38,36 @@ enum Cmd {
     Init { dir: String },
     /// Parse and type-check a model directory.
     Check { dir: String },
+    /// Format a model directory in place (layout only; comments are kept).
+    Fmt {
+        dir: String,
+        /// Report files that would change and exit 1; write nothing.
+        #[arg(long)]
+        check: bool,
+        /// Also write the inferred type on measures and metrics that do not declare one.
+        #[arg(long)]
+        annotate: bool,
+    },
+    /// Write an input: set, spread, adjust, clear or breakback.
+    Write {
+        input: String,
+        #[arg(long = "version")]
+        version: String,
+        /// Cell coordinates as Dim=Member (repeatable).
+        #[arg(long = "cell")]
+        cells: Vec<String>,
+        #[arg(long)]
+        value: Option<String>,
+        #[arg(long, default_value = "set")]
+        mode: String,
+        /// Spread rule: even, days, current, version:<V> or weights:<measure>.
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Compile and store a model in the workspace.
     Load { dir: String },
     /// Run a Tern query.
@@ -42,11 +78,14 @@ enum Cmd {
         #[arg(long, default_value = "table")]
         format: String,
     },
-    /// Run an operator with JSON arguments.
+    /// Run an operator with JSON arguments (`--args '{...}'`) and/or `--arg k=v` pairs.
     Run {
         operator: String,
         #[arg(long, default_value = "{}")]
         args: String,
+        /// One argument as key=value; the value is parsed as JSON when it can be.
+        #[arg(long = "arg")]
+        arg: Vec<String>,
     },
     /// Call any agent verb with JSON arguments.
     Call {
@@ -117,6 +156,18 @@ enum Cmd {
         #[arg(long)]
         read_only: bool,
     },
+    /// Serve the agent verbs as JSON over HTTP (loopback only unless --allow-remote).
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:7470")]
+        http: String,
+        #[arg(long)]
+        read_only: bool,
+        /// Allow a non-loopback bind. Needs a token in FTERN_SERVE_TOKEN.
+        #[arg(long)]
+        allow_remote: bool,
+    },
+    /// Language server over stdio (diagnostics, hover, definition, completion).
+    Lsp,
     /// List verbs and operators.
     Tools,
 }
@@ -206,7 +257,40 @@ fn cell_text(v: &J) -> String {
 fn open(cli: &Cli) -> Result<Agent, String> {
     let mut ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
     ws.actor = cli.actor.clone();
-    Ok(Agent::new(ws, false))
+    match &cli.as_recorded {
+        None => Ok(Agent::new(ws, false)),
+        Some(t) => {
+            let at = ftern_types::parse_timestamp_us(t).map_err(|e| e.to_string())?;
+            let view = ws.snapshot_at(at).map_err(|e| e.to_string())?;
+            // A view of the past is read-only (spec 14 §7).
+            Ok(Agent::new(view, true))
+        }
+    }
+}
+
+fn csv_escape(s: String) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s
+    }
+}
+
+/// A query reply as CSV text: `version`, then the dimension and expression columns.
+fn query_csv(r: &J) -> String {
+    let cols: Vec<String> = r
+        .pointer("/detail/columns")
+        .and_then(|c| c.as_array())
+        .map(|c| c.iter().map(cell_text).collect())
+        .unwrap_or_default();
+    let mut out = format!("version,{}\n", cols.iter().cloned().map(csv_escape).collect::<Vec<_>>().join(","));
+    for row in r.pointer("/detail/first_page").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        let mut cells = vec![csv_escape(row.get("version").map(cell_text).unwrap_or_default())];
+        cells.extend(cols.iter().map(|c| csv_escape(row.get(c).map(cell_text).unwrap_or_default())));
+        out.push_str(&cells.join(","));
+        out.push('\n');
+    }
+    out
 }
 
 fn main() -> ExitCode {
@@ -252,6 +336,65 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            Cmd::Fmt { dir, check, annotate } => {
+                let files = read_model_dir(dir).map_err(|e| e.to_string())?;
+                let out = if *annotate {
+                    ftern_lang::fmt::annotate_files(&files)
+                } else {
+                    ftern_lang::fmt::format_files(&files)
+                };
+                let out = match out {
+                    Ok(o) => o,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return Ok(false);
+                    }
+                };
+                let changed: Vec<&(String, String)> = out.iter().zip(&files).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a).collect();
+                if *check {
+                    for (p, _) in &changed {
+                        println!("would reformat {}", std::path::Path::new(dir).join(p).display());
+                    }
+                    return Ok(changed.is_empty());
+                }
+                for (p, text) in &changed {
+                    let path = std::path::Path::new(dir).join(p);
+                    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                    println!("formatted {}", path.display());
+                }
+                if changed.is_empty() {
+                    println!("{} file(s) already formatted", files.len());
+                }
+                true
+            }
+            Cmd::Write {
+                input,
+                version,
+                cells,
+                value,
+                mode,
+                by,
+                dry_run,
+                reason,
+            } => {
+                let mut a = open(&cli)?;
+                let mut cell = BTreeMap::new();
+                for c in cells {
+                    let (k, v) = c.split_once('=').ok_or_else(|| format!("--cell needs Dim=Member, not {c}"))?;
+                    cell.insert(k.to_string(), v.to_string());
+                }
+                let mut args = json!({"version": version, "input": input, "cell": cell, "mode": mode, "dry_run": dry_run});
+                if let Some(v) = value {
+                    args["value"] = J::String(v.clone());
+                }
+                if let Some(b) = by {
+                    args["by"] = J::String(b.clone());
+                }
+                if let Some(r) = reason {
+                    args["reason"] = J::String(r.clone());
+                }
+                print_reply(&a.call("write", &args), cli.json)
+            }
             Cmd::Load { dir } => {
                 let mut a = open(&cli)?;
                 let files = read_model_dir(dir).map_err(|e| e.to_string())?;
@@ -266,15 +409,32 @@ fn main() -> ExitCode {
             Cmd::Query { query, versions, format } => {
                 let mut a = open(&cli)?;
                 let r = a.call("query", &json!({"query": query, "versions": versions, "page_rows": 100000}));
-                if format == "json" { print_reply(&r, true) } else { print_reply(&r, cli.json) }
+                match format.as_str() {
+                    "json" => print_reply(&r, true),
+                    "csv" if r.get("ok") == Some(&J::Bool(true)) => {
+                        print!("{}", query_csv(&r));
+                        true
+                    }
+                    "table" | "csv" => print_reply(&r, cli.json),
+                    f => return Err(format!("unknown --format {f}; use table, csv or json")),
+                }
             }
-            Cmd::Run { operator, args } => {
+            Cmd::Run { operator, args, arg } => {
                 let mut a = open(&cli)?;
-                print_reply(&a.call("run", &json!({"operator": operator, "args": parse_json(args)?})), cli.json)
+                let mut args = parse_json(args)?;
+                if !args.is_object() {
+                    return Err("--args must be a JSON object".into());
+                }
+                for kv in arg {
+                    let (k, v) = kv.split_once('=').ok_or_else(|| format!("--arg needs key=value, not {kv}"))?;
+                    let val = serde_json::from_str::<J>(v).unwrap_or_else(|_| J::String(v.to_string()));
+                    args[k] = val;
+                }
+                print_reply(&a.call("run", &json!({"operator": operator, "args": args})), cli.json)
             }
             Cmd::Call { verb, args, read_only } => {
                 let mut a = open(&cli)?;
-                a.read_only = *read_only;
+                a.read_only = a.read_only || *read_only;
                 print_reply(&a.call(verb, &parse_json(args)?), true)
             }
             Cmd::Post { file } => {
@@ -313,26 +473,7 @@ fn main() -> ExitCode {
                 if r.get("ok") != Some(&J::Bool(true)) {
                     return Ok(print_reply(&r, true));
                 }
-                let cols: Vec<String> = r
-                    .pointer("/detail/columns")
-                    .and_then(|c| c.as_array())
-                    .map(|c| c.iter().map(cell_text).collect())
-                    .unwrap_or_default();
-                let esc = |s: String| {
-                    if s.contains([',', '"', '\n']) {
-                        format!("\"{}\"", s.replace('"', "\"\""))
-                    } else {
-                        s
-                    }
-                };
-                let mut out = format!("version,{}\n", cols.iter().cloned().map(esc).collect::<Vec<_>>().join(","));
-                for row in r.pointer("/detail/first_page").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
-                    let mut cells = vec![esc(row.get("version").map(cell_text).unwrap_or_default())];
-                    cells.extend(cols.iter().map(|c| esc(row.get(c).map(cell_text).unwrap_or_default())));
-                    out.push_str(&cells.join(","));
-                    out.push('\n');
-                }
-                std::fs::write(to, out).map_err(|e| e.to_string())?;
+                std::fs::write(to, query_csv(&r)).map_err(|e| e.to_string())?;
                 println!("wrote {to}");
                 true
             }
@@ -401,10 +542,29 @@ fn main() -> ExitCode {
             }
             Cmd::Mcp { read_only } => {
                 let mut a = open(&cli)?;
-                a.read_only = *read_only;
+                a.read_only = a.read_only || *read_only;
                 ftern_agent::mcp::serve_stdio(&mut a);
                 true
             }
+            Cmd::Serve { http, read_only, allow_remote } => {
+                let addr: std::net::SocketAddr = http.parse().map_err(|_| format!("--http needs host:port, not {http}"))?;
+                let token = std::env::var("FTERN_SERVE_TOKEN").ok().filter(|t| !t.is_empty());
+                let loopback = ftern_agent::http::check_bind(&addr, *allow_remote, token.as_deref())?;
+                let mut a = open(&cli)?;
+                a.read_only = a.read_only || *read_only;
+                let listener = std::net::TcpListener::bind(addr).map_err(|e| format!("cannot bind {addr}: {e}"))?;
+                let bound = listener.local_addr().map_err(|e| e.to_string())?;
+                eprintln!(
+                    "ftern serving {} on http://{bound} ({}{})",
+                    cli.ws,
+                    if a.read_only { "read-only" } else { "read-write" },
+                    if token.is_some() { ", token required" } else { "" }
+                );
+                let cfg = ftern_agent::http::HttpConfig { token, loopback };
+                ftern_agent::http::serve(&mut a, listener, &cfg);
+                true
+            }
+            Cmd::Lsp => return Ok(lsp::serve_stdio() == 0),
             Cmd::Tools => {
                 let mut a = Agent::new(Workspace::memory().map_err(|e| e.to_string())?, true);
                 print_reply(&a.call("tools", &json!({})), true)

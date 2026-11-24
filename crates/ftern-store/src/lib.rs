@@ -223,6 +223,14 @@ impl Store {
         Ok(())
     }
 
+    /// A second connection to the same database (used for `as_recorded` views).
+    pub fn try_clone(&self) -> Result<Store> {
+        Ok(Store {
+            conn: self.conn.try_clone().map_err(db)?,
+            path: self.path.clone(),
+        })
+    }
+
     pub fn next_seq(&self) -> Result<i64> {
         self.conn.query_row("SELECT nextval('ftern.seq')", [], |r| r.get(0)).map_err(db)
     }

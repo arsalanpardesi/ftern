@@ -1,0 +1,4 @@
+id = "lang.wc_needs_flow"
+spec = "0.3"
+description = "Working-capital drivers take a flow over Time, not a price (spec 10 \u00a75)."
+expect_model_error = "FTERN_TYPE"

@@ -331,6 +331,53 @@ impl Engine {
         self.cache.borrow_mut().clear();
     }
 
+    /// Every node whose value can change when `node` changes: the node itself, its transitive
+    /// dependents along the model's dependency edges, and every member of a solve block it
+    /// reaches (spec 06 §6, node granularity). Sorted, so the walk is deterministic.
+    pub fn downstream_of(&self, node: &str) -> BTreeSet<String> {
+        let m = &self.model;
+        let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (n, ni) in &m.nodes {
+            for d in &ni.deps {
+                users.entry(d.node.as_str()).or_default().push(n.as_str());
+            }
+        }
+        let mut out: BTreeSet<String> = BTreeSet::new();
+        let mut stack = vec![node.to_string()];
+        while let Some(n) = stack.pop() {
+            if !out.insert(n.clone()) {
+                continue;
+            }
+            if let Some(block) = m.solve_of.get(&n) {
+                for (sib, b) in &m.solve_of {
+                    if b == block && !out.contains(sib) {
+                        stack.push(sib.clone());
+                    }
+                }
+            }
+            for u in users.get(n.as_str()).into_iter().flatten() {
+                if !out.contains(*u) {
+                    stack.push((*u).to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Drop the cached values that depend on `input`, in every version (a scenario reads its
+    /// parent's inputs, and a measure may read another version), and keep the rest. This is
+    /// the dirty slice of spec 06 §6 at node granularity: nodes that cannot see the write keep
+    /// their cache.
+    pub fn invalidate_from(&self, input: &str) {
+        let dirty = self.downstream_of(input);
+        self.cache.borrow_mut().retain(|(n, _), _| !dirty.contains(n));
+    }
+
+    /// Number of (node, version) caches currently held. Used by tests and benchmarks.
+    pub fn cached_nodes(&self) -> usize {
+        self.cache.borrow().len()
+    }
+
     pub fn periods(&self) -> usize {
         self.data.dims[self.time_id as usize].len()
     }
@@ -650,7 +697,7 @@ impl Engine {
         }
         let n = seen.len();
         self.inputs.insert((input.to_string(), vkey), map);
-        self.invalidate();
+        self.invalidate_from(input);
         Ok(n)
     }
 
@@ -887,7 +934,7 @@ impl Engine {
                 m.insert(ch.coord.clone(), ch.new.clone());
             }
         }
-        self.invalidate();
+        self.invalidate_from(&req.target);
         let after = self.preview_values(&req.preview, &req.version);
         if req.dry_run || after.is_err() {
             match snapshot {
@@ -898,7 +945,7 @@ impl Engine {
                     self.inputs.remove(&(req.target.clone(), vkey));
                 }
             }
-            self.invalidate();
+            self.invalidate_from(&req.target);
         }
         let after = after?;
         let preview = req.preview.iter().cloned().zip(before).zip(after).map(|((n, b), a)| (n, b, a)).collect();
@@ -1025,7 +1072,7 @@ impl Engine {
                 Some(s) => self.inputs.insert((via.clone(), req.version.clone()), s),
                 None => self.inputs.remove(&(via.clone(), req.version.clone())),
             };
-            self.invalidate();
+            self.invalidate_from(&via);
             a
         } else {
             eval_m(self)?

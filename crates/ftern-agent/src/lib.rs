@@ -4,6 +4,7 @@
 
 pub mod conformance;
 pub mod guard;
+pub mod http;
 pub mod mcp;
 
 use ftern::json::*;
@@ -173,12 +174,33 @@ impl Agent {
                     .map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                     .unwrap_or_default();
                 let page = a.get("page_rows").and_then(|v| v.as_u64()).unwrap_or(PAGE_ROWS as u64) as usize;
-                let e = self.ws.engine()?;
-                let q = e.query(s(a, "query")?, &versions)?;
+                let text = s(a, "query")?;
+                // `as_recorded` (spec 05 §11, 07 §3.3) comes from the query text or the
+                // argument; the query then runs on a read-only view of the workspace as it had
+                // been recorded at that instant.
+                let parsed = ftern_lang::parse_query(text)?;
+                let at = match (parsed.as_recorded.as_deref(), so(a, "as_recorded")) {
+                    (Some(x), Some(y)) if ftern_types::parse_timestamp_us(x)? != ftern_types::parse_timestamp_us(y)? => {
+                        return Err(Error::new(Code::Type, "the query text and the as_recorded argument name different instants"));
+                    }
+                    (Some(x), _) | (None, Some(x)) => Some(ftern_types::parse_timestamp_us(x)?),
+                    (None, None) => None,
+                };
+                let view;
+                let ws = match at {
+                    Some(t) if self.ws.as_recorded != Some(t) => {
+                        view = self.ws.snapshot_at(t)?;
+                        &view
+                    }
+                    _ => &self.ws,
+                };
+                let e = ws.engine()?;
+                let q = e.query(text, &versions)?;
                 let body = query_json(&q, page, e);
                 let vs: BTreeSet<&String> = q.rows.iter().map(|r| &r.version).collect();
+                let stamp = at.or(ws.as_recorded).map(ftern_types::format_timestamp_us);
                 Ok(
-                    json!({"summary": {"rows": q.rows.len(), "versions": vs}, "detail": body, "cite": {"query": s(a, "query")?, "model_hash": self.ws.model_hash}}),
+                    json!({"summary": {"rows": q.rows.len(), "versions": vs}, "detail": body, "cite": {"query": text, "model_hash": ws.model_hash, "as_recorded": stamp}}),
                 )
             }
             "explain" => {

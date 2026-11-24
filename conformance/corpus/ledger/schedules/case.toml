@@ -1,0 +1,3 @@
+id = "ledger.schedules"
+spec = "0.3"
+description = "Prepaid by days, reversing accruals, depreciation conventions; exact and never twice (spec 08 \u00a78)."

@@ -1,0 +1,122 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Tern",
+  "scopeName": "source.tern",
+  "fileTypes": [
+    "tern"
+  ],
+  "patterns": [
+    {
+      "include": "#block-comment"
+    },
+    {
+      "include": "#line-comment"
+    },
+    {
+      "include": "#string"
+    },
+    {
+      "include": "#backtick"
+    },
+    {
+      "include": "#period"
+    },
+    {
+      "include": "#date"
+    },
+    {
+      "include": "#number"
+    },
+    {
+      "include": "#declaration"
+    },
+    {
+      "include": "#type"
+    },
+    {
+      "include": "#keyword"
+    },
+    {
+      "include": "#constant"
+    },
+    {
+      "include": "#call"
+    },
+    {
+      "include": "#operator"
+    }
+  ],
+  "repository": {
+    "block-comment": {
+      "name": "comment.block.tern",
+      "begin": "#\\[",
+      "end": "\\]#"
+    },
+    "line-comment": {
+      "name": "comment.line.number-sign.tern",
+      "match": "#(?!\\[).*$"
+    },
+    "string": {
+      "name": "string.quoted.double.tern",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.tern",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "backtick": {
+      "name": "variable.other.quoted.tern",
+      "match": "`[^`]*`"
+    },
+    "period": {
+      "name": "constant.other.period.tern",
+      "match": "@[A-Za-z0-9_.\\-]+"
+    },
+    "date": {
+      "name": "constant.numeric.date.tern",
+      "match": "\\b\\d{4}-\\d{2}-\\d{2}\\b"
+    },
+    "number": {
+      "name": "constant.numeric.tern",
+      "match": "\\b\\d+(?:\\.\\d+)?%?"
+    },
+    "declaration": {
+      "match": "^\\s*(tern|model|uses|pack|import|calendar|time|unit|currency|minor|dimension|relation|version|input|measure|metric|check|fn|solve|source|statement|post|period_map|set)\\b(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.tern"
+        },
+        "2": {
+          "name": "entity.name.tern"
+        }
+      }
+    },
+    "type": {
+      "name": "support.type.tern",
+      "match": "\\b(number|bool|text|date|period|timestamp|money|quantity|member|fx_rate)\\b(?=\\s*(<|\\b))"
+    },
+    "keyword": {
+      "name": "keyword.control.tern",
+      "match": "\\b(actuals_through|and|as|as_recorded|attribute|by|case|cr|default|dims|dr|elif|else|flow|for|format|from|hierarchy|horizon|if|in|is|jacobi|key|kind|let|level|limit|line|max_iter|member|members|name|not|opening|or|order|ordered|over|parent|query|required|round|shared|sparse|split|sql|stock|subtotal|table|then|to|tolerance|valid|via|when|where|within)\\b|\\bif\\?"
+    },
+    "constant": {
+      "name": "constant.language.tern",
+      "match": "\\b(true|false|blank)\\b"
+    },
+    "call": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "support.function.tern"
+        }
+      }
+    },
+    "operator": {
+      "name": "keyword.operator.tern",
+      "match": "\\?\\?|!=|<=|>=|[-+*/^=<>]"
+    }
+  }
+}

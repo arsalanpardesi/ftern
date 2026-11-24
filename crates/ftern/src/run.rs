@@ -56,6 +56,11 @@ pub const OPERATORS: &[(&str, &str, &str)] = &[
         "schedules sum to their price; nothing recognized twice",
         r#"{"book":"mgmt","entity":"US","period":"2026-06","schedules":[]}"#,
     ),
+    (
+        "schedule_v1",
+        "each schedule sums exactly to its total; nothing generated twice",
+        r#"{"book":"mgmt","entity":"US","period":"2026-06","kind":"prepaid","items":[{"id":"ins","amount":"1200.00","currency":"USD","start":"2026-01-01","end":"2027-01-01","expense_account":"6100","prepaid_account":"1300"}]}"#,
+    ),
     ("plan_postings_v1", "every plan entry balances", r#"{"version":"Fcst06","book":"mgmt"}"#),
     (
         "rolling_forecast_v1",
@@ -178,6 +183,15 @@ impl Workspace {
     /// detail and lineage. Proposed entries are posted only when `post: true`.
     pub fn run(&mut self, op: &str, a: &J) -> Result<(String, RunResult)> {
         let settings = self.settings()?;
+        // Ledger reads as recorded at an instant (spec 08 §7): entries posted after it are
+        // left out. An `as_recorded` workspace view has already left them out.
+        let recorded: Option<u64> = match so(a, "as_recorded") {
+            Some(t) => Some(self.posted_seq_at(ftern_types::parse_timestamp_us(t)?)?),
+            None => None,
+        };
+        if recorded.is_some() && b(a, "post") {
+            return Err(Error::new(Code::Guard, "an as_recorded run cannot post").fix("Drop `post` or `as_recorded`."));
+        }
         let mut post_after: Option<Vec<ftern_ops::Entry>> = None;
         let r: RunResult = match op {
             "trial_balance_v1" => {
@@ -191,7 +205,7 @@ impl Workspace {
                     so(a, "entity"),
                     from,
                     to,
-                    None,
+                    recorded,
                     if so(a, "currency_mode") == Some("transaction") {
                         CcyMode::Transaction
                     } else {
@@ -204,7 +218,7 @@ impl Workspace {
                 let sc = Scope {
                     book,
                     entity: so(a, "entity"),
-                    as_recorded: None,
+                    as_recorded: recorded,
                     plan: self.scope_version(a)?,
                 };
                 let version = so(a, "version").map(String::from);
@@ -287,6 +301,47 @@ impl Workspace {
                     });
                 }
                 let r = self.ledger.recognize_revenue(&sch, s(a, "book")?, s(a, "entity")?, s(a, "period")?)?;
+                if b(a, "post") {
+                    post_after = Some(r.proposed.clone());
+                }
+                r
+            }
+            "schedule_v1" => {
+                use ftern_ops::schedules::{ScheduleItem, ScheduleKind};
+                let kind = ScheduleKind::parse(s(a, "kind")?)?;
+                let acct = |x: &J, keys: &[&str]| -> Result<String> {
+                    keys.iter()
+                        .find_map(|k| so(x, k))
+                        .map(String::from)
+                        .ok_or_else(|| Error::new(Code::Type, format!("schedule rows need `{}`", keys[0])))
+                };
+                let credit_keys: &[&str] = match kind {
+                    ScheduleKind::Prepaid => &["prepaid_account", "credit_account"],
+                    ScheduleKind::AccrualReversing => &["accrual_account", "credit_account"],
+                    ScheduleKind::Depreciation => &["accumulated_account", "credit_account"],
+                };
+                let mut items = vec![];
+                for x in a.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    let amount = match d_opt(&x, "amount")? {
+                        Some(v) => v,
+                        None => d_opt(&x, "cost")?.ok_or_else(|| Error::new(Code::Type, "schedule rows need `amount` (or `cost`)"))?,
+                    };
+                    items.push(ScheduleItem {
+                        id: s(&x, "id")?.into(),
+                        amount,
+                        ccy: s(&x, "currency")?.into(),
+                        start: so(&x, "start").map(Date::parse).transpose()?,
+                        end: so(&x, "end").map(Date::parse).transpose()?,
+                        period: so(&x, "period").map(String::from),
+                        debit_account: acct(&x, &["expense_account", "debit_account"])?,
+                        credit_account: acct(&x, credit_keys)?,
+                        salvage: d_opt(&x, "salvage")?.unwrap_or(Dec::ZERO),
+                        life_periods: x.get("life_periods").and_then(|v| v.as_i64()),
+                        declining: so(&x, "method") == Some("declining"),
+                        half_month: so(&x, "convention") == Some("half_month"),
+                    });
+                }
+                let r = self.ledger.schedule(kind, &items, s(a, "book")?, s(a, "entity")?, s(a, "period")?)?;
                 if b(a, "post") {
                     post_after = Some(r.proposed.clone());
                 }
@@ -506,6 +561,12 @@ impl Workspace {
         let seq = self.store.next_seq()?;
         let run_id = format!("R{seq:010}");
         let summary: serde_json::Map<String, J> = r.summary.iter().map(|(k, v)| (k.clone(), sval_json(v))).collect();
+        // A run on an as_recorded view says so in its stored arguments (spec 13 §1).
+        let mut a = a.clone();
+        if let (Some(t), J::Object(m)) = (self.as_recorded, &mut a) {
+            m.entry("as_recorded").or_insert(J::String(ftern_types::format_timestamp_us(t)));
+        }
+        let a = &a;
         let hash = self.model_hash.clone().unwrap_or_default();
         let pack = self.engine.as_ref().map(|e| e.model.pack.clone()).unwrap_or_default();
         self.store.tx(|s| {

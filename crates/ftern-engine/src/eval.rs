@@ -974,6 +974,187 @@ impl<'e> Eval<'e> {
         Ok(acc)
     }
 
+    /// The flow `x` at leaf `j` of version `v` (inside the horizon), as a number or blank.
+    fn flow_at(&mut self, x: &Expr, ctx: &Ctx, v: &str, j: u32) -> Result<Option<Dec>> {
+        let c = ctx.with(self.time(), Bind::Leaf(j));
+        num(&self.eval(x, &c, v)?)
+    }
+
+    /// The balance left by a flow after `days` days of credit at the end of leaf `i` (spec 10
+    /// §5): the flow of the trailing `days` days, whole leaves first, the oldest leaf by its
+    /// share of days. Days that reach before the horizon start are covered by the opening
+    /// balance, which runs off evenly over `days` days, so the balance just before the horizon
+    /// is the opening balance itself. Exact until the single rounding at the end. `None` when
+    /// a flow cell the window reads is blank (blank is not zero).
+    #[allow(clippy::too_many_arguments)]
+    fn trailing_balance(&mut self, x: &Expr, ctx: &Ctx, v: &str, i: i64, h0: i64, days: &Dec, opening: &Dec, scale: &mut u8) -> Result<Option<Dec>> {
+        let cal = self.e.model.calendar().clone();
+        let mut remaining = *days;
+        let mut acc = Dec::ZERO;
+        let mut j = i;
+        while remaining.is_positive() && j >= h0 {
+            let p = &cal.periods[j as usize];
+            let d = Dec::from_i64(p.start.days_until(&p.end) as i64);
+            let Some(val) = self.flow_at(x, ctx, v, j as u32)? else { return Ok(None) };
+            *scale = (*scale).max(val.scale());
+            if remaining >= d {
+                acc = acc.add(&val)?;
+                remaining = remaining.sub(&d)?;
+            } else {
+                acc = acc.add(&val.mul(&remaining)?.div_at(&d, ftern_types::dec::DIV_SCALE, self.e.settings.rounding)?)?;
+                remaining = Dec::ZERO;
+            }
+            j -= 1;
+        }
+        if remaining.is_positive() {
+            acc = acc.add(&opening.mul(&remaining)?.div_at(days, ftern_types::dec::DIV_SCALE, self.e.settings.rounding)?)?;
+        }
+        Ok(Some(acc))
+    }
+
+    /// `collections_dso`, `payments_dpo`, `inventory_dio` and `deferred_billing` (spec 10 §5).
+    fn wc_driver(&mut self, f: &str, args: &[Arg], ctx: &Ctx, v: &str) -> Result<Val> {
+        let saved = self.sign.take();
+        let r = self.wc_driver_inner(f, args, ctx, v);
+        self.sign = saved;
+        r
+    }
+
+    fn wc_driver_inner(&mut self, f: &str, args: &[Arg], ctx: &Ctx, v: &str) -> Result<Val> {
+        let x = self
+            .arg(args, 0, "x")
+            .map(|a| a.value.clone())
+            .ok_or_else(|| Error::new(Code::Type, format!("{f}() needs a flow")))?;
+        let word = |s: &Self, pos: usize, name: &str| -> Option<String> {
+            s.arg(args, pos, name).and_then(|a| match &*a.value.kind {
+                ExprKind::Ref(w) => Some(w.clone()),
+                _ => None,
+            })
+        };
+        let output = args.iter().find(|a| a.name.as_deref() == Some("output")).and_then(|a| match &*a.value.kind {
+            ExprKind::Ref(w) => Some(w.clone()),
+            _ => None,
+        });
+        let fixed_scale = match args.iter().find(|a| a.name.as_deref() == Some("scale")) {
+            Some(a) => {
+                let e = a.value.clone();
+                match num(&self.eval(&e, ctx, v)?)? {
+                    Some(d) if d.is_integer() && !d.is_negative() && d.to_i64().unwrap_or(99) <= 18 => Some(d.to_i64().unwrap_or(0) as u8),
+                    Some(_) => return Err(Error::new(Code::Domain, format!("{f}() scale must be an integer from 0 to 18"))),
+                    None => return Ok(Val::Blank),
+                }
+            }
+            None => None,
+        };
+        let t = self.time_leaf(ctx)? as i64;
+        let h0 = self.version(v)?.horizon.0 as i64;
+        if t < h0 {
+            return Ok(Val::Blank);
+        }
+        let mode = self.e.settings.rounding;
+        if f == "deferred_billing" {
+            let terms = word(self, 1, "terms").unwrap_or_default();
+            let Some(k) = self.arg_num(args, 2, "recognition", ctx, v)? else {
+                return Ok(Val::Blank);
+            };
+            let k = match k.to_i64() {
+                Some(n) if k.is_integer() && n >= 1 => n,
+                _ => {
+                    return Err(Error::new(
+                        Code::Domain,
+                        "deferred_billing() recognition must be a whole number of periods, at least 1",
+                    ));
+                }
+            };
+            let step = match terms.as_str() {
+                "annual" => 12,
+                "quarterly" => 3,
+                "monthly" => 1,
+                "upfront" => k,
+                other => return Err(Error::new(Code::Domain, format!("unknown billing terms {other}"))),
+            };
+            let (mut billed, mut recognized, mut billed_cum, mut recognized_cum) = (Dec::ZERO, Dec::ZERO, Dec::ZERO, Dec::ZERO);
+            for s in h0..=t {
+                let Some(b) = self.flow_at(&x, ctx, v, s as u32)? else {
+                    return Ok(Val::Blank);
+                };
+                if b.is_zero() {
+                    continue;
+                }
+                let scale = fixed_scale.unwrap_or(b.scale().max(2));
+                // Installments cover `step` periods each (the last one the remainder) and sum
+                // to the booking exactly; revenue is ratable over `k` periods (largest
+                // remainder, 03 §2.1).
+                let n = (k + step - 1) / step;
+                let weights: Vec<Dec> = (0..n).map(|i| Dec::from_i64(step.min(k - i * step))).collect();
+                for (i, part) in distribute(&b, &weights, scale)?.into_iter().enumerate() {
+                    let at = s + i as i64 * step;
+                    if at == t {
+                        billed = billed.add(&part)?;
+                    }
+                    if at <= t {
+                        billed_cum = billed_cum.add(&part)?;
+                    }
+                }
+                let ones = vec![Dec::ONE; k as usize];
+                for (i, part) in distribute(&b, &ones, scale)?.into_iter().enumerate() {
+                    let at = s + i as i64;
+                    if at == t {
+                        recognized = recognized.add(&part)?;
+                    }
+                    if at <= t {
+                        recognized_cum = recognized_cum.add(&part)?;
+                    }
+                }
+            }
+            return Ok(Val::Num(match output.as_deref() {
+                Some("revenue") => recognized,
+                Some("closing") => billed_cum.sub(&recognized_cum)?,
+                _ => billed,
+            }));
+        }
+        let Some(days) = self.arg_num(args, 1, "days", ctx, v)? else {
+            return Ok(Val::Blank);
+        };
+        if days.is_negative() {
+            return Err(Error::new(Code::Domain, format!("{f}() days must not be negative")));
+        }
+        let Some(opening) = self.arg_num(args, 2, "opening", ctx, v)? else {
+            return Ok(Val::Blank);
+        };
+        let mut scale = opening.scale().max(2);
+        let Some(open_raw) = self.trailing_balance(&x, ctx, v, t - 1, h0, &days, &opening, &mut scale)? else {
+            return Ok(Val::Blank);
+        };
+        let Some(close_raw) = self.trailing_balance(&x, ctx, v, t, h0, &days, &opening, &mut scale)? else {
+            return Ok(Val::Blank);
+        };
+        let Some(flow) = self.flow_at(&x, ctx, v, t as u32)? else {
+            return Ok(Val::Blank);
+        };
+        let scale = fixed_scale.unwrap_or(scale.max(flow.scale()));
+        let open_bal = if t == h0 { opening } else { open_raw.round(scale, mode)? };
+        let close_bal = close_raw.round(scale, mode)?;
+        if output.as_deref() == Some("closing") {
+            return Ok(Val::Num(close_bal));
+        }
+        // AR and AP: cash = opening + increase − closing. Inventory: purchases are the
+        // balancing flow, closing − opening + cogs.
+        let (out, ok) = if f == "inventory_dio" {
+            let purchases = close_bal.sub(&open_bal)?.add(&flow)?;
+            let ok = open_bal.add(&purchases)?.sub(&flow)? == close_bal;
+            (purchases, ok)
+        } else {
+            let cash = open_bal.add(&flow)?.sub(&close_bal)?;
+            let ok = open_bal.add(&flow)?.sub(&cash)? == close_bal;
+            (cash, ok)
+        };
+        if !ok {
+            return Err(Error::new(Code::Identity, format!("{f}(): opening + increase − decrease ≠ closing")));
+        }
+        Ok(Val::Num(out))
+    }
+
     fn call(&mut self, f: &str, args: &[Arg], ctx: &Ctx, v: &str) -> Result<Val> {
         let need = |s: &Self, pos: usize, name: &str| -> Result<Arg> {
             s.arg(args, pos, name)
@@ -1398,6 +1579,7 @@ impl<'e> Eval<'e> {
                     _ => Val::Blank,
                 }
             }
+            "collections_dso" | "payments_dpo" | "inventory_dio" | "deferred_billing" => self.wc_driver(f, args, ctx, v)?,
             "depreciate" => {
                 let cost = self.arg_num(args, 0, "cost", ctx, v)?;
                 let life = self.arg_num(args, 1, "life", ctx, v)?;

@@ -340,6 +340,85 @@ case("planning.headcount_debt", "Roster identities; straight-line debt repays to
         ok=True, summary={"closing_principal": "0.00 USD"}),
 ], model="basic")
 
+# ---------- schedules (spec 08 §8) ----------
+# Prepaid 1200.00 over 2025 by days at cents: floors are 101.91 (31-day months), 92.05 (Feb)
+# and 98.63 (30-day months), 1199.94 in all; the six spare cents go to the largest remainders,
+# the seven 31-day months (.007808 each), ties to the first: Jan, Mar, May, Jul, Aug, Oct.
+SCHED_LEDGER = LEDGER.replace('  member "1500"', '  member "1300" name "Prepaid"           { type: asset, cf_class: operating }\n  member "2100" name "Accrued"           { type: liability, cf_class: operating }\n  member "5300" name "Insurance"         { type: expense }\n  member "1500"', 1)
+prepaid = [{"id": "ins", "amount": "1200.00", "currency": "USD", "start": "2025-01-01", "end": "2026-01-01", "expense_account": "5300", "prepaid_account": "1300"}]
+accrual = [{"id": "bonus", "amount": "500.00", "currency": "USD", "period": "2025-03", "expense_account": "5000", "accrual_account": "2100"}]
+assets = [
+    {"id": "laptops", "cost": "3600.00", "currency": "USD", "start": "2025-01-20", "life_periods": 36, "convention": "half_month", "expense_account": "5100", "accumulated_account": "1510"},
+    {"id": "server", "cost": "1000.00", "currency": "USD", "start": "2025-01-05", "life_periods": 4, "method": "declining", "expense_account": "5100", "accumulated_account": "1510"},
+]
+def sched(kind, period, items, post=False, **expect):
+    return run("schedule_v1", {"book": US, "entity": "US", "period": period, "kind": kind, "items": items, "post": post}, **expect)
+case("ledger.schedules", "Prepaid by days, reversing accruals, depreciation conventions; exact and never twice (spec 08 §8).", [
+    sched("prepaid", "2025-02", prepaid, ok=True, at=[["/detail/first_page/0/1", "92.05 USD"], ["/detail/first_page/0/2", "193.97 USD"]]),
+    sched("prepaid", "2025-12", prepaid, ok=True, at=[["/detail/first_page/0/1", "101.91 USD"], ["/detail/first_page/0/2", "1200.00 USD"], ["/detail/first_page/0/3", "1200.00 USD"]]),
+    sched("prepaid", "2025-01", prepaid, post=True, ok=True, summary={"entries": 1}),
+    sched("prepaid", "2025-01", prepaid, ok=True, summary={"entries": 0, "skipped": "ins"}),
+    sched("accrual_reversing", "2025-04", accrual, ok=True, summary={"entries": 0, "unposted_accruals": "bonus"}),
+    sched("accrual_reversing", "2025-03", accrual, post=True, ok=True, summary={"entries": 1}),
+    sched("accrual_reversing", "2025-04", accrual, post=True, ok=True, summary={"entries": 1}, at=[["/detail/first_page/0/1", "-500.00 USD"]]),
+    # Through April: insurance 101.92 dr, prepaid 101.92 cr; the bonus and its reversal net to 0.
+    run("trial_balance_v1", {"book": US, "entity": "US", "period": "2025-04"}, ok=True, summary={"total_debit": "101.92 USD", "total_credit": "101.92 USD", "identity_ok": True}),
+    # Laptops are in service on the 20th: half-month starts in February at 3600/36 = 100.00.
+    # The server is double-declining over 4 months: 500, 250, 125, then the remaining 125.
+    sched("depreciation", "2025-01", assets, ok=True, summary={"entries": 1}, at=[["/detail/first_page/0/0", "server"], ["/detail/first_page/0/1", "500.00 USD"]]),
+    sched("depreciation", "2025-03", assets, ok=True, summary={"entries": 2}, at=[["/detail/first_page/0/1", "100.00 USD"], ["/detail/first_page/0/2", "200.00 USD"], ["/detail/first_page/1/1", "125.00 USD"], ["/detail/first_page/1/2", "875.00 USD"]]),
+    sched("depreciation", "2025-04", assets, ok=True, at=[["/detail/first_page/1/1", "125.00 USD"], ["/detail/first_page/1/2", "1000.00 USD"]]),
+    sched("depreciation", "2025-03", [assets[0], dict(assets[1], id="laptops")], ok=False, code="FTERN_GRAIN"),
+    sched("deferred_revenue", "2025-03", prepaid, ok=False, code="FTERN_TYPE"),
+], model_src=SCHED_LEDGER)
+
+# ---------- working-capital drivers (spec 10 §5) ----------
+# Sales 3100.00, 2800.00, 3100.00 in Jan–Mar 2026; DSO 45 days; opening AR 600.00.
+#   AR Jan = 3100 + 600 × 14/45 = 3286.67;  collections = 600 + 3100 − 3286.67 = 413.33
+#   AR Feb = 2800 + 3100 × 17/31 = 4500.00; collections = 3286.67 + 2800 − 4500 = 1586.67
+#   AR Mar = 3100 + 2800 × 14/28 = 4500.00; collections = 4500 + 3100 − 4500 = 3100.00
+#   Inventory with the same numbers: purchases Jan = 3286.67 − 600 + 3100 = 5786.67.
+#   Bookings of 1200.00 billed quarterly over 12 months: 300.00 in Jan and Apr, 100.00 of
+#   revenue a month, deferred 200.00 at Jan and again at Apr.
+WC = BASIC + """input Sales: money<USD> over [Time] default 0 USD
+input Bookings: money<USD> over [Time] default 0 USD
+measure Collections: money<USD> over [Time] = collections_dso(Sales, 45, 600.00 USD)
+measure ARClosing = collections_dso(Sales, 45, 600.00 USD, output: closing)
+measure Purchases: money<USD> over [Time] = inventory_dio(Sales, 45, 600.00 USD)
+measure Billings: money<USD> over [Time] = deferred_billing(Bookings, quarterly, 12)
+measure Recognized = deferred_billing(Bookings, quarterly, 12, output: revenue)
+measure Deferred = deferred_billing(Bookings, quarterly, 12, output: closing)
+check ArRoll: ARClosing = prev(ARClosing, default: 600.00 USD) + Sales - Collections
+"""
+WQ = "/detail/first_page/"
+case("statements.working_capital", "DSO/DIO/billing drivers roll forward exactly (spec 10 §5).", [
+    write("Budget", "Sales", {"Time": "2026-01"}, "3100.00"),
+    write("Budget", "Sales", {"Time": "2026-02"}, "2800.00"),
+    write("Budget", "Sales", {"Time": "2026-03"}, "3100.00"),
+    write("Budget", "Bookings", {"Time": "2026-01"}, "1200.00"),
+    q("query Collections, ARClosing, Purchases by Time where Time in (@2026-01, @2026-02, @2026-03)", ["Budget"], ok=True,
+      at=[[WQ+"0/Collections", "413.33 USD"], [WQ+"1/Collections", "1586.67 USD"], [WQ+"2/Collections", "3100.00 USD"],
+          [WQ+"0/ARClosing", "3286.67 USD"], [WQ+"1/ARClosing", "4500.00 USD"], [WQ+"2/ARClosing", "4500.00 USD"],
+          [WQ+"0/Purchases", "5786.67 USD"]]),
+    q("query Collections where Time = @FY26.Q1", ["Budget"], ok=True, at=[[WQ+"0/Collections", "5100.00 USD"]]),
+    q("query Billings, Recognized, Deferred by Time where Time in (@2026-01, @2026-04)", ["Budget"], ok=True,
+      at=[[WQ+"0/Billings", "300.00 USD"], [WQ+"0/Recognized", "100.00 USD"], [WQ+"0/Deferred", "200.00 USD"],
+          [WQ+"1/Billings", "300.00 USD"], [WQ+"1/Deferred", "200.00 USD"]]),
+], model_src=WC)
+case("lang.wc_needs_flow", "Working-capital drivers take a flow over Time, not a price (spec 10 §5).", [],
+     model_src=BASIC + "measure Bad = collections_dso(Price, 30, 0 USD)\n", expect_model_error="FTERN_TYPE")
+
+# ---------- as_recorded (spec 07 §3.3, 05 §11) ----------
+# Wall-clock instants are not reproducible, so the corpus pins the two ends: the far future
+# is the current state, and an instant before the model was loaded has no model.
+case("storage.as_recorded", "Queries read the workspace as recorded at an instant, read-only (spec 07 §3.3).", [
+    write("Budget", "Units", {"Product": "Widget", "Time": "2026-01"}, "100"),
+    q('query Units where Product = Product.Widget and Time = @2026-01 as_recorded "9999-12-31T23:59:59Z"', ["Budget"], ok=True,
+      at=[["/detail/first_page/0/Units", "100 seat"], ["/cite/as_recorded", "9999-12-31T23:59:59.000000Z"]]),
+    q('query Units where Product = Product.Widget and Time = @2026-01 as_recorded "2000-01-01"', ["Budget"], ok=False, code="FTERN_NAME"),
+    q('query Units as_recorded "last tuesday"', ["Budget"], ok=False, code="FTERN_PARSE"),
+], model="basic")
+
 def main():
     shutil.rmtree(ROOT, ignore_errors=True)
     shutil.rmtree(MODELS, ignore_errors=True)

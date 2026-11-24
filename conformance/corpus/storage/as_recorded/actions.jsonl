@@ -1,0 +1,4 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"}}
+{"verb": "query", "args": {"query": "query Units where Product = Product.Widget and Time = @2026-01 as_recorded \"9999-12-31T23:59:59Z\"", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/Units", "100 seat"], ["/cite/as_recorded", "9999-12-31T23:59:59.000000Z"]]}}
+{"verb": "query", "args": {"query": "query Units where Product = Product.Widget and Time = @2026-01 as_recorded \"2000-01-01\"", "versions": ["Budget"]}, "expect": {"ok": false, "code": "FTERN_NAME"}}
+{"verb": "query", "args": {"query": "query Units as_recorded \"last tuesday\"", "versions": ["Budget"]}, "expect": {"ok": false, "code": "FTERN_PARSE"}}

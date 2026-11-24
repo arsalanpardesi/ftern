@@ -12,6 +12,7 @@ pub mod consol;
 pub mod fxops;
 pub mod ledger;
 pub mod planning;
+pub mod schedules;
 pub mod statements;
 
 pub use common::{LineageRow, RunResult, SVal, Status};

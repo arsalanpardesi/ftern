@@ -13,7 +13,7 @@ pub mod transcendental;
 pub mod unit;
 
 pub use calendar::{Calendar, Period, Scheme, YearEnd};
-pub use date::Date;
+pub use date::{Date, MAX_TIMESTAMP_US, format_timestamp_us, parse_timestamp_us};
 pub use daycount::{DayCount, yearfrac};
 pub use dec::{Dec, Rounding};
 pub use distribute::{distribute, round_preserving};

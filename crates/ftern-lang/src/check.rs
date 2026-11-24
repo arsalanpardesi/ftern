@@ -1800,6 +1800,66 @@ impl<'a> Checker<'a> {
                     class: t.class,
                 })
             }
+            // Working-capital drivers (spec 10 §5): a flow over Time in, a flow (or, with
+            // `output: closing`, the balance) out. They read earlier periods of the flow.
+            "collections_dso" | "payments_dpo" | "inventory_dio" | "deferred_billing" => {
+                let flow = self.need(args, 0, "x", f, sp)?.clone();
+                let saved = env.over_time;
+                env.over_time = true;
+                let t = self.ty(&flow.value, env)?;
+                env.over_time = saved;
+                if !t.vt.is_num() {
+                    return Err(self.err(Code::Type, format!("{f}() needs a money or number flow, not {}", t.vt), sp));
+                }
+                if !t.shape.contains_key(&self.cm.time_dim) {
+                    return Err(self.err(Code::Shape, format!("{f}() needs a flow over {}", self.cm.time_dim), sp));
+                }
+                if t.class != Class::Flow {
+                    return Err(self.err(Code::Type, format!("{f}() needs a flow, not a {}", crate::types::class_name(t.class)), sp));
+                }
+                let outputs: &[&str] = if f == "deferred_billing" {
+                    &["billings", "revenue", "closing"]
+                } else {
+                    &["flow", "closing"]
+                };
+                let mut output = outputs[0];
+                let mut shape = t.shape.clone();
+                for (i, a) in args.iter().enumerate() {
+                    let pos = args[..i].iter().filter(|x| x.name.is_none()).count();
+                    let word = |a: &Arg| match &*a.value.kind {
+                        ExprKind::Ref(w) => Some(w.clone()),
+                        _ => None,
+                    };
+                    match (a.name.as_deref(), pos) {
+                        (Some("output"), _) => {
+                            let w = word(a).unwrap_or_default();
+                            output = outputs
+                                .iter()
+                                .find(|o| **o == w)
+                                .ok_or_else(|| self.err(Code::Type, format!("{f}() output must be one of {}", outputs.join(", ")), sp))?;
+                        }
+                        (Some("terms"), _) | (None, 1) if f == "deferred_billing" => {
+                            if !matches!(word(a).as_deref(), Some("annual" | "quarterly" | "monthly" | "upfront")) {
+                                return Err(self.err(Code::Type, "deferred_billing() terms must be annual, quarterly, monthly or upfront", sp));
+                            }
+                        }
+                        (Some("x"), _) | (None, 0) => {}
+                        _ => {
+                            let at = self.ty(&a.value, env)?;
+                            let opening = matches!((a.name.as_deref(), pos), (Some("opening"), _) | (None, 2)) && f != "deferred_billing";
+                            if opening && !vt_compatible(&t.vt, &at.vt) {
+                                return Err(self.err(Code::Type, format!("{f}() opening balance must be {}, not {}", t.vt, at.vt), sp));
+                            }
+                            if !opening && !at.vt.is_num() {
+                                return Err(self.err(Code::Type, format!("{f}() needs a number here, not {}", at.vt), sp));
+                            }
+                            self.align(&mut shape, &at.shape, sp)?;
+                        }
+                    }
+                }
+                let class = if output == "closing" { Class::Stock } else { Class::Flow };
+                Ok(Ty { vt: t.vt, shape, class })
+            }
             "pmt" | "ipmt" | "ppmt" | "npv" | "xnpv" | "irr" | "xirr" | "accrue" | "depreciate" => {
                 let mut s = Shape::new();
                 let mut money: Option<VT> = None;

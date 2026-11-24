@@ -1,0 +1,4 @@
+id = "storage.as_recorded"
+spec = "0.3"
+description = "Queries read the workspace as recorded at an instant, read-only (spec 07 \u00a73.3)."
+model = "../../../models/basic"

@@ -111,6 +111,94 @@ impl fmt::Display for Date {
     }
 }
 
+/// The latest instant ftern accepts, 9999-12-31T23:59:59.999999Z, in microseconds since the
+/// epoch. Used as "no cutoff" for recorded-time reads.
+pub const MAX_TIMESTAMP_US: i64 = 253_402_300_799_999_999;
+
+/// Parse a UTC instant (spec 03 `timestamp`) to microseconds since 1970-01-01T00:00:00Z.
+///
+/// Accepted forms: `YYYY-MM-DD` (midnight), and `YYYY-MM-DD[T| ]HH:MM[:SS[.ffffff]]` followed
+/// by nothing, `Z`, or a `±HH:MM` offset. More than six fraction digits are refused rather
+/// than rounded, so the instant is always exact.
+pub fn parse_timestamp_us(s: &str) -> Result<i64> {
+    let t = s.trim();
+    let bad = || Error::new(Code::Parse, format!("not an ISO timestamp: {s:?}")).fix("Use 2026-11-21T10:00:00Z (UTC) or 2026-11-21.");
+    if t.len() < 10 || !t.is_char_boundary(10) {
+        return Err(bad());
+    }
+    let day = Date::parse(&t[..10]).map_err(|_| bad())?;
+    let mut us = day.0 as i64 * 86_400_000_000;
+    let rest = &t[10..];
+    if rest.is_empty() {
+        return Ok(us);
+    }
+    let rest = rest
+        .strip_prefix('T')
+        .or_else(|| rest.strip_prefix('t'))
+        .or_else(|| rest.strip_prefix(' '))
+        .ok_or_else(bad)?;
+    // Split the clock from the zone designator.
+    let (clock, zone) = match rest.find(['Z', 'z', '+', '-']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let two = |x: &str, max: i64| -> Result<i64> {
+        if x.len() != 2 || !x.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+        let v: i64 = x.parse().map_err(|_| bad())?;
+        if v > max { Err(bad()) } else { Ok(v) }
+    };
+    let (hms, frac) = match clock.split_once('.') {
+        Some((a, f)) => (a, Some(f)),
+        None => (clock, None),
+    };
+    let parts: Vec<&str> = hms.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return Err(bad());
+    }
+    let h = two(parts[0], 23)?;
+    let m = two(parts[1], 59)?;
+    let sec = if parts.len() == 3 { two(parts[2], 59)? } else { 0 };
+    if frac.is_some() && parts.len() != 3 {
+        return Err(bad());
+    }
+    let micros = match frac {
+        None => 0,
+        Some(f) if !f.is_empty() && f.len() <= 6 && f.bytes().all(|b| b.is_ascii_digit()) => {
+            let mut padded = f.to_string();
+            while padded.len() < 6 {
+                padded.push('0');
+            }
+            padded.parse::<i64>().map_err(|_| bad())?
+        }
+        Some(_) => return Err(bad()),
+    };
+    us += ((h * 60 + m) * 60 + sec) * 1_000_000 + micros;
+    match zone {
+        "" | "Z" | "z" => {}
+        z => {
+            let sign = if z.starts_with('-') { -1 } else { 1 };
+            let (oh, om) = z[1..].split_once(':').ok_or_else(bad)?;
+            let off = (two(oh, 23)? * 60 + two(om, 59)?) * 60_000_000;
+            // Local time = UTC + offset, so UTC = local − offset.
+            us -= sign * off;
+        }
+    }
+    if !(0..=MAX_TIMESTAMP_US).contains(&us) {
+        return Err(bad());
+    }
+    Ok(us)
+}
+
+/// Format microseconds since the epoch as `YYYY-MM-DDTHH:MM:SS.ffffffZ`.
+pub fn format_timestamp_us(us: i64) -> String {
+    let day = us.div_euclid(86_400_000_000);
+    let rem = us.rem_euclid(86_400_000_000);
+    let (h, m, s, f) = (rem / 3_600_000_000, rem / 60_000_000 % 60, rem / 1_000_000 % 60, rem % 1_000_000);
+    format!("{}T{h:02}:{m:02}:{s:02}.{f:06}Z", Date(day as i32))
+}
+
 /// Weekday names accepted in calendar declarations.
 pub fn parse_weekday(s: &str) -> Option<u32> {
     Some(match s.to_ascii_lowercase().as_str() {
@@ -147,5 +235,30 @@ mod tests {
         assert_eq!(Date::parse("2026-11-21").unwrap().weekday(), 6); // Saturday
         assert!(Date::parse("2025-02-29").is_err());
         assert_eq!(Date::parse("2026-01-31").unwrap().add_months(1).to_string(), "2026-02-28");
+    }
+
+    #[test]
+    fn timestamps() {
+        assert_eq!(parse_timestamp_us("1970-01-01").unwrap(), 0);
+        assert_eq!(parse_timestamp_us("1970-01-01T00:00:01Z").unwrap(), 1_000_000);
+        assert_eq!(parse_timestamp_us("1970-01-01 00:00:00.5").unwrap(), 500_000);
+        assert_eq!(parse_timestamp_us("1970-01-01T01:00:00+01:00").unwrap(), 0);
+        assert_eq!(parse_timestamp_us("1970-01-01T00:00:00-00:30").unwrap(), 1_800_000_000);
+        let t = parse_timestamp_us("2026-11-21T10:00:00.123456Z").unwrap();
+        assert_eq!(format_timestamp_us(t), "2026-11-21T10:00:00.123456Z");
+        assert_eq!(parse_timestamp_us(&format_timestamp_us(t)).unwrap(), t);
+        assert_eq!(format_timestamp_us(MAX_TIMESTAMP_US), "9999-12-31T23:59:59.999999Z");
+        for bad in [
+            "",
+            "2026-11-21T",
+            "2026-11-21T25:00",
+            "2026-11-21T10:00:00.1234567",
+            "2026-13-01",
+            "2026-11-21T10:00.5",
+            "yesterday",
+            "2026-11-21T10:00:00+0100",
+        ] {
+            assert!(parse_timestamp_us(bad).is_err(), "{bad}");
+        }
     }
 }

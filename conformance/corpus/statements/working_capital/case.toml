@@ -1,0 +1,3 @@
+id = "statements.working_capital"
+spec = "0.3"
+description = "DSO/DIO/billing drivers roll forward exactly (spec 10 \u00a75)."

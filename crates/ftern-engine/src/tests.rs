@@ -341,3 +341,140 @@ fn explain_gives_contributions() {
     let terms = x.children.iter().find(|c| c.node == "Terms").unwrap();
     assert_eq!(terms.contribution.as_ref().and_then(|v| v.num()).map(|d| d.is_zero()), Some(true));
 }
+
+#[test]
+fn a_write_keeps_caches_it_cannot_reach() {
+    let mut e = engine();
+    let c = cell(&[("Department", "Sales"), ("Time", "2025-03")]);
+    let r = cell(&[("Product", "Widget"), ("Time", "2025-01")]);
+    assert_eq!(n(e.value_at("Payroll", "Budget", &c).unwrap()), "120000");
+    assert_eq!(n(e.value_at("Revenue", "Budget", &r).unwrap()), "1000");
+    let before = e.cached_nodes();
+    // Units feeds Revenue and its aggregates, never Payroll or Heads.
+    let down = e.downstream_of("Units");
+    assert!(down.contains("Revenue") && down.contains("TotalRevenue") && down.contains("FamilyRevenue"));
+    assert!(!down.contains("Payroll") && !down.contains("Heads"));
+    // A solve block is dirtied as a whole.
+    let s = e.downstream_of("Op");
+    assert!(s.contains("Cash") && s.contains("Interest"));
+    let w = WriteReq {
+        version: "Budget".into(),
+        target: "Units".into(),
+        cell: r.clone(),
+        value: Some(Dec::parse("200").unwrap()),
+        mode: WriteMode::Set,
+        by: SpreadBy::Even,
+        via: None,
+        dry_run: false,
+        preview: vec![],
+    };
+    e.write(&w).unwrap();
+    let kept: Vec<String> = e.cache.borrow().keys().map(|k| k.0.clone()).collect();
+    assert!(kept.iter().any(|k| k == "Payroll"), "Payroll's cache survives a Units write: {kept:?}");
+    assert!(!kept.iter().any(|k| k == "Revenue" || k == "Units"));
+    assert!(e.cached_nodes() < before);
+    // And the values are right after the partial invalidation.
+    assert_eq!(n(e.value_at("Revenue", "Budget", &r).unwrap()), "2000");
+    assert_eq!(n(e.value_at("Payroll", "Budget", &c).unwrap()), "120000");
+    // A scenario reads its parent's inputs: its Revenue cache was dropped too.
+    assert_eq!(n(e.value_at("Revenue", "Upside", &r).unwrap()), "2000");
+}
+
+const WC: &str = r#"
+tern 1.0
+model wc
+calendar Fiscal = monthly(start: 2026-01-01, end: 2027-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+version Budget kind budget horizon @FY26
+input Sales: money<USD> over [Time] default 0 USD
+input Bookings: money<USD> over [Time] default 0 USD
+measure Collections: money<USD> over [Time] = collections_dso(Sales, 45, 600.00 USD)
+measure ARClosing = collections_dso(Sales, 45, 600.00 USD, output: closing)
+measure Payments: money<USD> over [Time] = payments_dpo(Sales, 0, 50.00 USD)
+measure Purchases: money<USD> over [Time] = inventory_dio(Sales, 45, 600.00 USD)
+measure Billings: money<USD> over [Time] = deferred_billing(Bookings, quarterly, 12)
+measure Recognized = deferred_billing(Bookings, quarterly, 12, output: revenue)
+measure Deferred = deferred_billing(Bookings, quarterly, 12, output: closing)
+check ArRoll: ARClosing = prev(ARClosing, default: 600.00 USD) + Sales - Collections
+"#;
+
+fn wc_engine() -> Engine {
+    let cm = ftern_lang::compile(&[("m.tern".into(), WC.into())]).unwrap();
+    let mut e = Engine::new(cm).unwrap();
+    let k = |t: &str| cell(&[("Time", t)]);
+    let d = |s: &str| Val::Num(Dec::parse(s).unwrap());
+    e.load_input_cells(
+        "Sales",
+        "Budget",
+        &[(k("2026-01"), d("3100.00")), (k("2026-02"), d("2800.00")), (k("2026-03"), d("3100.00"))],
+    )
+    .unwrap();
+    e.load_input_cells("Bookings", "Budget", &[(k("2026-01"), d("1200.00"))]).unwrap();
+    e
+}
+
+#[test]
+fn working_capital_drivers_roll_forward_exactly() {
+    let e = wc_engine();
+    let at = |m: &str, t: &str| {
+        e.value_at(m, "Budget", &cell(&[("Time", t)]))
+            .unwrap()
+            .num()
+            .map(|d| d.to_string())
+            .unwrap_or_default()
+    };
+    // DSO 45 days from 600.00 opening: Jan AR = 3100 + 600 × 14/45; Feb = 2800 + 3100 × 17/31;
+    // Mar = 3100 + 2800 × 14/28 (spec 10 §5).
+    assert_eq!(at("ARClosing", "2026-01"), "3286.67");
+    assert_eq!(at("ARClosing", "2026-02"), "4500.00");
+    assert_eq!(at("ARClosing", "2026-03"), "4500.00");
+    assert_eq!(at("Collections", "2026-01"), "413.33");
+    assert_eq!(at("Collections", "2026-02"), "1586.67");
+    assert_eq!(at("Collections", "2026-03"), "3100.00");
+    // Opening + sales − collections = closing over the quarter.
+    let q1 = |m: &str| e.value_at(m, "Budget", &cell(&[("Time", "2026-01..2026-03")])).unwrap().num().copied().unwrap();
+    assert_eq!(
+        Dec::parse("600.00")
+            .unwrap()
+            .add(&q1("Collections").neg())
+            .unwrap()
+            .add(&Dec::parse("9000.00").unwrap())
+            .unwrap(),
+        Dec::parse("4500.00").unwrap()
+    );
+    // Zero days: everything is paid in the period.
+    assert_eq!(at("Payments", "2026-01"), "3150.00");
+    // Purchases balance inventory: closing − opening + cogs.
+    assert_eq!(at("Purchases", "2026-01"), "5786.67");
+    // Quarterly billing of a 12-month booking: 300 every three months, 100 a month of revenue.
+    assert_eq!(at("Billings", "2026-01"), "300.00");
+    assert_eq!(at("Billings", "2026-02"), "0");
+    assert_eq!(at("Billings", "2026-04"), "300.00");
+    assert_eq!(at("Recognized", "2026-02"), "100.00");
+    assert_eq!(at("Deferred", "2026-01"), "200.00");
+    assert_eq!(at("Deferred", "2026-03"), "0.00");
+    assert_eq!(at("Deferred", "2026-04"), "200.00");
+    assert_eq!(at("Deferred", "2026-12"), "0.00");
+    let rep = e.recalc(&["Budget".to_string()]).unwrap();
+    assert!(rep.checks.iter().all(|c| c.failed.is_empty()), "roll-forward check fails");
+}
+
+#[test]
+fn working_capital_drivers_refuse_bad_shapes() {
+    for (body, code) in [
+        (
+            "input P: money<USD>/each over [Time]\nunit each\nmeasure B = collections_dso(P, 30, 0 USD)",
+            Code::Type,
+        ),
+        ("input S: money<USD> over [Time]\nmeasure B = collections_dso(S, 30, 0 EUR)", Code::Type),
+        ("input S: money<USD> over [Time]\nmeasure B = deferred_billing(S, weekly, 12)", Code::Type),
+        (
+            "input S: money<USD> over [Time]\nmeasure B = collections_dso(S, 30, 0 USD, output: nope)",
+            Code::Type,
+        ),
+    ] {
+        let src = WC.split("input Sales").next().unwrap().to_string() + body + "\n";
+        let err = ftern_lang::compile(&[("m.tern".into(), src.clone())]).map(|_| ()).unwrap_err();
+        assert_eq!(err.code, code, "{body}: {err}");
+    }
+}

@@ -202,3 +202,137 @@ fn export_import_roundtrip() {
     assert_eq!(flat(&q1), flat(&q2));
     ws2.verify().unwrap();
 }
+
+fn wait_a_tick() -> i64 {
+    // Recorded time has microsecond precision; make sure the next write is strictly later.
+    let t = ftern_store::now_us();
+    while ftern_store::now_us() <= t {}
+    t
+}
+
+#[test]
+fn as_recorded_reproduces_a_prior_state() {
+    let dir = tmp("asrec");
+    let path = format!("{dir}/plan.ftern");
+    let mut ws = Workspace::open(&path).unwrap();
+    ws.load_model(model()).unwrap();
+    seed(&mut ws);
+    set(&mut ws, "Fcst", "SeatPrice", &[("Product", "Core")], "10");
+    set(&mut ws, "Fcst", "Seats", &[("Product", "Core"), ("Time", "2026-04")], "100");
+    let t1 = wait_a_tick();
+    wait_a_tick();
+    // A restatement after t1: a new price and a late journal.
+    set(&mut ws, "Fcst", "SeatPrice", &[("Product", "Core")], "12");
+    ws.post(vec![je(
+        "2026-01",
+        json!([{"account": "1000", "debit": "5.00"}, {"account": "3000", "credit": "5.00"}]),
+    )])
+    .unwrap();
+    let rev = |w: &Workspace| {
+        let c = cell(&[("Product", "Core"), ("Time", "2026-04")]);
+        w.engine()
+            .unwrap()
+            .value_at("Revenue", "Fcst", &c)
+            .unwrap()
+            .num()
+            .map(|d| d.to_string())
+            .unwrap()
+    };
+    assert_eq!(rev(&ws), "1200");
+    let past = ws.snapshot_at(t1).unwrap();
+    assert_eq!(rev(&past), "1000", "as_recorded t1 sees the price as it was recorded");
+    assert_eq!(past.ledger.entries.len(), ws.ledger.entries.len() - 1, "the late journal is not visible at t1");
+    // The view is read-only.
+    let mut past = past;
+    let e = past
+        .post(vec![je(
+            "2026-01",
+            json!([{"account": "1000", "debit": "1.00"}, {"account": "3000", "credit": "1.00"}]),
+        )])
+        .unwrap_err();
+    assert_eq!(e.code, Code::Guard);
+    // Before the model was loaded there is nothing to read.
+    assert!(ws.snapshot_at(0).unwrap().engine.is_none());
+    // Ledger operators accept as_recorded too (spec 08 §7).
+    let stamp = ftern_types::format_timestamp_us(t1);
+    let (_, now) = ws.run("trial_balance_v1", &json!({"book": "mgmt", "period": "2026-01"})).unwrap();
+    let (_, then) = ws
+        .run("trial_balance_v1", &json!({"book": "mgmt", "period": "2026-01", "as_recorded": stamp}))
+        .unwrap();
+    let td = |r: &ftern::RunResult| d(r.summary["total_debit"].to_string().trim_end_matches(" USD"));
+    assert_eq!(td(&now).sub(&td(&then)).unwrap(), d("5.00"), "the late 5.00 journal is the only difference");
+    let err = ws
+        .run(
+            "close_period_v1",
+            &json!({"book": "mgmt", "entity": "US", "period": "2026-01", "as_recorded": stamp, "post": true}),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, Code::Guard);
+    // Re-opening the file gives the same answers: recorded time is persisted.
+    drop(ws);
+    let ws = Workspace::open(&path).unwrap();
+    assert_eq!(rev(&ws), "1200");
+    assert_eq!(rev(&ws.snapshot_at(t1).unwrap()), "1000");
+}
+
+#[test]
+fn schedules_sum_to_their_totals_and_never_repeat() {
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(model()).unwrap();
+    // Prepaid 1200.00 over 2026 by days; February has 28 of 365 days.
+    let prepaid = json!({"book": "mgmt", "entity": "US", "kind": "prepaid", "items": [
+        {"id": "ins", "amount": "1200.00", "currency": "USD", "start": "2026-01-01", "end": "2027-01-01", "expense_account": "5000", "prepaid_account": "1100"}]});
+    let mut total = Dec::ZERO;
+    for m in 1..=12 {
+        let mut a = prepaid.clone();
+        a["period"] = json!(format!("2026-{m:02}"));
+        let (_, r) = ws.run("schedule_v1", &a).unwrap();
+        let amt = r.proposed[0].lines[0].debit;
+        total = total.add(&amt).unwrap();
+        if m == 2 {
+            assert_eq!(amt.to_string(), "92.05");
+        }
+    }
+    assert_eq!(total, d("1200.00"), "a prepaid schedule sums exactly to its amount");
+    // Posting it once makes a second run skip it.
+    let mut a = prepaid.clone();
+    a["period"] = json!("2026-01");
+    a["post"] = json!(true);
+    ws.run("schedule_v1", &a).unwrap();
+    let (_, again) = ws.run("schedule_v1", &a).unwrap();
+    assert!(again.proposed.is_empty());
+    assert_eq!(again.summary["skipped"].to_string(), "ins");
+    // A reversing accrual: accrue in March, reverse the posted entry in April.
+    let acc = |p: &str, post: bool| {
+        json!({"book": "mgmt", "entity": "US", "period": p, "kind": "accrual_reversing", "post": post, "items": [
+            {"id": "bonus", "amount": "500.00", "currency": "USD", "period": "2026-03", "expense_account": "5000", "accrual_account": "2100"}]})
+    };
+    let (_, early) = ws.run("schedule_v1", &acc("2026-04", false)).unwrap();
+    assert_eq!(early.summary["unposted_accruals"].to_string(), "bonus");
+    ws.run("schedule_v1", &acc("2026-03", true)).unwrap();
+    let (_, rev) = ws.run("schedule_v1", &acc("2026-04", true)).unwrap();
+    assert_eq!(rev.proposed.len(), 1);
+    assert!(rev.proposed[0].reverses.is_some());
+    let (_, tb) = ws.run("trial_balance_v1", &json!({"book": "mgmt", "period": "2026-04"})).unwrap();
+    assert!(tb.identity_ok);
+    // Depreciation: 3600.00 over 36 months, half-month convention: in service on the 20th
+    // starts next month.
+    let dep = |p: &str| {
+        json!({"book": "mgmt", "entity": "US", "period": p, "kind": "depreciation", "items": [
+            {"id": "laptops", "cost": "3600.00", "currency": "USD", "start": "2026-01-20", "life_periods": 36, "convention": "half_month", "expense_account": "5100", "accumulated_account": "1510"},
+            {"id": "server", "cost": "1000.00", "currency": "USD", "start": "2026-01-05", "life_periods": 4, "method": "declining", "expense_account": "5100", "accumulated_account": "1510"}]})
+    };
+    let (_, jan) = ws.run("schedule_v1", &dep("2026-01")).unwrap();
+    assert_eq!(jan.proposed.len(), 1, "only the server depreciates in January");
+    let (_, mar) = ws.run("schedule_v1", &dep("2026-03")).unwrap();
+    let amounts: Vec<String> = mar.proposed.iter().map(|e| e.lines[0].debit.to_string()).collect();
+    assert_eq!(amounts, vec!["100.00", "125.00"]);
+    // Refusals.
+    let mut dup = dep("2026-03");
+    dup["items"][1]["id"] = json!("laptops");
+    assert_eq!(ws.run("schedule_v1", &dup).unwrap_err().code, Code::Grain);
+    let mut dr = prepaid.clone();
+    dr["kind"] = json!("deferred_revenue");
+    dr["period"] = json!("2026-01");
+    assert_eq!(ws.run("schedule_v1", &dr).unwrap_err().code, Code::Type);
+}

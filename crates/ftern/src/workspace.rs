@@ -25,6 +25,9 @@ pub struct Workspace {
     pub actor: String,
     pub model_hash: Option<String>,
     pub sources: Vec<(String, String)>,
+    /// Recorded-time cutoff in microseconds (spec 07 §3.3, 08 §7). `Some(t)` makes this a
+    /// read-only view of the workspace as it had been recorded at instant `t`.
+    pub as_recorded: Option<i64>,
 }
 
 fn hi(d: &Dec) -> DV {
@@ -93,9 +96,56 @@ impl Workspace {
             actor: "local".into(),
             model_hash: None,
             sources: vec![],
+            as_recorded: None,
         };
         ws.reload()?;
         Ok(ws)
+    }
+
+    /// A read-only view of this workspace as recorded at instant `t` (microseconds since the
+    /// epoch): every input cell, journal entry, member list, rate and version recorded after
+    /// `t` is left out, and the model is the one that was active at `t` (spec 07 §3.3).
+    pub fn snapshot_at(&self, t: i64) -> Result<Workspace> {
+        let mut ws = Workspace {
+            store: self.store.try_clone()?,
+            engine: None,
+            ledger: Ledger::default(),
+            rates: RateStore::default(),
+            edges: vec![],
+            actor: self.actor.clone(),
+            model_hash: None,
+            sources: vec![],
+            as_recorded: Some(t),
+        };
+        ws.reload()?;
+        Ok(ws)
+    }
+
+    /// The recorded-time cutoff used by replay: the snapshot instant or "no cutoff".
+    fn cutoff(&self) -> DV {
+        DV::BigInt(self.as_recorded.unwrap_or(ftern_types::MAX_TIMESTAMP_US))
+    }
+
+    /// Writes are refused on an `as_recorded` view: history cannot be written into the past.
+    fn writable(&self) -> Result<()> {
+        match self.as_recorded {
+            None => Ok(()),
+            Some(t) => Err(Error::new(
+                Code::Guard,
+                format!("this workspace view is as_recorded {}; it is read-only", ftern_types::format_timestamp_us(t)),
+            )
+            .fix("Write through the workspace itself, not an as_recorded view.")),
+        }
+    }
+
+    /// The greatest journal `posted_seq` recorded at or before instant `t`, for ledger reads
+    /// with `as_recorded` (spec 08 §7). `None` when nothing had been posted yet.
+    pub fn posted_seq_at(&self, t: i64) -> Result<u64> {
+        let r = self.store.rows(
+            "SELECT coalesce(max(posted_seq), 0) FROM ftern.journal_entry WHERE posted_at <= make_timestamp(?)",
+            &[DV::BigInt(t)],
+        )?;
+        Ok(r.first().and_then(|x| x[0].as_u64()).unwrap_or(0))
     }
 
     pub fn engine(&self) -> Result<&Engine> {
@@ -118,6 +168,7 @@ impl Workspace {
 
     /// Compile and store a model; the workspace's data is replayed onto the new model.
     pub fn load_model(&mut self, files: Vec<(String, String)>) -> Result<String> {
+        self.writable()?;
         let cm = ftern_lang::compile(&files)?;
         let hash = model_hash(&cm);
         // Validate the model against existing data before storing it.
@@ -130,6 +181,7 @@ impl Workspace {
             actor: self.actor.clone(),
             model_hash: None,
             sources: vec![],
+            as_recorded: None,
         };
         trial.install(cm.clone())?;
         let seq = self.store.next_seq()?;
@@ -286,9 +338,17 @@ impl Workspace {
 
     /// Rebuild in-memory state from the store.
     pub fn reload(&mut self) -> Result<()> {
-        let m = self
-            .store
-            .rows("SELECT model_hash FROM ftern_model.model WHERE active ORDER BY seq DESC LIMIT 1", &[])?;
+        let m = match self.as_recorded {
+            None => self
+                .store
+                .rows("SELECT model_hash FROM ftern_model.model WHERE active ORDER BY seq DESC LIMIT 1", &[])?,
+            // `active` is a current flag; at an earlier instant the latest model loaded by
+            // then was the active one.
+            Some(t) => self.store.rows(
+                "SELECT model_hash FROM ftern_model.model WHERE loaded_at <= make_timestamp(?) ORDER BY seq DESC LIMIT 1",
+                &[DV::BigInt(t)],
+            )?,
+        };
         self.engine = None;
         self.ledger = Ledger::default();
         self.rates = RateStore::default();
@@ -314,7 +374,8 @@ impl Workspace {
 
     fn replay(&mut self) -> Result<()> {
         // Members: the latest batch per dimension replaces the members.
-        let rows = self.store.rows("SELECT dim, key, name, attrs, seq FROM ftern.member WHERE seq = (SELECT max(seq) FROM ftern.member m2 WHERE m2.dim = ftern.member.dim) ORDER BY dim, key", &[])?;
+        let cut = self.cutoff();
+        let rows = self.store.rows("SELECT dim, key, name, attrs, seq FROM ftern.member WHERE seq = (SELECT max(seq) FROM ftern.member m2 WHERE m2.dim = ftern.member.dim AND m2.recorded_at <= make_timestamp(?)) ORDER BY dim, key", std::slice::from_ref(&cut))?;
         let mut by_dim: BTreeMap<String, Vec<Member>> = BTreeMap::new();
         for r in rows {
             let attrs: BTreeMap<String, Val> = serde_json::from_str::<BTreeMap<String, J>>(&j_str(&r[3]))
@@ -334,7 +395,10 @@ impl Workspace {
         if !self.engine()?.data.dims.is_empty() {
             self.ledger_from_model()?;
         }
-        let edges = self.store.rows("SELECT dim, parent, child FROM ftern.hierarchy_edge ORDER BY seq", &[])?;
+        let edges = self.store.rows(
+            "SELECT dim, parent, child FROM ftern.hierarchy_edge WHERE recorded_at <= make_timestamp(?) ORDER BY seq",
+            std::slice::from_ref(&cut),
+        )?;
         let mut he: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for r in edges {
             he.entry(j_str(&r[0])).or_default().push((j_str(&r[1]), j_str(&r[2])));
@@ -342,7 +406,7 @@ impl Workspace {
         for (d, es) in he {
             self.engine_mut()?.data.set_hierarchy_edges(&d, &es)?;
         }
-        let rel = self.store.rows("SELECT relation, fields FROM ftern.relation_row WHERE seq = (SELECT max(seq) FROM ftern.relation_row r2 WHERE r2.relation = ftern.relation_row.relation) ORDER BY relation, row_id", &[])?;
+        let rel = self.store.rows("SELECT relation, fields FROM ftern.relation_row WHERE seq = (SELECT max(seq) FROM ftern.relation_row r2 WHERE r2.relation = ftern.relation_row.relation AND r2.recorded_at <= make_timestamp(?)) ORDER BY relation, row_id", std::slice::from_ref(&cut))?;
         let mut by_rel: BTreeMap<String, Vec<BTreeMap<String, Val>>> = BTreeMap::new();
         for r in rel {
             let f: BTreeMap<String, J> = serde_json::from_str(&j_str(&r[1])).unwrap_or_default();
@@ -356,8 +420,8 @@ impl Workspace {
         }
         // Versions created or locked at run time.
         let vs = self.store.rows(
-            "SELECT version, kind, parent, horizon_from, horizon_to, locked FROM ftern.version ORDER BY seq",
-            &[],
+            "SELECT version, kind, parent, horizon_from, horizon_to, locked FROM ftern.version WHERE recorded_at <= make_timestamp(?) ORDER BY seq",
+            std::slice::from_ref(&cut),
         )?;
         for r in vs {
             let name = j_str(&r[0]);
@@ -376,8 +440,8 @@ impl Workspace {
         }
         // Rates and ownership.
         for r in self.store.rows(
-            "SELECT rate_id, base, quote, rate_type, valid_from, valid_to, price_coef, price_scale, source FROM ftern.fx_rate ORDER BY seq",
-            &[],
+            "SELECT rate_id, base, quote, rate_type, valid_from, valid_to, price_coef, price_scale, source FROM ftern.fx_rate WHERE recorded_at <= make_timestamp(?) ORDER BY seq",
+            std::slice::from_ref(&cut),
         )? {
             self.rates.add(Rate {
                 id: j_str(&r[0]),
@@ -394,7 +458,7 @@ impl Workspace {
             self.rates.pivot = Some(p.to_string());
         }
         self.engine_mut()?.rates = self.rates.clone();
-        for r in self.store.rows("SELECT parent, child, economic_coef, economic_scale, voting_coef, voting_scale, control, method_override, valid_from, valid_to FROM ftern.ownership_edge ORDER BY seq", &[])? {
+        for r in self.store.rows("SELECT parent, child, economic_coef, economic_scale, voting_coef, voting_scale, control, method_override, valid_from, valid_to FROM ftern.ownership_edge WHERE recorded_at <= make_timestamp(?) ORDER BY seq", std::slice::from_ref(&cut))? {
             self.edges.push(OwnershipEdge {
                 parent: j_str(&r[0]),
                 child: j_str(&r[1]),
@@ -407,17 +471,20 @@ impl Workspace {
             });
         }
         // Ledger.
-        for r in self.store.rows("SELECT book, source, account FROM ftern.account_map ORDER BY seq", &[])? {
+        for r in self.store.rows(
+            "SELECT book, source, account FROM ftern.account_map WHERE recorded_at <= make_timestamp(?) ORDER BY seq",
+            std::slice::from_ref(&cut),
+        )? {
             self.ledger.account_map.push(AccountMapRow {
                 book: j_str(&r[0]),
                 source: j_str(&r[1]),
                 account: j_str(&r[2]),
             });
         }
-        for r in self
-            .store
-            .rows("SELECT book, period_key, status, seq FROM ftern.period_status ORDER BY seq", &[])?
-        {
+        for r in self.store.rows(
+            "SELECT book, period_key, status, seq FROM ftern.period_status WHERE recorded_at <= make_timestamp(?) ORDER BY seq",
+            std::slice::from_ref(&cut),
+        )? {
             let st = match j_str(&r[2]).as_str() {
                 "hard_closed" => PeriodStatus::HardClosed,
                 "soft_closed" => PeriodStatus::SoftClosed,
@@ -429,9 +496,10 @@ impl Workspace {
         }
         self.load_entries()?;
         // Inputs: current values.
+        // The current value as of the cutoff: the greatest seq written by then (spec 07 §3.3).
         let cells = self.store.rows(
-            "SELECT input, version, coords, value_coef, value_scale, value_text, blank FROM ftern.v_input_current ORDER BY input, version, seq",
-            &[],
+            "SELECT input, version, coords, value_coef, value_scale, value_text, blank FROM (SELECT *, row_number() OVER (PARTITION BY input, version, coords_hash ORDER BY seq DESC) AS rn FROM ftern.input_cell WHERE written_at <= make_timestamp(?)) WHERE rn = 1 ORDER BY input, version, seq",
+            std::slice::from_ref(&cut),
         )?;
         let mut grouped: BTreeMap<(String, String), Vec<KeyedVal>> = BTreeMap::new();
         for r in cells {
@@ -456,7 +524,10 @@ impl Workspace {
                 e.load_input_cells(&input, &v, &rows)?;
             }
         }
-        for r in self.store.rows("SELECT version, input, coords, held FROM ftern.hold ORDER BY seq", &[])? {
+        for r in self.store.rows(
+            "SELECT version, input, coords, held FROM ftern.hold WHERE recorded_at <= make_timestamp(?) ORDER BY seq",
+            std::slice::from_ref(&cut),
+        )? {
             let keys: BTreeMap<String, String> = serde_json::from_str(&j_str(&r[2])).unwrap_or_default();
             let held = r[3].as_bool().unwrap_or(false);
             self.engine_mut()?.hold(&j_str(&r[0]), &j_str(&r[1]), &keys, held)?;
@@ -467,8 +538,8 @@ impl Workspace {
 
     fn load_entries(&mut self) -> Result<()> {
         let es = self.store.rows(
-            "SELECT entry_id, book, entity, period_key, entry_type, entry_date, posted_seq, posted_by, reverses_entry_id, description, txn_ccy, late, version, source_document_id FROM ftern.journal_entry ORDER BY posted_seq",
-            &[],
+            "SELECT entry_id, book, entity, period_key, entry_type, entry_date, posted_seq, posted_by, reverses_entry_id, description, txn_ccy, late, version, source_document_id FROM ftern.journal_entry WHERE posted_at <= make_timestamp(?) ORDER BY posted_seq",
+            &[self.cutoff()],
         )?;
         let lines = self.store.rows(
             "SELECT entry_id, line_no, account, debit_coef, debit_scale, credit_coef, credit_scale, fdebit_coef, fdebit_scale, fcredit_coef, fcredit_scale, rate_id, counterparty_entity, memo FROM ftern.journal_line ORDER BY entry_id, line_no",
@@ -612,6 +683,9 @@ impl Workspace {
     // ---------- writes ----------
 
     pub fn write(&mut self, req: &WriteReq, reason: Option<&str>) -> Result<WriteOutcome> {
+        if !req.dry_run {
+            self.writable()?;
+        }
         let out = self.engine_mut()?.write(req)?;
         if req.dry_run || out.changes.is_empty() {
             return Ok(out);
@@ -667,6 +741,7 @@ impl Workspace {
     }
 
     pub fn hold(&mut self, version: &str, input: &str, cell: &BTreeMap<String, String>, held: bool) -> Result<usize> {
+        self.writable()?;
         let n = self.engine_mut()?.hold(version, input, cell, held)?;
         let seq = self.store.next_seq()?;
         self.store.tx(|s| {
@@ -692,6 +767,7 @@ impl Workspace {
     }
 
     pub fn create_version(&mut self, name: &str, kind: &str, parent: Option<&str>) -> Result<()> {
+        self.writable()?;
         self.engine_mut()?.create_version(name, kind, parent, None)?;
         let vi = self.engine()?.versions[name].clone();
         let seq = self.store.next_seq()?;
@@ -716,6 +792,7 @@ impl Workspace {
     }
 
     pub fn lock_version(&mut self, name: &str) -> Result<usize> {
+        self.writable()?;
         let n = self.engine_mut()?.lock_version(name)?;
         let vi = self.engine()?.versions[name].clone();
         let seq = self.store.next_seq()?;
@@ -744,6 +821,7 @@ impl Workspace {
     }
 
     pub fn set_members(&mut self, dim: &str, members: Vec<Member>) -> Result<usize> {
+        self.writable()?;
         self.engine_mut()?.set_members(dim, members.clone())?;
         let seq = self.store.next_seq()?;
         let at = now_us();
@@ -772,6 +850,7 @@ impl Workspace {
     }
 
     pub fn set_relation_rows(&mut self, rel: &str, rows: Vec<BTreeMap<String, Val>>) -> Result<usize> {
+        self.writable()?;
         self.engine_mut()?.set_relation_rows(rel, rows.clone())?;
         let seq = self.store.next_seq()?;
         let at = now_us();
@@ -790,6 +869,7 @@ impl Workspace {
     }
 
     pub fn add_rates(&mut self, rates: Vec<Rate>) -> Result<usize> {
+        self.writable()?;
         let mut trial = self.rates.clone();
         for r in &rates {
             trial.add(r.clone())?;
@@ -826,6 +906,7 @@ impl Workspace {
     }
 
     pub fn add_ownership(&mut self, edges: Vec<OwnershipEdge>) -> Result<usize> {
+        self.writable()?;
         let at = now_us();
         self.store.tx(|s| {
             for e in &edges {
@@ -856,6 +937,7 @@ impl Workspace {
     }
 
     pub fn add_account_map(&mut self, rows: Vec<AccountMapRow>) -> Result<usize> {
+        self.writable()?;
         let at = now_us();
         self.store.tx(|s| {
             for r in &rows {
@@ -872,6 +954,7 @@ impl Workspace {
     }
 
     pub fn set_period_status(&mut self, book: &str, period: &str, st: PeriodStatus) -> Result<()> {
+        self.writable()?;
         self.ledger.set_status(book, period, st)?;
         let seq = self.ledger.seq as i64;
         let name = match st {
@@ -965,6 +1048,7 @@ impl Workspace {
 
     /// post_journal / post_journals (spec 08 §2): validate all, commit all or none.
     pub fn post(&mut self, entries: Vec<Entry>) -> Result<Vec<String>> {
+        self.writable()?;
         let before = self.ledger.entries.len();
         let seq_before = self.ledger.seq;
         let ids = self.ledger.post_journals(entries, &self.actor.clone())?;
@@ -980,6 +1064,7 @@ impl Workspace {
 
     /// Replace the plan entries of a version with a new generation (spec 10 §4).
     pub fn store_plan_entries(&mut self, version: &str, entries: Vec<Entry>) -> Result<usize> {
+        self.writable()?;
         let generation = self.store.next_seq()? as u64;
         let mut stamped = vec![];
         for mut e in entries {
