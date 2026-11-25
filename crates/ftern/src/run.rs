@@ -593,24 +593,28 @@ impl Workspace {
                     DV::Text(canon(&J::Object(summary))),
                 ],
             )?;
-            for (i, row) in r.rows.iter().enumerate() {
-                s.exec(
-                    "INSERT INTO ftern_run.detail VALUES (?, ?, ?)",
-                    &[
+            let detail: Vec<Vec<DV>> = r
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    vec![
                         DV::Text(run_id.clone()),
                         DV::BigInt(i as i64),
                         DV::Text(J::Array(row.iter().map(sval_json).collect()).to_string()),
-                    ],
-                )?;
-            }
-            for l in &r.lineage {
-                let (c, sc, cc) = match &l.contribution {
-                    Some((d, c)) => (DV::HugeInt(d.coef()), DV::UTinyInt(d.scale()), DV::Text(c.clone())),
-                    None => (DV::Null, DV::Null, DV::Null),
-                };
-                s.exec(
-                    "INSERT INTO ftern_run.lineage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    &[
+                    ]
+                })
+                .collect();
+            s.append("ftern_run", "detail", &detail)?;
+            let lineage: Vec<Vec<DV>> = r
+                .lineage
+                .iter()
+                .map(|l| {
+                    let (c, sc, cc) = match &l.contribution {
+                        Some((d, c)) => (DV::HugeInt(d.coef()), DV::UTinyInt(d.scale()), DV::Text(c.clone())),
+                        None => (DV::Null, DV::Null, DV::Null),
+                    };
+                    vec![
                         DV::Text(run_id.clone()),
                         DV::Text(l.output_key.clone()),
                         DV::Text(l.source_kind.clone()),
@@ -623,9 +627,10 @@ impl Workspace {
                             Some(n) => DV::Text(n.clone()),
                             None => DV::Null,
                         },
-                    ],
-                )?;
-            }
+                    ]
+                })
+                .collect();
+            s.append("ftern_run", "lineage", &lineage)?;
             Ok(())
         })?;
         Ok(run_id)

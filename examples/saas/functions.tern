@@ -1,0 +1,5 @@
+# SaaS KPIs (pure functions, spec 05 §4.9). Monthly figures are annualized x 12.
+fn arr(monthly_recurring: money<C>) -> money<C> = monthly_recurring * 12
+fn net_revenue_retention(start_arr: money<C>, expansion: money<C>, contraction: money<C>, churn: money<C>) -> number = safe_div(start_arr + expansion - contraction - churn, start_arr, else: blank)
+fn cac_payback_months(cac: money<C>, new_mrr: money<C>, gross_margin: number) -> number = safe_div(cac, new_mrr * gross_margin, else: blank)
+fn ltv(arpa_monthly: money<C>, gross_margin: number, monthly_churn: number) -> money<C> = safe_div(arpa_monthly * gross_margin, monthly_churn, else: blank)

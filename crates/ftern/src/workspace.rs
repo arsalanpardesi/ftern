@@ -127,7 +127,7 @@ impl Workspace {
     }
 
     /// Writes are refused on an `as_recorded` view: history cannot be written into the past.
-    fn writable(&self) -> Result<()> {
+    pub(crate) fn writable(&self) -> Result<()> {
         match self.as_recorded {
             None => Ok(()),
             Some(t) => Err(Error::new(
@@ -169,7 +169,14 @@ impl Workspace {
     /// Compile and store a model; the workspace's data is replayed onto the new model.
     pub fn load_model(&mut self, files: Vec<(String, String)>) -> Result<String> {
         self.writable()?;
-        let cm = ftern_lang::compile(&files)?;
+        // The workspace function library compiles with every model (spec 05 §4.9).
+        let cm = ftern_lang::compile(&self.with_library(files.clone())?).map_err(|e| {
+            if e.code == Code::Name && e.at.file.as_deref() == Some(crate::functions::LIBRARY_PATH) {
+                e.fix("The workspace function library defines this name too: rename it in the model, or remove it with `ftern fn remove`.")
+            } else {
+                e
+            }
+        })?;
         let hash = model_hash(&cm);
         // Validate the model against existing data before storing it.
         let mut trial = Workspace {
@@ -364,7 +371,7 @@ impl Workspace {
                 .into_iter()
                 .map(|r| (j_str(&r[0]), j_str(&r[1])))
                 .collect();
-            let cm = ftern_lang::compile(&files)?;
+            let cm = ftern_lang::compile(&self.with_library(files.clone())?)?;
             self.sources = files;
             self.install(cm)?;
             self.replay()?;
@@ -683,61 +690,99 @@ impl Workspace {
     // ---------- writes ----------
 
     pub fn write(&mut self, req: &WriteReq, reason: Option<&str>) -> Result<WriteOutcome> {
-        if !req.dry_run {
+        let mut outs = self.write_many(std::slice::from_ref(req), reason)?;
+        Ok(outs.remove(0))
+    }
+
+    /// Several writes as one batch: every one is validated in memory first, then they are
+    /// persisted together in one transaction with one audit event, or not at all.
+    pub fn write_many(&mut self, reqs: &[WriteReq], reason: Option<&str>) -> Result<Vec<WriteOutcome>> {
+        if reqs.iter().any(|r| !r.dry_run) {
             self.writable()?;
         }
-        let out = self.engine_mut()?.write(req)?;
-        if req.dry_run || out.changes.is_empty() {
-            return Ok(out);
+        let mut outs = vec![];
+        for req in reqs {
+            match self.engine_mut()?.write(req) {
+                Ok(o) => outs.push(o),
+                Err(e) => {
+                    if outs.iter().any(|o: &WriteOutcome| o.committed) {
+                        // Undo the in-memory part of the batch: the store is the source of truth.
+                        self.reload()?;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        let changes: Vec<(&WriteReq, &ftern_engine::CellChange)> = reqs
+            .iter()
+            .zip(&outs)
+            .filter(|(r, _)| !r.dry_run)
+            .flat_map(|(r, o)| o.changes.iter().map(move |c| (r, c)))
+            .collect();
+        if changes.is_empty() {
+            return Ok(outs);
         }
         let batch = format!("B{:010}", self.store.next_seq()?);
         let at = now_us();
         let actor = self.actor.clone();
-        let mode = format!("{:?}", req.mode).to_lowercase();
-        let shared = matches!(&self.engine()?.model.nodes.get(&out.changes[0].input).map(|n| &n.kind), Some(ftern_lang::NodeKind::Input(d)) if d.shared);
+        let e = self.engine()?;
+        let shared_of = |input: &str| matches!(e.model.nodes.get(input).map(|n| &n.kind), Some(ftern_lang::NodeKind::Input(d)) if d.shared);
+        type Row = (String, String, String, Val, bool, BTreeMap<String, String>);
+        let rows: Vec<Row> = changes
+            .iter()
+            .map(|(r, ch)| {
+                let mode = format!("{:?}", r.mode).to_lowercase();
+                (
+                    ch.input.clone(),
+                    ch.version.clone(),
+                    mode,
+                    ch.new.clone(),
+                    shared_of(&ch.input),
+                    ch.keys.iter().cloned().collect(),
+                )
+            })
+            .collect();
         let res = self.store.tx(|s| {
-            for ch in &out.changes {
-                let keys: BTreeMap<String, String> = ch.keys.iter().cloned().collect();
+            let mut cells: Vec<Vec<DV>> = Vec::with_capacity(rows.len());
+            for (input, version, mode, new, shared, keys) in &rows {
                 let coords = canon(&json!(keys));
                 let seq = s.next_seq()?;
-                let (c, scv, t, blank) = match &ch.new {
+                let (c, scv, t, blank) = match new {
                     Val::Num(d) => (hi(d), sc(d), DV::Null, false),
                     Val::Blank => (DV::Null, DV::Null, DV::Null, true),
                     o => (DV::Null, DV::Null, DV::Text(o.to_string()), false),
                 };
-                let version = if shared { "*".to_string() } else { ch.version.clone() };
-                s.exec(
-                    "INSERT INTO ftern.input_cell VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, make_timestamp(?), ?, NULL)",
-                    &[
-                        DV::BigInt(seq),
-                        txt(&ch.input),
-                        txt(&version),
-                        txt(&coords),
-                        txt(&ftern_store::sha256_hex(&coords)),
-                        c,
-                        scv,
-                        t,
-                        DV::Boolean(blank),
-                        txt(&batch),
-                        txt(&mode),
-                        txt(&actor),
-                        DV::BigInt(at),
-                        match reason {
-                            Some(r) => txt(r),
-                            None => DV::Null,
-                        },
-                    ],
-                )?;
+                let version = if *shared { "*".to_string() } else { version.clone() };
+                cells.push(vec![
+                    DV::BigInt(seq),
+                    txt(input),
+                    txt(&version),
+                    txt(&coords),
+                    txt(&ftern_store::sha256_hex(&coords)),
+                    c,
+                    scv,
+                    t,
+                    DV::Boolean(blank),
+                    txt(&batch),
+                    txt(mode),
+                    txt(&actor),
+                    DV::Timestamp(duckdb::types::TimeUnit::Microsecond, at),
+                    match reason {
+                        Some(r) => txt(r),
+                        None => DV::Null,
+                    },
+                    DV::Null,
+                ]);
             }
+            s.append("ftern", "input_cell", &cells)?;
             let h = s.batch_hash(&batch)?;
             s.audit(&actor, "write_input", &batch, &h)
         });
         if let Err(e) = res {
-            // Undo the in-memory change: the store is the source of truth.
             self.reload()?;
             return Err(e);
         }
-        Ok(out)
+        Ok(outs)
     }
 
     pub fn hold(&mut self, version: &str, input: &str, cell: &BTreeMap<String, String>, held: bool) -> Result<usize> {
@@ -975,6 +1020,8 @@ impl Workspace {
         let at = now_us();
         let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
         self.store.tx(|s| {
+            let mut line_rows: Vec<Vec<DV>> = vec![];
+            let mut dim_rows: Vec<Vec<DV>> = vec![];
             for e in entries {
                 let seq = s.next_seq()?;
                 let (cc, cs) = match &e.confidence {
@@ -1011,35 +1058,31 @@ impl Workspace {
                     };
                     let (fdc, fds) = f(&l.fdebit);
                     let (fcc, fcs) = f(&l.fcredit);
-                    s.exec(
-                        "INSERT INTO ftern.journal_line VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        &[
-                            txt(&e.id),
-                            DV::Int(i as i32 + 1),
-                            txt(&l.account),
-                            hi(&l.debit),
-                            sc(&l.debit),
-                            txt(&e.txn_ccy),
-                            hi(&l.credit),
-                            sc(&l.credit),
-                            txt(&e.txn_ccy),
-                            fdc,
-                            fds,
-                            fcc,
-                            fcs,
-                            opt(&l.rate_id),
-                            opt(&l.counterparty),
-                            opt(&l.memo),
-                        ],
-                    )?;
+                    line_rows.push(vec![
+                        txt(&e.id),
+                        DV::Int(i as i32 + 1),
+                        txt(&l.account),
+                        hi(&l.debit),
+                        sc(&l.debit),
+                        txt(&e.txn_ccy),
+                        hi(&l.credit),
+                        sc(&l.credit),
+                        txt(&e.txn_ccy),
+                        fdc,
+                        fds,
+                        fcc,
+                        fcs,
+                        opt(&l.rate_id),
+                        opt(&l.counterparty),
+                        opt(&l.memo),
+                    ]);
                     for (d, m) in &l.dims {
-                        s.exec(
-                            "INSERT INTO ftern.journal_line_dim VALUES (?, ?, ?, ?)",
-                            &[txt(&e.id), DV::Int(i as i32 + 1), txt(d), txt(m)],
-                        )?;
+                        dim_rows.push(vec![txt(&e.id), DV::Int(i as i32 + 1), txt(d), txt(m)]);
                     }
                 }
             }
+            s.append("ftern", "journal_line", &line_rows)?;
+            s.append("ftern", "journal_line_dim", &dim_rows)?;
             let target = ids.join(",");
             let h = s.entries_hash(&target)?;
             s.audit(&self.actor, "post_journal", &target, &h)

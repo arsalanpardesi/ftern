@@ -1,0 +1,4 @@
+id = "lang.fn_recursion"
+spec = "0.3"
+description = "User functions may not recurse (spec 05 \u00a74.9)."
+expect_model_error = "FTERN_CYCLE"

@@ -10,3 +10,6 @@ publish.workspace = true
 
 [dependencies]
 ftern-types.workspace = true
+
+[dev-dependencies]
+ftern-engine.workspace = true

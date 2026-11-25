@@ -1,0 +1,4 @@
+# Power-generation KPIs (pure functions, spec 05 §4.9).
+fn realized_price(revenue: money<C>, energy: quantity<MW*h>) -> money<C>/MW/h = safe_div(revenue, energy, else: blank)
+fn capacity_factor(energy: quantity<MW*h>, capacity: quantity<MW>, hours: quantity<h>) -> number = safe_div(energy, capacity * hours, else: blank)
+fn per_mw(amount: money<C>, capacity: quantity<MW>) -> money<C>/MW = safe_div(amount, capacity, else: blank)

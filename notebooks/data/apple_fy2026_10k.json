@@ -1,0 +1,91 @@
+{
+ "company": "Apple Inc.",
+ "cik": 320193,
+ "fiscal_year": "FY2026",
+ "period_end": "2026-09-26",
+ "units": "USD",
+ "source": "SEC EDGAR XBRL company facts, https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json",
+ "annual": {
+  "revenue": "478834000000",
+  "cost_of_sales": "245232000000",
+  "gross_profit": "233602000000",
+  "research_and_development": "45765000000",
+  "selling_general_admin": "29774000000",
+  "operating_income": "158063000000",
+  "other_income": "1174000000",
+  "income_tax": "27062000000",
+  "net_income": "132175000000",
+  "depreciation_amortization": "13423000000",
+  "capex": "9041000000",
+  "cash": "36305000000",
+  "receivables": "43817000000",
+  "inventory": "14541000000",
+  "ppe_net": "52084000000",
+  "total_assets": "404548000000",
+  "accounts_payable": "82252000000",
+  "total_liabilities": "292455000000",
+  "shareholders_equity": "112093000000",
+  "share_repurchases": "86390000000",
+  "dividends_paid": "15721000000",
+  "operating_cash_flow": "145097000000"
+ },
+ "prior_year": {
+  "revenue": "416161000000",
+  "cost_of_sales": "220960000000",
+  "net_income": "112010000000",
+  "operating_income": "133050000000"
+ },
+ "revenue_by_quarter": {
+  "Q1": {
+   "start": "2025-09-28",
+   "end": "2025-12-27",
+   "value": "143756000000",
+   "accession": "0000320193-26-000006"
+  },
+  "Q2": {
+   "start": "2025-12-28",
+   "end": "2026-03-28",
+   "value": "111184000000",
+   "accession": "0000320193-26-000013"
+  },
+  "Q3": {
+   "start": "2026-03-29",
+   "end": "2026-06-27",
+   "value": "109417000000",
+   "accession": "0000320193-26-000020"
+  },
+  "Q4": {
+   "start": "derived",
+   "end": "2026-09-26",
+   "value": "114477000000",
+   "accession": "FY less Q1-Q3"
+  }
+ },
+ "filings": {
+  "0000320193-26-000026": "2026-11-03"
+ },
+ "xbrl_concepts": {
+  "revenue": "RevenueFromContractWithCustomerExcludingAssessedTax",
+  "cost_of_sales": "CostOfGoodsAndServicesSold",
+  "gross_profit": "GrossProfit",
+  "research_and_development": "ResearchAndDevelopmentExpense",
+  "selling_general_admin": "SellingGeneralAndAdministrativeExpense",
+  "operating_income": "OperatingIncomeLoss",
+  "other_income": "NonoperatingIncomeExpense",
+  "income_tax": "IncomeTaxExpenseBenefit",
+  "net_income": "NetIncomeLoss",
+  "depreciation_amortization": "DepreciationDepletionAndAmortization",
+  "capex": "PaymentsToAcquirePropertyPlantAndEquipment",
+  "cash": "CashAndCashEquivalentsAtCarryingValue",
+  "receivables": "AccountsReceivableNetCurrent",
+  "inventory": "InventoryNet",
+  "ppe_net": "PropertyPlantAndEquipmentNet",
+  "total_assets": "Assets",
+  "accounts_payable": "AccountsPayableCurrent",
+  "total_liabilities": "Liabilities",
+  "shareholders_equity": "StockholdersEquity",
+  "share_repurchases": "PaymentsForRepurchaseOfCommonStock",
+  "dividends_paid": "PaymentsOfDividends",
+  "operating_cash_flow": "NetCashProvidedByUsedInOperatingActivities"
+ }
+}

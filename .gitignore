@@ -60,3 +60,13 @@ perf.data*
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Built native artifacts: maturin develop writes the Python extension next to the package,
+# and the Node addon is copied into js/. Build them; never commit them.
+crates/ftern-node/js/ftern.node
+*.node
+crates/ftern-py/python/ftern/*.so
+crates/ftern-py/python/ftern/*.pyd
+*.abi3.so
+*.dylib
+*.wasm

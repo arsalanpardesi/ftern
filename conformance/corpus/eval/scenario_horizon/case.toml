@@ -1,0 +1,4 @@
+id = "eval.scenario_horizon"
+spec = "0.3"
+description = "A scenario without its own horizon takes its parent's (spec 04 \u00a75)."
+model = "../../../models/basic"

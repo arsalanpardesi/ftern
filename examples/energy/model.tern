@@ -1,0 +1,75 @@
+# Power generation: installed MW x capacity factor x hours in the period = MWh, sold at a
+# contracted price; O&M per MW, land lease, offtaker payment terms, asset depreciation.
+tern 1.0
+model energy
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2026-01-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit MW
+unit h
+
+dimension Entity { member US name "Renewco" { currency: "USD" } }
+
+dimension Account {
+  member "1000" name "Cash"                     { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1100" name "Offtaker receivables"     { type: asset, cf_class: operating, monetary: true, tags: "ar" }
+  member "1500" name "Generating assets"        { type: asset, cf_class: investing }
+  member "1510" name "Accumulated depreciation" { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "3000" name "Sponsor equity"           { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"        { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings"    { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "4000" name "Power sales"              { type: revenue }
+  member "5000" name "Operations and maintenance" { type: expense }
+  member "5100" name "Land lease"               { type: expense }
+  member "5200" name "Asset depreciation"       { type: expense, tags: "depreciation" }
+}
+
+dimension Plant {
+  member Solar name "Mesa Solar" { technology: "solar" }
+  member Wind  name "Ridge Wind" { technology: "wind" }
+  attribute technology: text
+}
+
+version Actual kind actual
+version Budget kind budget   horizon @FY26 opening Actual
+version Fcst   kind forecast horizon @FY26 actuals_through @2026-03 opening Actual
+version LowWind kind scenario parent Budget
+
+input CapacityMW: quantity<MW> over [Plant, Time] stock default 150 MW
+input CapacityFactor: number over [Plant, Time] default 28%
+input Price: money<USD>/MW/h over [Plant] default 48 USD/MW/h
+input OandMPerMW: money<USD>/MW over [Plant, Time] default 1800 USD/MW
+input Lease: money<USD> over [Time] default 40000.00 USD
+input Capex: money<USD> over [Time] default 0 USD
+
+# Hours in each period come from the calendar (an intensive property of the period), so
+# February generates less than March.
+measure Hours: number over [Time] = days(Time) * 24
+# The same hours as a flow, so a year adds up to 8760 h (used by the fleet KPI).
+measure PeriodHours: quantity<h> over [Time] = days(Time) * 24 h
+measure Generation: quantity<MW*h> over [Plant, Time] = CapacityMW * CapacityFactor * Hours * 1 h
+measure PowerRevenue: money<USD> over [Plant, Time] = Generation * Price
+measure OandM: money<USD> over [Plant, Time] = CapacityMW * OandMPerMW
+measure Collections: money<USD> over [Time] = collections_dso(sum(PowerRevenue over Plant), 30, 0 USD)
+measure Depn: money<USD> over [Time] round 2 = cum(Capex) / 300
+
+metric RealizedPrice = realized_price(sum(PowerRevenue over Plant), sum(Generation over Plant))
+metric FleetCapacityFactor = capacity_factor(sum(Generation over Plant), sum(CapacityMW over Plant), PeriodHours)
+metric EbitdaPerMW = per_mw(sum(PowerRevenue - OandM over Plant) - Lease, sum(CapacityMW over Plant))
+
+post PowerRevenue dr OfftakerReceivables     cr PowerSales           dims [Plant]
+post Collections  dr Cash                    cr OfftakerReceivables
+post OandM        dr OperationsAndMaintenance cr Cash                dims [Plant]
+post Lease        dr LandLease               cr Cash
+post Capex        dr GeneratingAssets        cr Cash
+post Depn         dr AssetDepreciation       cr AccumulatedDepreciation
+
+statement IncomeStatement kind income {
+  line Revenue = accounts(type: [revenue, contra_revenue])
+  line OperatingCosts = accounts(keys: ["5000", "5100"])
+  subtotal EBITDA = Revenue - OperatingCosts
+  line DandA = accounts(tag: [depreciation])
+  subtotal NetIncome = EBITDA - DandA
+  metric EbitdaMargin = EBITDA / Revenue format percent
+}

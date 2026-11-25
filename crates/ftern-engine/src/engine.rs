@@ -240,6 +240,35 @@ impl Engine {
                 },
             );
         }
+        // A scenario is its parent plus input overrides (spec 04 §5): without its own horizon,
+        // actuals_through or opening source it takes its parent's, as a version created at run
+        // time does. Parents may be declared after their scenarios, so resolve to a fixed point.
+        loop {
+            let mut changed = false;
+            for name in &model.version_order {
+                let d = &model.versions[name];
+                let Some(p) = d.parent.as_ref().and_then(|p| versions.get(p)).cloned() else {
+                    continue;
+                };
+                let v = versions.get_mut(name).expect("version");
+                if d.horizon.is_none() && v.horizon != p.horizon {
+                    v.horizon = p.horizon;
+                    changed = true;
+                }
+                if d.actuals_through.is_none() && v.actuals_through != p.actuals_through {
+                    v.actuals_through = p.actuals_through;
+                    changed = true;
+                }
+                if d.opening.is_none() && v.opening != p.opening {
+                    v.opening = p.opening.clone();
+                    v.actual_source = p.actual_source.clone();
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
         let mut relations = BTreeMap::new();
         let model = Arc::new(model);
         let mut e = Engine {

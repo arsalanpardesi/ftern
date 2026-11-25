@@ -1,0 +1,73 @@
+# Lending: a loan book rolled forward by originations and repayments, interest earned at the
+# product yield, funding cost, expected-loss provisions; net interest margin.
+tern 1.0
+model lending
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2026-01-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+
+dimension Entity { member US name "Lender Bank" { currency: "USD" } }
+
+dimension Account {
+  member "1000" name "Cash and reserves"        { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1300" name "Loans receivable"         { type: asset, cf_class: investing, monetary: true }
+  member "1310" name "Loan loss allowance"      { type: contra_asset, cf_class: non_cash }
+  member "2200" name "Wholesale funding"        { type: liability, cf_class: financing, monetary: true }
+  member "3000" name "Share capital"            { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"        { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings"    { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "4000" name "Interest income"          { type: revenue }
+  member "5000" name "Interest expense"         { type: expense }
+  member "5100" name "Credit loss provisions"   { type: expense, tags: "non_cash" }
+  member "5200" name "Operating expenses"       { type: expense }
+}
+
+dimension Product { members ["Mortgage", "Card", "SME"] }
+
+version Actual kind actual
+version Budget kind budget   horizon @FY26 opening Actual
+version Fcst   kind forecast horizon @FY26 actuals_through @2026-03 opening Actual
+version Stress kind scenario parent Budget
+
+# Opening balances belong in the ledger as actuals (post them, or load a trial balance);
+# OpeningLoans seeds the driver roll-forward only.
+input OpeningLoans: money<USD> over [Product] default 100000000.00 USD
+input Originations: money<USD> over [Product, Time] default 4000000.00 USD
+input MonthlyRepayment: number over [Product] default 1.5%
+input Yield: number over [Product, Time] default 7.5%
+input CostOfFunds: number over [Time] default 4.25%
+input LossRate: number over [Product] default 1.2%
+input Opex: money<USD> over [Time] default 350000.00 USD
+
+# The loan book: a stock rolled forward each month (temporal recursion, spec 05 §9).
+measure Loans: money<USD> over [Product, Time] stock round 2 = prev(Loans, default: OpeningLoans) + Originations - Repayments
+measure Repayments: money<USD> over [Product, Time] round 2 = prev(Loans, default: OpeningLoans) * MonthlyRepayment
+measure InterestEarned: money<USD> over [Product, Time] round 2 = accrue(prev(Loans, default: OpeningLoans), Yield, ACT/365)
+measure InterestPaid: money<USD> over [Time] round 2 = accrue(prev(sum(Loans over Product), default: 0 USD), CostOfFunds, ACT/365)
+# Expected loss on new lending, charged when the loan is made.
+measure Provision: money<USD> over [Product, Time] round 2 = Originations * LossRate
+# Lending is funded wholesale: net new lending is borrowed.
+measure NetFunding: money<USD> over [Time] = sum(Originations - Repayments over Product)
+
+metric NetInterestMargin = nim(sum(InterestEarned over Product) - InterestPaid, sum(Loans over Product))
+metric CostOfRisk = cost_of_risk(sum(Provision over Product), sum(Loans over Product))
+check BookNonNegative: Loans >= 0 USD
+
+post Originations   dr LoansReceivable      cr CashAndReserves  dims [Product]
+post Repayments     dr CashAndReserves      cr LoansReceivable  dims [Product]
+post NetFunding     dr CashAndReserves      cr WholesaleFunding
+post InterestEarned dr CashAndReserves      cr InterestIncome   dims [Product]
+post InterestPaid   dr InterestExpense      cr CashAndReserves
+post Provision      dr CreditLossProvisions cr LoanLossAllowance dims [Product]
+post Opex           dr OperatingExpenses    cr CashAndReserves
+
+statement IncomeStatement kind income {
+  line InterestIncome = accounts(keys: ["4000"])
+  line InterestExpense = accounts(keys: ["5000"])
+  subtotal NetInterestIncome = InterestIncome - InterestExpense
+  line Provisions = accounts(keys: ["5100"])
+  line Costs = accounts(keys: ["5200"])
+  subtotal NetIncome = NetInterestIncome - Provisions - Costs
+  metric CostIncome = Costs / NetInterestIncome format percent
+}

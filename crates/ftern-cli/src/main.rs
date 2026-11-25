@@ -8,9 +8,8 @@ use serde_json::{Value as J, json};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+mod bench;
 mod lsp;
-
-const EXAMPLE_MODEL: &str = include_str!("../../../examples/three_statement/model.tern");
 
 #[derive(Parser)]
 #[command(name = "ftern", version, about = "ftern (\"eff-tern\"): an exact finance engine for FP&A")]
@@ -34,8 +33,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create a model directory with the example three-statement model.
-    Init { dir: String },
+    /// Create a model directory from a sector template (`--list` shows them).
+    Init {
+        #[arg(required_unless_present = "list")]
+        dir: Option<String>,
+        /// saas, retail, manufacturing, services, real_estate, lending, healthcare or energy.
+        #[arg(long, default_value = "saas")]
+        template: String,
+        #[arg(long)]
+        list: bool,
+    },
     /// Parse and type-check a model directory.
     Check { dir: String },
     /// Format a model directory in place (layout only; comments are kept).
@@ -56,7 +63,8 @@ enum Cmd {
         /// Cell coordinates as Dim=Member (repeatable).
         #[arg(long = "cell")]
         cells: Vec<String>,
-        #[arg(long)]
+        /// Negative values are fine: `--value -0.10`.
+        #[arg(long, allow_hyphen_values = true)]
         value: Option<String>,
         #[arg(long, default_value = "set")]
         mode: String,
@@ -84,7 +92,7 @@ enum Cmd {
         #[arg(long, default_value = "{}")]
         args: String,
         /// One argument as key=value; the value is parsed as JSON when it can be.
-        #[arg(long = "arg")]
+        #[arg(long = "arg", allow_hyphen_values = true)]
         arg: Vec<String>,
     },
     /// Call any agent verb with JSON arguments.
@@ -142,10 +150,25 @@ enum Cmd {
     Sql { sql: String },
     /// Recompute the audit chain and row hashes.
     Verify,
-    /// Export every canonical table as Parquet.
-    Export { dir: String },
-    /// Import an export into an empty workspace.
-    Import { dir: String },
+    /// Export. `ftern export <dir>`: every canonical table as Parquet. With `--to f.xlsx`:
+    /// `query "<tern query>"`, `statement <operator> --args '{...}'` or `template <input>`.
+    Export {
+        what: String,
+        target: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long = "version")]
+        versions: Vec<String>,
+        #[arg(long)]
+        args: Option<String>,
+    },
+    /// Import. A directory: a Parquet export into an empty workspace. A file (.xlsx, .xls,
+    /// .ods or .csv): data through a `--spec mapping.toml`, or an ftern input template.
+    Import {
+        path: String,
+        #[arg(long)]
+        spec: Option<String>,
+    },
     /// Run the conformance corpus against this build.
     Conformance {
         #[arg(long, default_value = "conformance/corpus")]
@@ -168,8 +191,70 @@ enum Cmd {
     },
     /// Language server over stdio (diagnostics, hover, definition, completion).
     Lsp,
+    /// The workspace function library: functions shared by every model in the workspace.
+    Fn {
+        #[command(subcommand)]
+        action: FnCmd,
+    },
+    /// Time the engine on a generated model (xs, s, m). Prints JSON.
+    Bench {
+        #[arg(long, default_value = "s")]
+        size: String,
+    },
+    /// The built-in function reference (spec 05 §8).
+    Stdlib {
+        /// Print spec/stdlib.md.
+        #[arg(long)]
+        markdown: bool,
+    },
     /// List verbs and operators.
     Tools,
+}
+
+#[derive(Subcommand)]
+enum FnCmd {
+    /// List the library (and the built-ins with --builtins).
+    List {
+        #[arg(long)]
+        builtins: bool,
+    },
+    /// Type-check a definition against the active model without storing it.
+    Check {
+        /// A .tern file holding one `fn` declaration.
+        file: Option<String>,
+        /// The definition inline instead of a file.
+        #[arg(short = 'e', long = "source")]
+        source: Option<String>,
+    },
+    /// Check and store a definition (replacing one of the same name).
+    Define {
+        file: Option<String>,
+        #[arg(short = 'e', long = "source")]
+        source: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Evaluate a call, e.g. "gross_margin(100 USD, 60 USD)" or "gross_margin(Revenue, Cogs)".
+    Test {
+        call: String,
+        /// Try an unsaved definition from this file.
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(short = 'e', long = "source")]
+        source: Option<String>,
+        #[arg(long = "version")]
+        version: Option<String>,
+    },
+    /// Remove a library function (refused while the model uses it).
+    Remove { name: String },
+}
+
+fn fn_source(file: &Option<String>, source: &Option<String>) -> Result<Option<String>, String> {
+    match (file, source) {
+        (Some(_), Some(_)) => Err("give a file or --source, not both".into()),
+        (Some(f), None) => std::fs::read_to_string(f).map(Some).map_err(|e| format!("cannot read {f}: {e}")),
+        (None, s) => Ok(s.clone()),
+    }
 }
 
 fn parse_json(s: &str) -> Result<J, String> {
@@ -297,18 +382,40 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let res: Result<bool, String> = (|| {
         Ok(match &cli.cmd {
-            Cmd::Init { dir } => {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                let p = std::path::Path::new(dir).join("model.tern");
-                if p.exists() {
-                    return Err(format!("{} already exists", p.display()));
+            Cmd::Init { dir, template, list } => {
+                if *list {
+                    for (n, d, _) in ftern::templates::TEMPLATES {
+                        println!("{n:14} {d}");
+                    }
+                    return Ok(true);
                 }
-                std::fs::write(&p, EXAMPLE_MODEL).map_err(|e| e.to_string())?;
-                println!("wrote {}. Next: ftern check {dir} && ftern --ws plan.ftern load {dir}", p.display());
+                let dir = dir.as_deref().unwrap_or(".");
+                let (_, _, files) = ftern::templates::TEMPLATES
+                    .iter()
+                    .find(|t| t.0 == template)
+                    .ok_or_else(|| format!("unknown template {template}; `ftern init --list` shows them"))?;
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                for (name, _) in *files {
+                    let p = std::path::Path::new(dir).join(name);
+                    if p.exists() {
+                        return Err(format!("{} already exists", p.display()));
+                    }
+                }
+                for (name, src) in *files {
+                    let p = std::path::Path::new(dir).join(name);
+                    std::fs::write(&p, src).map_err(|e| e.to_string())?;
+                    println!("wrote {}", p.display());
+                }
+                println!("Next: ftern check {dir} && ftern --ws plan.ftern load {dir}");
                 true
             }
             Cmd::Check { dir } => {
-                let files = read_model_dir(dir).map_err(|e| e.to_string())?;
+                let mut files = read_model_dir(dir).map_err(|e| e.to_string())?;
+                // The workspace's function library compiles with the model, when there is one.
+                if std::path::Path::new(&cli.ws).exists() {
+                    let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                    files = ws.with_library(files).map_err(|e| e.to_string())?;
+                }
                 match ftern_lang::compile(&files) {
                     Ok(cm) => {
                         println!(
@@ -512,19 +619,79 @@ fn main() -> ExitCode {
                 let mut a = open(&cli)?;
                 print_reply(&a.call("verify", &json!({})), cli.json)
             }
-            Cmd::Export { dir } => {
-                let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
-                let n = ws.store.export(dir).map_err(|e| e.to_string())?;
-                println!("exported {n} tables to {dir}");
-                true
+            Cmd::Export {
+                what,
+                target,
+                to,
+                versions,
+                args,
+            } => {
+                let Some(to) = to else {
+                    if target.is_some() {
+                        return Err("an xlsx export needs --to <file.xlsx>".into());
+                    }
+                    let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                    let n = ws.store.export(what).map_err(|e| e.to_string())?;
+                    println!("exported {n} tables to {what}");
+                    return Ok(true);
+                };
+                let mut a = open(&cli)?;
+                let path = std::path::Path::new(to);
+                let arg = target.as_deref().ok_or_else(|| format!("ftern export {what} needs an argument"))?;
+                let r = match what.as_str() {
+                    "query" => ftern_xlsx::export::query(&a.ws, arg, versions, path),
+                    "statement" => {
+                        let args = parse_json(args.as_deref().unwrap_or("{}"))?;
+                        ftern_xlsx::export::statement(&mut a.ws, arg, &args, path)
+                    }
+                    "template" => {
+                        let v = versions.first().ok_or("a template needs --version")?;
+                        ftern_xlsx::export::input_template(&a.ws, arg, v, path)
+                    }
+                    w => return Err(format!("export what? query, statement or template, not {w}")),
+                };
+                match r {
+                    Ok(j) => {
+                        println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default());
+                        true
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        false
+                    }
+                }
             }
-            Cmd::Import { dir } => {
-                let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
-                ws.store.import(dir).map_err(|e| e.to_string())?;
-                let mut ws = ws;
-                ws.reload().map_err(|e| e.to_string())?;
-                println!("imported {dir} into {}", cli.ws);
-                true
+            Cmd::Import { path, spec } => {
+                let p = std::path::Path::new(path);
+                if p.is_dir() {
+                    let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                    ws.store.import(path).map_err(|e| e.to_string())?;
+                    let mut ws = ws;
+                    ws.reload().map_err(|e| e.to_string())?;
+                    println!("imported {path} into {}", cli.ws);
+                    return Ok(true);
+                }
+                let mut a = open(&cli)?;
+                let r = match spec {
+                    Some(s) => {
+                        let text = std::fs::read_to_string(s).map_err(|e| format!("cannot read {s}: {e}"))?;
+                        ftern_xlsx::import::Mapping::parse(&text).and_then(|m| ftern_xlsx::import::import(&mut a, p, &m))
+                    }
+                    None => ftern_xlsx::import::import_template(&mut a, p),
+                };
+                match r {
+                    Ok(j) => {
+                        println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default());
+                        true
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        for c in e.cells.iter().take(20) {
+                            eprintln!("  {c}");
+                        }
+                        false
+                    }
+                }
             }
             Cmd::Conformance { corpus } => {
                 let results = ftern_agent::conformance::run_corpus(std::path::Path::new(corpus));
@@ -565,6 +732,70 @@ fn main() -> ExitCode {
                 true
             }
             Cmd::Lsp => return Ok(lsp::serve_stdio() == 0),
+            Cmd::Bench { size } => {
+                let r = bench::run(size).map_err(|e| e.to_string())?;
+                println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
+                true
+            }
+            Cmd::Stdlib { markdown } => {
+                if *markdown {
+                    print!("{}", ftern_lang::stdlib::markdown());
+                } else {
+                    for (_, group, sig, doc) in ftern_lang::stdlib::BUILTINS {
+                        println!("{group:16} {sig}\n{:16} {doc}", "");
+                    }
+                }
+                true
+            }
+            Cmd::Fn { action } => {
+                let mut a = open(&cli)?;
+                let need = |f: &Option<String>, s: &Option<String>| -> Result<String, String> {
+                    fn_source(f, s)?.ok_or_else(|| "give a .tern file or --source".to_string())
+                };
+                match action {
+                    FnCmd::List { builtins } => {
+                        let r = a.call("function", &json!({"action": "list", "builtins": builtins}));
+                        if cli.json || *builtins {
+                            return Ok(print_reply(&r, true));
+                        }
+                        let lib = r.get("library").and_then(|l| l.as_array()).cloned().unwrap_or_default();
+                        if lib.is_empty() {
+                            println!("the function library is empty (built-ins: ftern stdlib)");
+                        }
+                        for f in lib {
+                            println!("{}", cell_text(&f["signature"]));
+                            let d = cell_text(&f["description"]);
+                            if !d.is_empty() {
+                                println!("    {d}");
+                            }
+                        }
+                        r.get("ok") == Some(&J::Bool(true))
+                    }
+                    FnCmd::Check { file, source } => {
+                        let src = need(file, source)?;
+                        print_reply(&a.call("function", &json!({"action": "check", "source": src})), true)
+                    }
+                    FnCmd::Define { file, source, description } => {
+                        let src = need(file, source)?;
+                        let chk = a.call("function", &json!({"action": "check", "source": src}));
+                        if chk.get("ok") != Some(&J::Bool(true)) {
+                            return Ok(print_reply(&chk, true));
+                        }
+                        print_reply(
+                            &a.call("function", &json!({"action": "define", "source": src, "description": description})),
+                            cli.json,
+                        )
+                    }
+                    FnCmd::Test { call, file, source, version } => {
+                        let src = fn_source(file, source)?;
+                        print_reply(
+                            &a.call("function", &json!({"action": "test", "call": call, "source": src, "version": version})),
+                            true,
+                        )
+                    }
+                    FnCmd::Remove { name } => print_reply(&a.call("function", &json!({"action": "remove", "name": name})), cli.json),
+                }
+            }
             Cmd::Tools => {
                 let mut a = Agent::new(Workspace::memory().map_err(|e| e.to_string())?, true);
                 print_reply(&a.call("tools", &json!({})), true)

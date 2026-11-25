@@ -37,6 +37,11 @@ pub const VERBS: &[(&str, &str, bool)] = &[
     ("model_check", "Type-check proposed Tern source and evaluate it on a scratch copy.", false),
     ("model_apply", "Load a model change that passed model_check.", true),
     (
+        "function",
+        "User functions: list (library; builtins: true adds the standard library), check, test (evaluate a call), define (after check), remove.",
+        true,
+    ),
+    (
         "data",
         "Load reference data: members, relation rows, rates, ownership, account maps, period status.",
         true,
@@ -55,6 +60,8 @@ pub struct Agent {
     pub ws: Workspace,
     pub read_only: bool,
     checked: BTreeSet<String>,
+    /// Function sources that passed `function check` in this session (by content hash).
+    checked_fns: BTreeSet<String>,
 }
 
 fn err_json(e: &Error) -> J {
@@ -104,6 +111,7 @@ impl Agent {
             ws,
             read_only,
             checked: BTreeSet::new(),
+            checked_fns: BTreeSet::new(),
         }
     }
 
@@ -115,7 +123,10 @@ impl Agent {
             Some(w) => {
                 // A writing verb is allowed read-only only when it cannot write: a dry run, or an
                 // operator run that neither posts nor stores plan entries.
-                let effective_write = w && !(matches!(verb, "write" | "post") && b(args, "dry_run")) && !(verb == "run" && is_read_only_op(args));
+                let effective_write = w
+                    && !(matches!(verb, "write" | "post") && b(args, "dry_run"))
+                    && !(verb == "run" && is_read_only_op(args))
+                    && !(verb == "function" && !matches!(so(args, "action"), Some("define" | "remove")));
                 if self.read_only && effective_write {
                     Err(Error::new(Code::Guard, format!("{verb} is not allowed: the server is read-only"))
                         .fix("Use dry_run: true, or ask the user to start the server without --read-only."))
@@ -307,6 +318,7 @@ impl Agent {
                 Ok(json!({"summary": {"model_hash": mh, "applied": true}}))
             }
             "data" => self.data(a),
+            "function" => self.function(a),
             "sql" => {
                 let sql = s(a, "sql")?;
                 guard::validate_select(sql)?;
@@ -397,7 +409,7 @@ impl Agent {
 
     fn model_check(&mut self, a: &J) -> Result<J> {
         let files = files_of(a)?;
-        let cm = ftern_lang::compile(&files)?;
+        let cm = ftern_lang::compile(&self.ws.with_library(files.clone())?)?;
         let mut changed = vec![];
         if let Some(e) = &self.ws.engine {
             for (n, ni) in &cm.nodes {
@@ -443,6 +455,47 @@ impl Agent {
             json!({"summary": {"compiles": true, "evaluates": ok, "changed": changed.len(), "content_hash": h}, "changed": changed, "scratch": scratch,
             "locked_versions_unaffected": self.ws.engine.as_ref().map(|e| e.versions.values().filter(|v| v.locked).map(|v| v.name.clone()).collect::<Vec<_>>())}),
         )
+    }
+
+    /// The `function` verb (spec 05 §4.9, 15 §4). Source text is Tern code, checked like any
+    /// model change: only one pure `fn` declaration is accepted.
+    fn function(&mut self, a: &J) -> Result<J> {
+        match s(a, "action")? {
+            "list" => {
+                let mut out = json!({"library": self.ws.library_json()?});
+                if b(a, "builtins") {
+                    out["builtins"] = ftern::functions::builtins_json();
+                }
+                Ok(out)
+            }
+            "check" => {
+                let src = s(a, "source")?;
+                let info = self.ws.check_function(src)?;
+                self.checked_fns.insert(ftern_store::sha256_hex(src));
+                Ok(json!({"summary": {"valid": true, "name": info["name"], "signature": info["signature"]}, "detail": info}))
+            }
+            "test" => {
+                let rows = self.ws.test_function(s(a, "call")?, so(a, "source"), so(a, "version"))?;
+                Ok(json!({"summary": {"rows": rows.as_array().map(|r| r.len()).unwrap_or(0)}, "rows": rows}))
+            }
+            "define" => {
+                let src = s(a, "source")?;
+                if !self.checked_fns.contains(&ftern_store::sha256_hex(src)) {
+                    return Err(Error::new(Code::Guard, "define needs a successful `function check` of the same source first"));
+                }
+                let name = self.ws.define_function(src, so(a, "description").unwrap_or(""))?;
+                Ok(json!({"summary": {"defined": name, "model_hash": self.ws.model_hash}}))
+            }
+            "remove" => {
+                let name = s(a, "name")?;
+                self.ws.remove_function(name)?;
+                Ok(json!({"summary": {"removed": name}}))
+            }
+            x => Err(Error::new(
+                Code::Type,
+                format!("function action must be list, check, test, define or remove, not {x}"),
+            )),
+        }
     }
 
     fn data(&mut self, a: &J) -> Result<J> {

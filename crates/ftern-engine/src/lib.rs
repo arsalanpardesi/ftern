@@ -13,7 +13,7 @@ pub use data::Member;
 pub use engine::{CellChange, CheckResult, Engine, RecalcReport, Settings, SpreadBy, VersionInfo, WriteMode, WriteOutcome, WriteReq};
 pub use eval::{Bind, Ctx};
 pub use query::{ExplainNode, QRow, QueryResult};
-pub use value::Val;
+pub use value::{Val, value_text};
 
 #[cfg(test)]
 mod tests;

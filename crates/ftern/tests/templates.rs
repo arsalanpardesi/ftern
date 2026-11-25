@@ -1,0 +1,53 @@
+//! Every sector template (`ftern init --template`) is a working three-statement model: it
+//! loads, evaluates on its default assumptions with no failing checks, and its plan postings
+//! give an income statement, a balance sheet that balances, and a cash flow that ties.
+
+use ftern::{Workspace, read_model_dir};
+use serde_json::json;
+
+const TEMPLATES: &[&str] = &["saas", "retail", "manufacturing", "services", "real_estate", "lending", "healthcare", "energy"];
+
+#[test]
+fn every_sector_template_ties() {
+    for t in TEMPLATES {
+        let dir = format!("{}/../../examples/{t}", env!("CARGO_MANIFEST_DIR"));
+        let files = read_model_dir(&dir).unwrap();
+        assert!(files.iter().any(|(p, _)| p == "functions.tern"), "{t}: sector functions ship with the template");
+        let mut ws = Workspace::memory().unwrap();
+        ws.load_model(files.clone()).unwrap_or_else(|e| panic!("{t}: {e}"));
+        // The formatter leaves templates as they are.
+        assert_eq!(ftern_lang::fmt::format_files(&files).unwrap(), files, "{t} is not canonically formatted");
+        let e = ws.engine().unwrap();
+        assert!(!e.model.fns.is_empty(), "{t}: defines sector functions");
+        let rep = ws.recalc(&["Budget".to_string()]).unwrap();
+        assert!(rep.cells > 0, "{t}: evaluates");
+        for c in &rep.checks {
+            assert!(c.failed.is_empty(), "{t}: check {} fails on the default assumptions", c.name);
+        }
+        let run = |ws: &mut Workspace, op: &str, a: serde_json::Value| ws.run(op, &a).unwrap_or_else(|e| panic!("{t} {op}: {e}")).1;
+        let pp = run(&mut ws, "plan_postings_v1", json!({"version": "Budget", "book": "mgmt"}));
+        assert!(pp.identity_ok && !pp.rows.is_empty(), "{t}: plan postings");
+        let is = run(
+            &mut ws,
+            "income_statement_v1",
+            json!({"book": "mgmt", "from": "2026-01", "to": "2026-12", "version": "Budget"}),
+        );
+        assert!(is.identity_ok, "{t}: income statement ties to the ledger");
+        let bs = run(&mut ws, "balance_sheet_v1", json!({"book": "mgmt", "period": "2026-12", "version": "Budget"}));
+        assert!(bs.identity_ok, "{t}: assets = liabilities + equity");
+        let cf = run(
+            &mut ws,
+            "cash_flow_indirect_v1",
+            json!({"book": "mgmt", "from": "2026-01", "to": "2026-12", "version": "Budget", "strict": true}),
+        );
+        assert!(cf.identity_ok, "{t}: cash flow ties to the change in cash");
+        // Every metric evaluates at year grain.
+        let e = ws.engine().unwrap();
+        for (n, ni) in &e.model.nodes {
+            if ni.is_metric() {
+                let q = e.query(&format!("query {n} where Time = @FY26"), &["Budget".to_string()]);
+                assert!(q.is_ok(), "{t}: metric {n}: {:?}", q.err());
+            }
+        }
+    }
+}

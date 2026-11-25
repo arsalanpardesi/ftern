@@ -568,3 +568,103 @@ mod tests {
         assert_eq!(d("2").powi(-2).unwrap().to_string(), "0.250000000000000000");
     }
 }
+
+#[cfg(test)]
+mod fuzz {
+    //! Decimal arithmetic against an exact big-integer reference, with a fixed-seed generator.
+    use super::*;
+    use num_bigint::BigInt;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    fn rand_dec(r: &mut Rng) -> Dec {
+        let digits = 1 + (r.next() % 20) as u32;
+        let coef = (r.next() as i128 % 10i128.pow(digits)) * if r.next().is_multiple_of(2) { 1 } else { -1 };
+        let scale = (r.next() % 12) as u8;
+        Dec::new(coef, scale).unwrap()
+    }
+
+    /// `d` as the exact fraction coef / 10^scale, scaled to a common denominator 10^s.
+    fn at_scale(d: &Dec, s: u32) -> BigInt {
+        d.to_big() * pow10_big(s - d.scale() as u32)
+    }
+
+    /// Spec 03 §1: a result is exact, or (when it needs more than 38 digits) reduced in its
+    /// fraction, half-even, to within half a unit of its last place.
+    fn exact_or_reduced(x: &Dec, exact: &BigInt, exact_scale: u32, what: &str) {
+        let sx = x.scale() as u32;
+        if sx >= exact_scale {
+            assert_eq!(x.to_big(), exact * pow10_big(sx - exact_scale), "{what} = {x} is not exact");
+        } else {
+            let k = exact_scale - sx;
+            let diff: BigInt = exact - x.to_big() * pow10_big(k);
+            assert!(
+                diff.magnitude() * 2u32 <= *pow10_big(k).magnitude(),
+                "{what} = {x} is more than half a unit off"
+            );
+            assert!(
+                x.to_big().magnitude().to_string().len() >= 38 || exact.magnitude().to_string().len() > 38,
+                "{what} = {x} was reduced without needing to be"
+            );
+        }
+    }
+
+    #[test]
+    fn add_sub_mul_are_exact_or_reduced() {
+        let mut r = Rng(0x2545_F491_4F6C_DD1D);
+        for _ in 0..20_000 {
+            let (a, b) = (rand_dec(&mut r), rand_dec(&mut r));
+            let s = a.scale().max(b.scale()) as u32;
+            if let Ok(x) = a.add(&b) {
+                exact_or_reduced(&x, &(at_scale(&a, s) + at_scale(&b, s)), s, &format!("{a} + {b}"));
+            }
+            if let Ok(x) = a.sub(&b) {
+                exact_or_reduced(&x, &(at_scale(&a, s) - at_scale(&b, s)), s, &format!("{a} - {b}"));
+            }
+            if let Ok(x) = a.mul(&b) {
+                exact_or_reduced(&x, &(a.to_big() * b.to_big()), a.scale() as u32 + b.scale() as u32, &format!("{a} * {b}"));
+            }
+            // Text round trip.
+            assert_eq!(Dec::parse(&a.to_string()).unwrap(), a);
+        }
+    }
+
+    #[test]
+    fn division_rounds_half_even_at_18() {
+        let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..5_000 {
+            let (a, b) = (rand_dec(&mut r), rand_dec(&mut r));
+            if b.is_zero() {
+                assert!(a.div(&b).is_err());
+                continue;
+            }
+            let Ok(q) = a.div(&b) else { continue };
+            // |a/b − q| ≤ ½ unit in the last place of q.
+            let qs = q.scale() as u32;
+            let num = a.to_big() * pow10_big(b.scale() as u32 + qs);
+            let den = b.to_big() * pow10_big(a.scale() as u32);
+            let diff: BigInt = num * 2u32 - q.to_big() * &den * 2u32;
+            assert!(diff.magnitude() <= den.magnitude(), "{a} / {b} = {q} is not within half a unit");
+        }
+    }
+
+    #[test]
+    fn parse_never_panics() {
+        let mut r = Rng(0xBF58_476D_1CE4_E5B9);
+        let alphabet: Vec<char> = "0123456789.-+eE_ ,%$".chars().collect();
+        for _ in 0..20_000 {
+            let n = (r.next() % 50) as usize;
+            let s: String = (0..n).map(|_| alphabet[(r.next() % alphabet.len() as u64) as usize]).collect();
+            let _ = Dec::parse(&s);
+        }
+        assert!(Dec::parse(&"9".repeat(39)).is_err(), "more than 38 digits is refused");
+    }
+}

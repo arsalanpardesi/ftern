@@ -2,8 +2,10 @@
 //! [`Workspace`] opens a `.ftern` file, loads a Tern model, writes inputs, posts journals,
 //! runs operators and answers queries.
 
+pub mod functions;
 pub mod json;
 pub mod run;
+pub mod templates;
 pub mod workspace;
 
 pub use ftern_engine::{Engine, SpreadBy, Val, WriteMode, WriteOutcome, WriteReq};

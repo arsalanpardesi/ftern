@@ -1,0 +1,87 @@
+# Manufacturing: volume x price, bill-of-materials and labor cost per unit, overhead
+# allocated by volume, plant capacity, raw-material inventory and supplier terms.
+tern 1.0
+model manufacturing
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2026-01-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit pc
+unit hr
+
+dimension Entity { member US name "Maker Inc" { currency: "USD" } }
+
+dimension Account {
+  member "1000" name "Cash"                     { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1100" name "Trade receivables"        { type: asset, cf_class: operating, monetary: true, tags: "ar" }
+  member "1200" name "Raw materials"            { type: asset, cf_class: operating, tags: "inventory" }
+  member "1500" name "Plant and machinery"      { type: asset, cf_class: investing }
+  member "1510" name "Accumulated depreciation" { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "2000" name "Trade payables"           { type: liability, cf_class: operating, monetary: true, tags: "ap" }
+  member "3000" name "Share capital"            { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"        { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings"    { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "4000" name "Product revenue"          { type: revenue }
+  member "5000" name "Material cost"            { type: expense }
+  member "5100" name "Direct labor"             { type: expense }
+  member "5200" name "Manufacturing overhead"   { type: expense }
+  member "5300" name "Depreciation"             { type: expense, tags: "depreciation" }
+}
+
+dimension Product { members ["Valve", "Pump", "Controller"] }
+
+version Actual kind actual
+version Budget kind budget   horizon @FY26 opening Actual
+version Fcst   kind forecast horizon @FY26 actuals_through @2026-03 opening Actual
+
+# Volume and price
+input Volume: quantity<pc> over [Product, Time] default 2000 pc
+input Price: money<USD>/pc over [Product] default 85 USD/pc
+measure Revenue: money<USD> over [Product, Time] = Volume * Price
+
+# Unit economics: material per unit (bill of materials) and labor hours per unit
+input MaterialPerUnit: money<USD>/pc over [Product] default 31 USD/pc
+input HoursPerUnit: quantity<hr/pc> over [Product] default 0.6 hr/pc
+input LaborRate: money<USD>/hr over [Time] default 28 USD/hr
+measure Materials: money<USD> over [Product, Time] = Volume * MaterialPerUnit
+measure LaborHours: quantity<hr> over [Product, Time] = Volume * HoursPerUnit
+measure Labor: money<USD> over [Product, Time] = LaborHours * LaborRate
+
+# Plant overhead, allocated to products by volume (exact: largest remainder)
+input Overhead: money<USD> over [Time] default 90000.00 USD
+measure OverheadAbsorbed: money<USD> over [Product, Time] = allocate(Overhead, to: Product, by: Volume)
+input Capacity: quantity<pc> over [Time] default 8000 pc
+
+# Working capital: customers pay in 45 days; 30 days of material on hand; suppliers in 60
+measure TotalRevenue: money<USD> over [Time] = sum(Revenue over Product)
+measure TotalMaterials: money<USD> over [Time] = sum(Materials over Product)
+measure Collections: money<USD> over [Time] = collections_dso(TotalRevenue, 45, 0 USD)
+measure MaterialPurchases: money<USD> over [Time] = inventory_dio(TotalMaterials, 30, 0 USD)
+measure SupplierPayments: money<USD> over [Time] = payments_dpo(MaterialPurchases, 60, 0 USD)
+
+input Capex: money<USD> over [Time] default 0 USD
+measure DepExpense: money<USD> over [Time] round 2 = cum(Capex) / 120
+
+metric CostPerUnit = unit_cost(sum(Materials + Labor + OverheadAbsorbed over Product), sum(Volume over Product))
+metric PlantUtilization = utilization(sum(Volume over Product), Capacity)
+metric ContributionPct = contribution_margin(sum(Revenue over Product), sum(Materials + Labor over Product))
+check WithinCapacity: sum(Volume over Product) <= Capacity
+
+post Revenue           dr TradeReceivables      cr ProductRevenue  dims [Product]
+post Collections       dr Cash                  cr TradeReceivables
+post MaterialPurchases dr RawMaterials          cr TradePayables
+post SupplierPayments  dr TradePayables         cr Cash
+post Materials         dr MaterialCost          cr RawMaterials    dims [Product]
+post Labor             dr DirectLabor           cr Cash            dims [Product]
+post OverheadAbsorbed  dr ManufacturingOverhead cr Cash            dims [Product]
+post Capex             dr PlantAndMachinery     cr Cash
+post DepExpense        dr Depreciation          cr AccumulatedDepreciation
+
+statement IncomeStatement kind income {
+  line Revenue = accounts(type: [revenue, contra_revenue])
+  line CostOfGoodsSold = accounts(keys: ["5000", "5100", "5200"])
+  subtotal GrossProfit = Revenue - CostOfGoodsSold
+  line DandA = accounts(tag: [depreciation])
+  subtotal NetIncome = GrossProfit - DandA
+  metric GrossMargin = GrossProfit / Revenue format percent
+}

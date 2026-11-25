@@ -1,0 +1,34 @@
+tern 1.0
+model basic
+uses pack fpa_v1
+calendar Fiscal = monthly(start: 2026-01-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit seat
+unit head
+dimension Product {
+  member Widget { family: "HW" }
+  member Gadget { family: "HW" }
+  member Service { family: "SVC" }
+  attribute family: text
+  level Family = family
+}
+dimension Department { members ["Sales", "RnD"] }
+version Actual kind actual
+version Budget kind budget horizon @FY26
+version Fcst   kind forecast horizon @FY26 actuals_through @2026-03 opening Actual
+version Upside kind scenario parent Budget
+input Units: quantity<seat> over [Product, Time]
+input Price: money<USD>/seat over [Product, Time]
+input Discount: number over [Product] default 0%
+measure Revenue: money<USD> over [Product, Time] = Units * Price * (1 - Discount)
+measure FamilyRevenue = sum(Revenue by Product.Family)
+input OpeningHeads: quantity<head> over [Department]
+input Hires: quantity<head> over [Department, Time] default 0 head
+input Terms: quantity<head> over [Department, Time] default 0 head
+measure Heads: quantity<head> over [Department, Time] stock = prev(Heads, default: OpeningHeads) + Hires - Terms
+input Annual: money<USD> over [Department]
+measure Seasonal: money<USD> over [Department, Time] = spread_even(Annual, over: Time)
+input Required: number over [Product] required
+measure UsesRequired: number over [Product] = Required * 2
+fn f(a: number) -> number = g(a)
+fn g(a: number) -> number = f(a)

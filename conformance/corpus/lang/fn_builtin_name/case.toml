@@ -1,0 +1,4 @@
+id = "lang.fn_builtin_name"
+spec = "0.3"
+description = "Built-in names are reserved (spec 05 \u00a74.9)."
+expect_model_error = "FTERN_NAME"

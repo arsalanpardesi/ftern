@@ -1,0 +1,4 @@
+{
+  "grammars": [{ "name": "tern", "camelcase": "Tern", "scope": "source.tern", "path": ".", "file-types": ["tern"], "highlights": "queries/highlights.scm" }],
+  "metadata": { "version": "0.1.0", "license": "Apache-2.0", "description": "Tern for ftern", "links": { "repository": "https://github.com/arsalanpardesi/ftern" } }
+}

@@ -478,3 +478,23 @@ fn working_capital_drivers_refuse_bad_shapes() {
         assert_eq!(err.code, code, "{body}: {err}");
     }
 }
+
+#[test]
+fn same_function_in_two_metrics_keeps_its_arguments_apart() {
+    // Regression: inlined calls were cached by argument address, and temporary metric
+    // expressions could reuse a freed address, so a second metric got the first one's body.
+    let src = format!(
+        "{MODEL}\nfn ratio(a: money<C>, b: money<C>) -> number = safe_div(a, b, else: blank)\n\
+         metric RevShare = ratio(sum(Revenue over Product), TotalRevenue)\n\
+         metric PayShare = ratio(sum(Payroll over Department), TotalRevenue)\n"
+    );
+    let cm = ftern_lang::compile(&[("m.tern".into(), src)]).unwrap();
+    let mut e = Engine::new(cm).unwrap();
+    let base = engine();
+    e.inputs = base.inputs.clone();
+    let q = e.query("query RevShare, PayShare where Time = @2025-01", &["Budget".to_string()]).unwrap();
+    let rev = q.rows[0].vals[0].num().unwrap().normalized().to_string();
+    let pay = q.rows[0].vals[1].num().unwrap().normalized().to_string();
+    assert_eq!(rev, "1");
+    assert_ne!(rev, pay, "each metric evaluates its own arguments");
+}

@@ -1,0 +1,5 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-02"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-02"}, "value": "12"}}
+{"verb": "query", "args": {"query": "query Revenue, LagRev by Time where Product = Product.Widget and Time in (@2026-01, @2026-02)", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/1/Revenue", "1200.00 USD"], ["/detail/first_page/1/LagRev", "1000.00 USD"], ["/detail/first_page/0/LagRev", "1000.00 USD"]]}}

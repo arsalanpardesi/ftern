@@ -272,6 +272,17 @@ fn compute(
     Ok(out)
 }
 
+/// A line's value: an amount in the book currency, except a `metric` line (a ratio such as a
+/// margin), which is a plain number.
+fn line_value(def: &StatementDef, name: &str, v: Option<Dec>, ccy: &str) -> SVal {
+    let metric = def.lines.iter().any(|(n, d)| n == name && matches!(d, LineDef::Metric(_)));
+    match v {
+        None => SVal::Null,
+        Some(d) if metric => SVal::Num(d),
+        Some(d) => money(d, ccy),
+    }
+}
+
 fn presentation(l: &Ledger, sc: &Scope, from: usize, to: usize, exclude: &[EntryType]) -> Result<BTreeMap<String, Dec>> {
     let bal = l.balances(sc.book, sc.entity, from, to, sc.as_recorded, CcyMode::Functional, exclude, sc.plan)?;
     let mut out = BTreeMap::new();
@@ -300,7 +311,7 @@ pub fn income_statement(
     let lines = compute(def, l, sc, &pres, measure)?;
     let mut r = RunResult::new("income_statement", &["line", "amount", "subtotal"]);
     for (n, v, s) in &lines {
-        r.row(vec![n.as_str().into(), v.map(|d| money(d, &c)).unwrap_or(SVal::Null), SVal::Bool(*s)]);
+        r.row(vec![n.as_str().into(), line_value(def, n, *v, &c), SVal::Bool(*s)]);
     }
     for (k, v) in &pres {
         r.lineage.push(LineageRow::operand(k, "journal_line", &format!("{}/{k}", sc.book), *v, &c));
@@ -348,7 +359,7 @@ pub fn balance_sheet(l: &Ledger, def: &StatementDef, sc: &Scope, at: usize, meas
     }
     let mut r = RunResult::new("balance_sheet", &["line", "amount", "subtotal"]);
     for (n, v, s) in &lines {
-        r.row(vec![n.as_str().into(), v.map(|d| money(d, &c)).unwrap_or(SVal::Null), SVal::Bool(*s)]);
+        r.row(vec![n.as_str().into(), line_value(def, n, *v, &c), SVal::Bool(*s)]);
     }
     r.row(vec!["UnclosedEarnings".into(), money(unclosed, &c), SVal::Bool(false)]);
     let rhs = li.add(&eq)?.add(&unclosed)?;

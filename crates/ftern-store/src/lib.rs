@@ -64,6 +64,9 @@ CREATE TABLE IF NOT EXISTS ftern_model.model (
   model_hash VARCHAR, tern_version VARCHAR, loaded_at TIMESTAMP, loaded_by VARCHAR, active BOOLEAN, seq BIGINT);
 CREATE TABLE IF NOT EXISTS ftern_model.source_file (
   model_hash VARCHAR, path VARCHAR, content VARCHAR, sha256 VARCHAR);
+CREATE TABLE IF NOT EXISTS ftern_model.function_def (
+  name VARCHAR, action VARCHAR, source VARCHAR, description VARCHAR, sha256 VARCHAR,
+  recorded_by VARCHAR, recorded_at TIMESTAMP, seq BIGINT);
 
 CREATE TABLE IF NOT EXISTS ftern.member (
   dim VARCHAR, key VARCHAR, name VARCHAR, attrs JSON, recorded_at TIMESTAMP, seq BIGINT);
@@ -266,6 +269,32 @@ impl Store {
         st.execute(duckdb::params_from_iter(args.iter())).map_err(db)
     }
 
+    /// Tables that accept bulk appends. Identifiers come from this list, never from a caller.
+    pub const APPEND_TABLES: &'static [(&'static str, &'static str)] = &[
+        ("ftern", "journal_line"),
+        ("ftern", "journal_line_dim"),
+        ("ftern", "input_cell"),
+        ("ftern_run", "detail"),
+        ("ftern_run", "lineage"),
+    ];
+
+    /// Append many rows to one canonical table through DuckDB's appender (one round trip per
+    /// batch instead of per row). Runs inside the caller's transaction, so it commits or rolls
+    /// back with it. `table` must be one of `APPEND_TABLES`.
+    pub fn append(&self, schema: &'static str, table: &'static str, rows: &[Vec<DV>]) -> Result<()> {
+        if !Self::APPEND_TABLES.contains(&(schema, table)) {
+            return Err(Error::new(Code::Internal, format!("{schema}.{table} does not take bulk appends")));
+        }
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut app = self.conn.appender_to_db(table, schema).map_err(db)?;
+        for r in rows {
+            app.append_row(duckdb::appender_params_from_iter(r.iter())).map_err(db)?;
+        }
+        app.flush().map_err(db)
+    }
+
     /// Read rows of a constant query with bound parameters.
     pub fn rows(&self, sql: &'static str, args: &[DV]) -> Result<Vec<Row>> {
         let mut st = self.conn.prepare_cached(sql).map_err(db)?;
@@ -357,6 +386,7 @@ impl Store {
             let actual = match action {
                 "post_journal" => Some(self.entries_hash(target)?),
                 "write_input" => Some(self.batch_hash(target)?),
+                "define_function" | "remove_function" => Some(self.function_hash(target)?),
                 _ => None,
             };
             if let Some(a) = actual
@@ -372,21 +402,47 @@ impl Store {
         Ok(rows.len())
     }
 
-    /// Hash of the stored rows of a set of entries (`target` = comma-separated ids).
+    /// Hash of the stored rows of a set of entries (`target` = comma-separated ids). Two
+    /// queries for the whole set (not two per entry), grouped here in `target` order; the
+    /// hash is the same text as hashing entry by entry.
     pub fn entries_hash(&self, target: &str) -> Result<String> {
-        let mut parts = vec![];
-        for id in target.split(',').filter(|s| !s.is_empty()) {
-            let e = self.rows(
-                "SELECT entry_id, book, entity, period_key, entry_type, txn_ccy, version FROM ftern.journal_entry WHERE entry_id = ?",
-                &[DV::Text(id.into())],
-            )?;
-            let l = self.rows(
-                "SELECT line_no, account, debit_coef, debit_scale, credit_coef, credit_scale, fdebit_coef, fdebit_scale, fcredit_coef, fcredit_scale, counterparty_entity FROM ftern.journal_line WHERE entry_id = ? ORDER BY line_no",
-                &[DV::Text(id.into())],
-            )?;
+        let ids: Vec<&str> = target.split(',').filter(|s| !s.is_empty()).collect();
+        let es = self.rows(
+            "SELECT entry_id, book, entity, period_key, entry_type, txn_ccy, version FROM ftern.journal_entry WHERE entry_id IN (SELECT unnest(string_split(?, ',')))",
+            &[DV::Text(target.into())],
+        )?;
+        let ls = self.rows(
+            "SELECT entry_id, line_no, account, debit_coef, debit_scale, credit_coef, credit_scale, fdebit_coef, fdebit_scale, fcredit_coef, fcredit_scale, counterparty_entity FROM ftern.journal_line WHERE entry_id IN (SELECT unnest(string_split(?, ','))) ORDER BY entry_id, line_no",
+            &[DV::Text(target.into())],
+        )?;
+        let mut by_e: std::collections::BTreeMap<String, Vec<Row>> = std::collections::BTreeMap::new();
+        for r in es {
+            by_e.entry(r[0].as_str().unwrap_or("").to_string()).or_default().push(r);
+        }
+        let mut by_l: std::collections::BTreeMap<String, Vec<Row>> = std::collections::BTreeMap::new();
+        for mut r in ls {
+            let id = r.remove(0);
+            by_l.entry(id.as_str().unwrap_or("").to_string()).or_default().push(r);
+        }
+        let mut parts = Vec::with_capacity(ids.len());
+        for id in ids {
+            let e = by_e.get(id).cloned().unwrap_or_default();
+            let l = by_l.get(id).cloned().unwrap_or_default();
             parts.push(canon(&json!({"entry": e, "lines": l})));
         }
         Ok(sha256_hex(&parts.join("\n")))
+    }
+
+    /// Hash of the stored function-library row with sequence number `target`.
+    pub fn function_hash(&self, target: &str) -> Result<String> {
+        let seq: i64 = target
+            .parse()
+            .map_err(|_| Error::new(Code::Tamper, format!("bad function event target {target}")))?;
+        let r = self.rows(
+            "SELECT name, action, source, description, sha256, recorded_by FROM ftern_model.function_def WHERE seq = ?",
+            &[DV::BigInt(seq)],
+        )?;
+        Ok(sha256_hex(&canon(&J::Array(r.into_iter().map(J::Array).collect()))))
     }
 
     pub fn batch_hash(&self, batch: &str) -> Result<String> {
@@ -403,6 +459,7 @@ impl Store {
         "ftern.meta",
         "ftern_model.model",
         "ftern_model.source_file",
+        "ftern_model.function_def",
         "ftern.member",
         "ftern.hierarchy_edge",
         "ftern.relation_row",
@@ -429,6 +486,9 @@ impl Store {
         "ftern_audit.event",
     ];
 
+    /// Tables an older export may lack.
+    pub const ADDED_LATER: &'static [&'static str] = &["ftern_model.function_def"];
+
     /// Export every canonical table as Parquet into `dir`.
     pub fn export(&self, dir: &str) -> Result<usize> {
         std::fs::create_dir_all(dir).map_err(|e| Error::new(Code::Io, format!("cannot create {dir}: {e}")))?;
@@ -452,6 +512,10 @@ impl Store {
         for t in Self::EXPORT_TABLES {
             let file = Path::new(dir).join(format!("{t}.parquet"));
             if !file.exists() {
+                // Tables added after an export was written are simply empty in it.
+                if Self::ADDED_LATER.contains(t) {
+                    continue;
+                }
                 return Err(Error::new(Code::Io, format!("{} is missing from the export", file.display())));
             }
             let f = file.to_string_lossy().replace('\'', "''");

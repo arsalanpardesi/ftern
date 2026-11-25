@@ -1,0 +1,9 @@
+{
+  "name": "ftern",
+  "description": "An exact finance engine for FP&A (Node binding).",
+  "license": "Apache-2.0",
+  "main": "index.js",
+  "files": ["index.js", "ftern.node"],
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test test/*.test.js" }
+}

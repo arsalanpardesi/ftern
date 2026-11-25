@@ -1,0 +1,10 @@
+{"verb": "function", "args": {"action": "define", "source": "fn twice(x: money<C>) -> money<C> = x + x"}, "expect": {"ok": false, "code": "FTERN_GUARD"}}
+{"verb": "function", "args": {"action": "check", "source": "fn bad(x: number) -> number = x + Revenue"}, "expect": {"ok": false, "code": "FTERN_NAME"}}
+{"verb": "function", "args": {"action": "check", "source": "fn twice(x: money<C>) -> money<C> = x + x"}, "expect": {"ok": true, "summary": {"name": "twice", "signature": "twice(x: money<C>) -> money<C>"}}}
+{"verb": "function", "args": {"action": "define", "source": "fn twice(x: money<C>) -> money<C> = x + x"}, "expect": {"ok": true, "summary": {"defined": "twice"}}}
+{"verb": "function", "args": {"action": "test", "call": "twice(21.50 USD)"}, "expect": {"ok": true, "at": [["/rows/0/result", "43.00 USD"]]}}
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10"}}
+{"verb": "query", "args": {"query": "query twice(Revenue) as R2 where Product = Product.Widget and Time = @2026-01", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/R2", "2000.00 USD"]]}}
+{"verb": "function", "args": {"action": "remove", "name": "twice"}, "expect": {"ok": true}}
+{"verb": "query", "args": {"query": "query twice(Revenue) as R2 where Time = @2026-01", "versions": ["Budget"]}, "expect": {"ok": false, "code": "FTERN_NAME"}}

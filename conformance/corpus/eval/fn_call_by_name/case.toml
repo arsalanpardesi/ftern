@@ -1,0 +1,3 @@
+id = "eval.fn_call_by_name"
+spec = "0.3"
+description = "prev() inside a function reads its argument a period earlier (spec 05 \u00a74.9)."

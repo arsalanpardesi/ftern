@@ -1,0 +1,4 @@
+id = "eval.function_library"
+spec = "0.3"
+description = "Agents define workspace functions after a check; queries use them (spec 05 \u00a74.9)."
+model = "../../../models/basic"

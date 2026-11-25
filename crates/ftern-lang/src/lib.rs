@@ -3,9 +3,11 @@
 pub mod ast;
 pub mod check;
 pub mod fmt;
+pub mod inline;
 pub mod lexer;
 pub mod parser;
 pub mod print;
+pub mod stdlib;
 pub mod types;
 
 pub use check::{CheckedModel, NodeInfo, NodeKind, check};

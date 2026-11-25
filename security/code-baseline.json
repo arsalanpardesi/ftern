@@ -1,5 +1,11 @@
 {
   "comment": "Reviewed security-relevant constructs, as a count per file. scripts/security_scan.py fails when a count rises. Record a new one with --update-baseline only after review, and say why below.",
-  "reviewed": {},
-  "why": {}
+  "reviewed": {
+    "crates/ftern-xlsx/src/export.rs:float": 2,
+    "crates/ftern-xlsx/src/lib.rs:float": 2
+  },
+  "why": {
+    "crates/ftern-xlsx/src/export.rs:float": "Binding boundary (spec 03 \u00a71): an exported amount becomes an Excel number only when it has at most 15 significant digits, so the double round-trips exactly; longer amounts are written as text, and every amount's exact text is kept in the hidden _ftern_exact sheet. Reviewed 2026-11-25.",
+    "crates/ftern-xlsx/src/lib.rs:float": "Binding boundary (spec 03 \u00a71): Excel stores numbers as doubles. A cell's f64 is turned into text by shortest round-trip Display and parsed as Dec; no arithmetic is done in floating point. Reviewed 2026-11-25."
+  }
 }

@@ -1,0 +1,5 @@
+# Manufacturing KPIs (pure functions, spec 05 §4.9).
+fn unit_cost(cost: money<C>, units: quantity<pc>) -> money<C>/pc = safe_div(cost, units, else: blank)
+fn utilization(output: quantity<pc>, capacity: quantity<pc>) -> number = safe_div(output, capacity, else: blank)
+fn contribution_margin(revenue: money<C>, variable_cost: money<C>) -> number = safe_div(revenue - variable_cost, revenue, else: blank)
+fn yield_loss(good: quantity<pc>, started: quantity<pc>) -> number = 1 - safe_div(good, started, else: 1)

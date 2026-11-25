@@ -35,7 +35,7 @@ Say what you found, how to reproduce it, and what it lets someone do.
 | Party | Trust |
 |---|---|
 | The host application or CLI user | Trusted. It opens the workspace and chooses settings. |
-| Agents (MCP, HTTP, `ftern call`) | Untrusted. They reach only the verbs, guarded read-only SQL, and writes when the server is not `--read-only`. They cannot change settings. |
+| Agents (MCP, HTTP, `ftern call`) | Untrusted. They reach only the verbs, guarded read-only SQL, and writes when the server is not `--read-only`. They cannot change settings. They may define workspace functions (pure Tern expressions, one `fn` per definition, after a `function check`). They cannot read or write files: xlsx/CSV import and export are host-only. |
 | Model source (`.tern`) | Trusted code, but it is checked: sources cannot reach the network unless `allow_remote_sources` is on. |
 | Data (source tables, files, member names, memos, documents) | Untrusted content. It is never interpreted as instructions. |
 
@@ -50,7 +50,17 @@ Say what you found, how to reproduce it, and what it lets someone do.
 - **Append-only tables and a hash-chained audit log.** `ftern verify`
   recomputes the chain and the row hashes.
 - **No network in the core.** Only `ftern serve` and `ftern mcp` open sockets
-  or stdio servers. HTTP binds to loopback by default.
+  or stdio servers (and `ftern lsp`, which reads only the editor's documents).
+  HTTP binds to loopback by default. A remote bind needs `--allow-remote` and a
+  token in `FTERN_SERVE_TOKEN`. On loopback, foreign `Host` and `Origin`
+  headers are refused, POSTs must be `application/json`, and no CORS headers are
+  sent.
+- **Bounded parsing.** Nesting, operator chains and tree depth are capped, so
+  hostile source is an error, never a stack overflow. Function inlining and the
+  library are size-capped too.
+
+The last review of new surfaces is
+[`security/review-2026-11.md`](security/review-2026-11.md).
 
 ## Supply chain
 

@@ -47,3 +47,31 @@ impl fmt::Display for Val {
         }
     }
 }
+
+/// Canonical text of a value of a given type (spec 03 §8): amounts carry their currency (or
+/// `ccy_here` for a dependent currency) and unit, quantities their unit. `None` is blank.
+pub fn value_text(v: &Val, vt: &ftern_lang::types::VT, ccy_here: Option<&str>) -> Option<String> {
+    use ftern_lang::types::{Ccy, VT};
+    Some(match v {
+        Val::Blank => return None,
+        Val::Num(d) => match vt {
+            VT::Num { ccy: Some(c), unit } => {
+                let code = match c {
+                    Ccy::Static(s) => s.clone(),
+                    _ => ccy_here.unwrap_or("").to_string(),
+                };
+                let u = if unit.is_none() {
+                    String::new()
+                } else {
+                    format!("/{}", unit.denominator().join("/"))
+                };
+                format!("{d} {code}{u}").trim_end().to_string()
+            }
+            VT::Num { ccy: None, unit } if !unit.is_none() => format!("{d} {unit}"),
+            _ => d.to_string(),
+        },
+        Val::Text(s) => s.to_string(),
+        Val::Date(d) => d.to_string(),
+        other => other.to_string(),
+    })
+}

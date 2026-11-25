@@ -1,0 +1,5 @@
+# Lending KPIs (pure functions, spec 05 §4.9). Monthly figures are annualized x 12.
+fn nim(net_interest: money<C>, average_loans: money<C>) -> number = safe_div(net_interest * 12, average_loans, else: blank)
+fn cost_of_risk(provisions: money<C>, loans: money<C>) -> number = safe_div(provisions * 12, loans, else: blank)
+fn loan_to_deposit(loans: money<C>, deposits: money<C>) -> number = safe_div(loans, deposits, else: blank)
+fn monthly_rate(annual: number) -> number = pow(1 + annual, 1 / 12) - 1

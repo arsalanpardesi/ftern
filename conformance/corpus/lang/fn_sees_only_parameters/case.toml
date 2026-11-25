@@ -1,0 +1,4 @@
+id = "lang.fn_sees_only_parameters"
+spec = "0.3"
+description = "A function body may not read a measure (spec 05 \u00a74.9)."
+expect_model_error = "FTERN_NAME"

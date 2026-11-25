@@ -1,0 +1,174 @@
+//! The `ftern._ftern` native module (spec 14 §2). It is deliberately small: a workspace
+//! handle whose one general entry point is the agent's `call(verb, args)`, plus the host-side
+//! operations agents do not have (load a model directory, xlsx import and export, templates).
+//! The `ftern` Python package builds the idiomatic API on top and turns amounts into
+//! `decimal.Decimal`: no float crosses this boundary.
+
+use ftern::Workspace as Ws;
+use ftern_agent::Agent;
+use pyo3::create_exception;
+use pyo3::exceptions::PyException;
+use pyo3::prelude::*;
+use serde_json::{Value as J, json};
+
+create_exception!(_ftern, FternError, PyException, "An ftern error; args[0] is the error envelope as JSON.");
+
+fn err(e: ftern_types::Error) -> PyErr {
+    let env = json!({"code": e.code.as_str(), "message": e.message, "fix": e.fix, "cells": e.cells,
+        "at": {"file": e.at.file, "line": e.at.line, "col": e.at.col, "measure": e.at.measure}});
+    FternError::new_err(env.to_string())
+}
+
+fn parse(s: &str) -> PyResult<J> {
+    serde_json::from_str(s).map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("invalid JSON: {e}")))
+}
+
+/// A workspace (`.ftern` file or in memory) behind the agent entry point.
+#[pyclass(unsendable, module = "ftern._ftern")]
+struct Workspace {
+    agent: Agent,
+}
+
+#[pymethods]
+impl Workspace {
+    /// Open (or create) a workspace file.
+    #[staticmethod]
+    #[pyo3(signature = (path, actor = "python".to_string(), read_only = false))]
+    fn open(path: &str, actor: String, read_only: bool) -> PyResult<Workspace> {
+        let mut ws = Ws::open(path).map_err(err)?;
+        ws.actor = actor;
+        Ok(Workspace {
+            agent: Agent::new(ws, read_only),
+        })
+    }
+
+    /// A new in-memory workspace.
+    #[staticmethod]
+    #[pyo3(signature = (actor = "python".to_string()))]
+    fn memory(actor: String) -> PyResult<Workspace> {
+        let mut ws = Ws::memory().map_err(err)?;
+        ws.actor = actor;
+        Ok(Workspace { agent: Agent::new(ws, false) })
+    }
+
+    /// A read-only view as recorded at a UTC instant (spec 07 §3.3).
+    fn as_recorded(&self, instant: &str) -> PyResult<Workspace> {
+        let t = ftern_types::parse_timestamp_us(instant).map_err(err)?;
+        let view = self.agent.ws.snapshot_at(t).map_err(err)?;
+        Ok(Workspace { agent: Agent::new(view, true) })
+    }
+
+    /// Any agent verb: arguments and the reply envelope are JSON text.
+    fn call(&mut self, verb: &str, args_json: &str) -> PyResult<String> {
+        let args = parse(args_json)?;
+        Ok(self.agent.call(verb, &args).to_string())
+    }
+
+    /// Compile and load the `.tern` files of a directory (check, scratch evaluation, apply).
+    fn load_model(&mut self, dir: &str) -> PyResult<String> {
+        let files = ftern::read_model_dir(dir).map_err(err)?;
+        self.load_files(files)
+    }
+
+    /// Load a model from `[(path, source), …]` given as JSON.
+    fn load_model_files(&mut self, files_json: &str) -> PyResult<String> {
+        let v = parse(files_json)?;
+        let files: Vec<(String, String)> = v
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|f| Some((f.get(0)?.as_str()?.to_string(), f.get(1)?.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.load_files(files)
+    }
+
+    /// Import a sheet or CSV through a TOML mapping, or an ftern input template.
+    #[pyo3(signature = (path, mapping_toml = None))]
+    fn import_file(&mut self, path: &str, mapping_toml: Option<&str>) -> PyResult<String> {
+        let p = std::path::Path::new(path);
+        let r = match mapping_toml {
+            Some(t) => ftern_xlsx::import::Mapping::parse(t).and_then(|m| ftern_xlsx::import::import(&mut self.agent, p, &m)),
+            None => ftern_xlsx::import::import_template(&mut self.agent, p),
+        };
+        r.map(|j| j.to_string()).map_err(err)
+    }
+
+    fn export_query(&self, query: &str, versions: Vec<String>, path: &str) -> PyResult<String> {
+        ftern_xlsx::export::query(&self.agent.ws, query, &versions, std::path::Path::new(path))
+            .map(|j| j.to_string())
+            .map_err(err)
+    }
+
+    fn export_statement(&mut self, operator: &str, args_json: &str, path: &str) -> PyResult<String> {
+        let a = parse(args_json)?;
+        ftern_xlsx::export::statement(&mut self.agent.ws, operator, &a, std::path::Path::new(path))
+            .map(|j| j.to_string())
+            .map_err(err)
+    }
+
+    fn export_template(&self, input: &str, version: &str, path: &str) -> PyResult<String> {
+        ftern_xlsx::export::input_template(&self.agent.ws, input, version, std::path::Path::new(path))
+            .map(|j| j.to_string())
+            .map_err(err)
+    }
+
+    /// Export every canonical table as Parquet into a directory.
+    fn export_parquet(&self, dir: &str) -> PyResult<usize> {
+        self.agent.ws.store.export(dir).map_err(err)
+    }
+
+    #[getter]
+    fn model_hash(&self) -> Option<String> {
+        self.agent.ws.model_hash.clone()
+    }
+
+    #[getter]
+    fn read_only(&self) -> bool {
+        self.agent.read_only
+    }
+}
+
+impl Workspace {
+    fn load_files(&mut self, files: Vec<(String, String)>) -> PyResult<String> {
+        let f = json!(files.iter().map(|(p, c)| json!({"path": p, "content": c})).collect::<Vec<_>>());
+        let chk = self.agent.call("model_check", &json!({"files": f}));
+        if chk.get("ok") != Some(&J::Bool(true)) || chk.pointer("/summary/evaluates") != Some(&J::Bool(true)) {
+            let e = chk
+                .get("error")
+                .cloned()
+                .or_else(|| chk.pointer("/scratch/error").cloned())
+                .unwrap_or(chk.clone());
+            return Err(FternError::new_err(e.to_string()));
+        }
+        Ok(self.agent.call("model_apply", &json!({"files": f})).to_string())
+    }
+}
+
+/// Write a sector template (`saas`, `retail`, …) into a directory.
+#[pyfunction]
+fn init(dir: &str, template: &str) -> PyResult<Vec<String>> {
+    ftern::templates::write_template(template, dir).map_err(err)
+}
+
+/// `[(name, description), …]` of the sector templates.
+#[pyfunction]
+fn templates() -> Vec<(String, String)> {
+    ftern::templates::TEMPLATES.iter().map(|(n, d, _)| (n.to_string(), d.to_string())).collect()
+}
+
+#[pyfunction]
+fn spec_version() -> &'static str {
+    ftern_types::SPEC_VERSION
+}
+
+#[pymodule]
+fn _ftern(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Workspace>()?;
+    m.add_function(wrap_pyfunction!(init, m)?)?;
+    m.add_function(wrap_pyfunction!(templates, m)?)?;
+    m.add_function(wrap_pyfunction!(spec_version, m)?)?;
+    m.add("FternError", m.py().get_type::<FternError>())?;
+    Ok(())
+}

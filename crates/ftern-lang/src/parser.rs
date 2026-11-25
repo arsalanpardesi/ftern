@@ -32,6 +32,75 @@ const DECL_KW: &[&str] = &[
 pub struct Parser {
     toks: Vec<Token>,
     pos: usize,
+    /// Inside a `let` binding a bare `in` ends the binding; membership needs brackets there.
+    no_in: bool,
+    /// Expression nesting depth, capped so hostile input cannot exhaust the stack.
+    depth: u32,
+}
+
+/// Deepest expression nesting the parser accepts (brackets, unary operators, `^`).
+pub const MAX_DEPTH: u32 = 64;
+/// Deepest expression tree accepted, counting operator chains (`a + b + …` nests left).
+/// The checker and evaluator recurse over the tree, so this bounds their stack use.
+pub const MAX_TREE_DEPTH: usize = 256;
+
+fn chain_too_long() -> Error {
+    Error::new(Code::Parse, format!("an operator chain is longer than {MAX_TREE_DEPTH} terms")).fix("Split it into several measures, or use sum(... over D).")
+}
+
+/// Depth of an expression tree, measured without recursion.
+pub fn tree_depth<'a>(e: &'a Expr) -> usize {
+    let mut max = 0;
+    let mut stack: Vec<(&'a Expr, usize)> = vec![(e, 1)];
+    while let Some((x, d)) = stack.pop() {
+        max = max.max(d);
+        let mut push = |c: &'a Expr| stack.push((c, d + 1));
+        match &*x.kind {
+            ExprKind::Attr(b, _) | ExprKind::Neg(b) | ExprKind::Not(b) => push(b),
+            ExprKind::Bin(_, a, b) => {
+                push(a);
+                push(b);
+            }
+            ExprKind::If { arms, else_, .. } => {
+                for (c, v) in arms {
+                    push(c);
+                    push(v);
+                }
+                push(else_);
+            }
+            ExprKind::Let { binds, body } => {
+                for (_, v) in binds {
+                    push(v);
+                }
+                push(body);
+            }
+            ExprKind::Call { args, .. } => {
+                for a in args {
+                    push(&a.value);
+                }
+            }
+            ExprKind::Index { base, sels, .. } => {
+                push(base);
+                for s in sels {
+                    push(&s.value);
+                }
+            }
+            ExprKind::IsBlank { e, .. } => push(e),
+            ExprKind::In { e, list } => {
+                push(e);
+                for v in list {
+                    push(v);
+                }
+            }
+            ExprKind::List(xs) => {
+                for v in xs {
+                    push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    max
 }
 
 pub fn parse_model_files(files: &[(String, String)]) -> Result<Model> {
@@ -39,7 +108,12 @@ pub fn parse_model_files(files: &[(String, String)]) -> Result<Model> {
     for (i, (name, src)) in files.iter().enumerate() {
         m.files.push(name.clone());
         let toks = lex(src, i as u32).map_err(|e| with_file(e, name))?;
-        let mut p = Parser { toks, pos: 0 };
+        let mut p = Parser {
+            toks,
+            pos: 0,
+            no_in: false,
+            depth: 0,
+        };
         p.file(&mut m).map_err(|e| with_file(e, name))?;
     }
     if m.tern_version.is_empty() {
@@ -61,7 +135,12 @@ fn with_file(mut e: Error, name: &str) -> Error {
 /// Parse a standalone expression (queries, API calls).
 pub fn parse_expr_str(src: &str) -> Result<Expr> {
     let toks = lex(src, 0)?;
-    let mut p = Parser { toks, pos: 0 };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        no_in: false,
+        depth: 0,
+    };
     let e = p.expr()?;
     p.expect_eof()?;
     Ok(e)
@@ -81,7 +160,12 @@ pub struct Query {
 
 pub fn parse_query(src: &str) -> Result<Query> {
     let toks = lex(src, 0)?;
-    let mut p = Parser { toks, pos: 0 };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        no_in: false,
+        depth: 0,
+    };
     p.eat_kw("query");
     let mut exprs = Vec::new();
     loop {
@@ -1145,7 +1229,29 @@ impl Parser {
         Expr { kind: Box::new(kind), span }
     }
 
+    fn enter(&mut self) -> Result<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(Error::new(Code::Parse, format!("expressions nest more than {MAX_DEPTH} deep")));
+        }
+        Ok(())
+    }
+
     pub fn expr(&mut self) -> Result<Expr> {
+        self.enter()?;
+        let saved = self.no_in;
+        self.no_in = false;
+        let r = self.expr_inner();
+        self.no_in = saved;
+        self.depth -= 1;
+        let e = r?;
+        if self.depth == 0 && tree_depth(&e) > MAX_TREE_DEPTH {
+            return Err(Error::new(Code::Parse, format!("an expression is more than {MAX_TREE_DEPTH} levels deep")).fix("Split it into several measures."));
+        }
+        Ok(e)
+    }
+
+    fn expr_inner(&mut self) -> Result<Expr> {
         let span = self.span();
         if self.is_kw("if") {
             self.bump();
@@ -1187,7 +1293,11 @@ impl Parser {
             loop {
                 let n = self.ident()?;
                 self.expect_sym("=")?;
-                binds.push((n, self.or()?));
+                let saved = self.no_in;
+                self.no_in = true;
+                let value = self.or();
+                self.no_in = saved;
+                binds.push((n, value?));
                 if !self.eat_sym(",") {
                     break;
                 }
@@ -1201,9 +1311,14 @@ impl Parser {
 
     fn or(&mut self) -> Result<Expr> {
         let mut l = self.and()?;
+        let mut n = 0usize;
         while self.is_kw("or") {
             let span = self.span();
             self.bump();
+            n += 1;
+            if n > MAX_TREE_DEPTH {
+                return Err(chain_too_long());
+            }
             let r = self.and()?;
             l = self.mk(ExprKind::Bin(BinOp::Or, l, r), span);
         }
@@ -1212,9 +1327,14 @@ impl Parser {
 
     fn and(&mut self) -> Result<Expr> {
         let mut l = self.cmp()?;
+        let mut n = 0usize;
         while self.is_kw("and") {
             let span = self.span();
             self.bump();
+            n += 1;
+            if n > MAX_TREE_DEPTH {
+                return Err(chain_too_long());
+            }
             let r = self.cmp()?;
             l = self.mk(ExprKind::Bin(BinOp::And, l, r), span);
         }
@@ -1238,7 +1358,7 @@ impl Parser {
             let r = self.coal()?;
             return Ok(self.mk(ExprKind::Bin(op, l, r), span));
         }
-        if self.is_kw("in") {
+        if !self.no_in && self.is_kw("in") {
             self.bump();
             let list = if self.eat_sym("(") {
                 let mut v = Vec::new();
@@ -1266,9 +1386,14 @@ impl Parser {
 
     fn coal(&mut self) -> Result<Expr> {
         let mut l = self.add()?;
+        let mut n = 0usize;
         while self.is_sym("??") {
             let span = self.span();
             self.bump();
+            n += 1;
+            if n > MAX_TREE_DEPTH {
+                return Err(chain_too_long());
+            }
             let r = self.add()?;
             l = self.mk(ExprKind::Bin(BinOp::Coalesce, l, r), span);
         }
@@ -1277,6 +1402,7 @@ impl Parser {
 
     fn add(&mut self) -> Result<Expr> {
         let mut l = self.mul()?;
+        let mut n = 0usize;
         loop {
             let span = self.span();
             let op = if self.is_sym("+") {
@@ -1287,6 +1413,10 @@ impl Parser {
                 break;
             };
             self.bump();
+            n += 1;
+            if n > MAX_TREE_DEPTH {
+                return Err(chain_too_long());
+            }
             let r = self.mul()?;
             l = self.mk(ExprKind::Bin(op, l, r), span);
         }
@@ -1295,6 +1425,7 @@ impl Parser {
 
     fn mul(&mut self) -> Result<Expr> {
         let mut l = self.pow()?;
+        let mut n = 0usize;
         loop {
             let span = self.span();
             let op = if self.is_sym("*") {
@@ -1305,6 +1436,10 @@ impl Parser {
                 break;
             };
             self.bump();
+            n += 1;
+            if n > MAX_TREE_DEPTH {
+                return Err(chain_too_long());
+            }
             let r = self.pow()?;
             l = self.mk(ExprKind::Bin(op, l, r), span);
         }
@@ -1316,7 +1451,10 @@ impl Parser {
         if self.is_sym("^") {
             let span = self.span();
             self.bump();
-            let r = self.pow()?;
+            self.enter()?;
+            let r = self.pow();
+            self.depth -= 1;
+            let r = r?;
             return Ok(self.mk(ExprKind::Bin(BinOp::Pow, l, r), span));
         }
         Ok(l)
@@ -1325,12 +1463,16 @@ impl Parser {
     fn unary(&mut self) -> Result<Expr> {
         let span = self.span();
         if self.eat_sym("-") {
-            let e = self.unary()?;
-            return Ok(self.mk(ExprKind::Neg(e), span));
+            self.enter()?;
+            let e = self.unary();
+            self.depth -= 1;
+            return Ok(self.mk(ExprKind::Neg(e?), span));
         }
         if self.eat_kw("not") {
-            let e = self.unary()?;
-            return Ok(self.mk(ExprKind::Not(e), span));
+            self.enter()?;
+            let e = self.unary();
+            self.depth -= 1;
+            return Ok(self.mk(ExprKind::Not(e?), span));
         }
         self.postfix()
     }

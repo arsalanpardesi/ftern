@@ -89,3 +89,124 @@ fn level_alignment() {
     let e = compile_with("input R: money<USD> over [Product, Time]\nmeasure F = sum(R by Product.Family)\nmeasure M = F + R").unwrap_err();
     assert_eq!(e.code, Code::Shape);
 }
+
+const FN_HEAD: &str = "input X: money<USD> over [Time]\ninput Y: money<USD> over [Time]\nmeasure R: money<USD> over [Time] = X\n";
+
+fn fn_err(body: &str) -> Code {
+    compile_with(&format!("{FN_HEAD}{body}")).map(|_| ()).unwrap_err().code
+}
+
+#[test]
+fn user_function_rules() {
+    // Checked whether used or not.
+    assert_eq!(fn_err("fn junk(a: number) -> number = a + nope"), Code::Name);
+    // A body sees only its parameters.
+    assert_eq!(fn_err("fn peek(a: number) -> number = a + R"), Code::Name);
+    // No recursion, direct or mutual.
+    assert_eq!(fn_err("fn f(a: number) -> number = f(a)"), Code::Cycle);
+    assert_eq!(fn_err("fn f(a: number) -> number = g(a)\nfn g(a: number) -> number = f(a)"), Code::Cycle);
+    // Built-in names are reserved; parameters are distinct.
+    assert_eq!(fn_err("fn sum(a: number) -> number = a"), Code::Name);
+    assert_eq!(fn_err("fn two(a: number, a: number) -> number = a"), Code::Name);
+    // The body must give the declared type.
+    assert_eq!(fn_err("fn rr(a: number) -> bool = a + 1\nmeasure M: bool over [Time] = rr(1)"), Code::Type);
+    // Arity, unknown named parameters, and over/by on user calls.
+    assert_eq!(
+        fn_err("fn sq(a: number) -> number = a * a\nmeasure M: number over [Time] = sq(1, 2)"),
+        Code::Type
+    );
+    assert_eq!(
+        fn_err("fn sq(a: number) -> number = a * a\nmeasure M: number over [Time] = sq(b: 1)"),
+        Code::Type
+    );
+    // Currency variables bind consistently.
+    assert_eq!(
+        fn_err("input E: money<EUR> over [Time]\nfn add(a: money<C>, b: money<C>) -> money<C> = a + b\nmeasure M = add(X, E)"),
+        Code::Currency
+    );
+    // The checker sees through the body: replication and next() in a recursion.
+    assert_eq!(
+        fn_err("input P: money<USD> over [Product, Time]\nfn d(a: money<C>, b: money<C>) -> money<C> = a - b\nmeasure M = d(P, X)"),
+        Code::Replicate
+    );
+    assert_eq!(
+        fn_err(
+            "fn nx(a: money<C>) -> money<C> = next(a, default: a)\nmeasure A: money<USD> over [Time] = prev(B, default: 0 USD)\nmeasure B: money<USD> over [Time] = nx(A)"
+        ),
+        Code::Cycle
+    );
+    // Exponential inlining is refused.
+    let mut bomb = String::from("fn f0(x: number) -> number = x + x\n");
+    for i in 1..20 {
+        bomb.push_str(&format!("fn f{i}(x: number) -> number = f{}(f{}(x))\n", i - 1, i - 1));
+    }
+    assert_eq!(fn_err(&bomb), Code::Domain);
+    // Good functions: generic currency, named arguments, nesting, let.
+    let cm = compile_with(&format!(
+        "{FN_HEAD}fn gm(rev: money<C>, cogs: money<C>) -> number = safe_div(rev - cogs, rev, else: blank)\n\
+         fn sq(a: number) -> number = a * a\nfn quad(a: number) -> number = sq(sq(a))\n\
+         fn h(a: money<C>) -> money<C> = let b = a * 2 in b + a\n\
+         measure M = gm(cogs: Y, rev: X)\nmeasure Q: number over [Time] = quad(2)\nmeasure Hx = h(X)\n"
+    ))
+    .unwrap();
+    assert_eq!(cm.node("M").unwrap().ty.vt.to_string(), "number");
+    assert_eq!(cm.node("Hx").unwrap().ty.vt.to_string(), "money<USD>");
+    assert!(
+        cm.node("Hx").unwrap().deps.iter().any(|d| d.node == "X"),
+        "dependencies come from the inlined body"
+    );
+}
+
+#[test]
+fn inlining_is_hygienic_and_by_name() {
+    let cm = compile_with(&format!("{FN_HEAD}fn h(a: money<C>) -> money<C> = let b = a * 2 in b + a\nfn g(a: money<C>) -> money<C> = prev(a, default: a)\nmeasure M = let b = Y in h(b)\nmeasure Gx = g(X)\n")).unwrap();
+    let call = |n: &str| match &*cm.node(n).unwrap().expr().unwrap().kind {
+        ast::ExprKind::Let { body, .. } => body.clone(),
+        _ => cm.node(n).unwrap().expr().unwrap().clone(),
+    };
+    let ast::ExprKind::Call { name, args } = &*call("M").kind else { panic!() };
+    let inl = crate::inline::inline_call(&cm.fns[name], args).unwrap();
+    let text = crate::print::expr_text(&inl);
+    // The function's own `b` is renamed, so the caller's `b` (the argument) is not captured.
+    assert!(text.starts_with("let `b#"), "{text}");
+    assert!(text.ends_with("+ b"), "{text}");
+    // prev(a) reads the argument a period earlier: a dependency with offset −1.
+    assert!(cm.node("Gx").unwrap().deps.iter().any(|d| d.node == "X" && d.offset == -1));
+}
+
+#[test]
+fn parser_limits_and_let_in() {
+    // `in` ends a let binding unless the membership is bracketed.
+    let e = crate::parse_expr_str("let b = 1 * 2 in b + 1").unwrap();
+    assert!(matches!(&*e.kind, ast::ExprKind::Let { .. }));
+    assert!(crate::parse_expr_str("let b = (Time in (@FY26)) in b").is_ok());
+    assert!(crate::parse_expr_str("Time in @FY26").is_ok());
+    // Hostile nesting is an error, not a stack overflow.
+    for deep in [
+        "(".repeat(10_000) + "1" + &")".repeat(10_000),
+        "-".repeat(100_000) + "1",
+        "2^".repeat(10_000) + "2",
+    ] {
+        assert_eq!(crate::parse_expr_str(&deep).unwrap_err().code, Code::Parse);
+    }
+    let long = vec!["1"; 50_000].join(" + ");
+    assert_eq!(crate::parse_expr_str(&long).unwrap_err().code, Code::Parse);
+    let fine = vec!["1"; 200].join(" + ");
+    assert!(crate::parse_expr_str(&fine).is_ok());
+}
+
+#[test]
+fn stdlib_registry_matches_the_checker() {
+    // Every registered built-in is known to the checker: calling it is never "unknown function".
+    for (name, ..) in crate::stdlib::BUILTINS {
+        let r = compile_with(&format!("measure Z: number over [Time] = {name}()"));
+        if let Err(e) = r {
+            assert!(!e.message.contains("unknown function"), "{name} is registered but the checker does not know it");
+        }
+    }
+    // And the generated reference is the checked-in one.
+    let md = crate::stdlib::markdown();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/stdlib.md");
+    let on_disk = std::fs::read_to_string(path).unwrap_or_default();
+    assert_eq!(on_disk, md, "spec/stdlib.md is stale: run `ftern stdlib --markdown > spec/stdlib.md`");
+}

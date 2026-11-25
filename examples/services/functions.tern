@@ -1,0 +1,5 @@
+# Professional-services KPIs (pure functions, spec 05 §4.9).
+fn effective_rate(fees: money<C>, hours: quantity<hr>) -> money<C>/hr = safe_div(fees, hours, else: blank)
+fn revenue_per_head(revenue: money<C>, heads: quantity<head>) -> money<C>/head = safe_div(revenue, heads, else: blank)
+fn staff_leverage(all_heads: quantity<head>, partners: quantity<head>) -> number = safe_div(all_heads - partners, partners, else: blank)
+fn realization(billed: money<C>, at_standard: money<C>) -> number = safe_div(billed, at_standard, else: blank)

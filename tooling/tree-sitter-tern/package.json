@@ -1,0 +1,7 @@
+{
+  "name": "tree-sitter-tern",
+  "description": "Tree-sitter grammar for the Tern language (ftern)",
+  "license": "Apache-2.0",
+  "main": "bindings/node",
+  "tree-sitter": [{ "scope": "source.tern", "file-types": ["tern"], "highlights": "queries/highlights.scm" }]
+}

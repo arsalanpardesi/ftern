@@ -544,6 +544,24 @@ pub fn check(model: Model) -> Result<CheckedModel> {
         };
         cm.nodes.insert(n, placeholder);
     }
+    // User functions are checked whether or not they are used (spec 05 §4.9).
+    {
+        let nodes: BTreeSet<String> = cm.nodes.keys().cloned().collect();
+        let dims: BTreeSet<String> = cm.dims.keys().cloned().collect();
+        let versions: BTreeSet<String> = cm.versions.keys().cloned().collect();
+        let relations: BTreeSet<String> = cm.relations.keys().cloned().collect();
+        crate::inline::validate(
+            &cm.fns,
+            &crate::inline::Scope {
+                nodes: &nodes,
+                dims: &dims,
+                versions: &versions,
+                relations: &relations,
+                time_dim: &cm.time_dim,
+                files: &files,
+            },
+        )?;
+    }
     // Type every node.
     let mut cx = Checker {
         cm: &cm,
@@ -1972,14 +1990,20 @@ impl<'a> Checker<'a> {
             }
             _ => {
                 if let Some(fd) = self.cm.fns.get(f).cloned() {
-                    if args.len() != fd.params.len() {
-                        return Err(self.err(Code::Type, format!("{f}() takes {} arguments", fd.params.len()), sp));
-                    }
-                    let mut shape = Shape::new();
+                    // Argument types against parameter types, in a scratch environment: the
+                    // real dependencies come from typing the inlined body below.
+                    let mut scratch = Env {
+                        lets: env.lets.clone(),
+                        params: env.params.clone(),
+                        ..Env::default()
+                    };
+                    let bound = crate::inline::inline_call(&fd, args).map_err(|e| self.err(e.code, e.message, sp))?;
+                    let by_param = crate::inline::bind(&fd, args).map_err(|e| self.err(e.code, e.message, sp))?;
                     let mut vars: BTreeMap<String, Ccy> = BTreeMap::new();
-                    let mut first_class = Class::Intensive;
-                    for (a, (pn, pt)) in args.iter().zip(&fd.params) {
-                        let t = self.ty(&a.value, env)?;
+                    let mut arg_shape = Shape::new();
+                    for (pn, pt) in &fd.params {
+                        let arg = by_param[pn].clone();
+                        let t = self.ty(&arg, &mut scratch)?;
                         let want = vt_of(pt);
                         if let (
                             VT::Num {
@@ -2001,24 +2025,36 @@ impl<'a> Checker<'a> {
                         } else if t.vt != VT::Blank && !vt_compatible(&want, &t.vt) {
                             return Err(self.err(Code::Type, format!("{f}(): argument {pn} must be {want}, not {}", t.vt), sp));
                         }
-                        if first_class == Class::Intensive {
-                            first_class = t.class;
-                        }
-                        self.align(&mut shape, &t.shape, sp)?;
+                        self.align(&mut arg_shape, &t.shape, sp)?;
                     }
+                    // Call by name: the body with the arguments substituted (spec 05 §4.9).
+                    let body = self.ty(&bound, env).map_err(|mut e| {
+                        e.message = format!("in {f}(): {}", e.message);
+                        e
+                    })?;
                     let mut vt = vt_of(&fd.ret);
-                    if let VT::Num { ccy: Some(Ccy::Var(v)), unit } = &vt
-                        && let Some(c) = vars.get(v)
-                    {
-                        vt = VT::Num {
-                            ccy: Some(c.clone()),
-                            unit: unit.clone(),
-                        };
+                    if let VT::Num { ccy: Some(Ccy::Var(v)), unit } = &vt {
+                        match vars.get(v) {
+                            Some(c) => {
+                                vt = VT::Num {
+                                    ccy: Some(c.clone()),
+                                    unit: unit.clone(),
+                                }
+                            }
+                            None => vt = body.vt.clone(),
+                        }
                     }
+                    if body.vt != VT::Blank && !vt_compatible(&vt, &body.vt) {
+                        return Err(self
+                            .err(Code::Type, format!("{f}() is declared to return {vt}, but its body gives {}", body.vt), sp)
+                            .fix(format!("Change the return type of {f} or its body.")));
+                    }
+                    let mut shape = body.shape.clone();
+                    self.align(&mut shape, &arg_shape, sp)?;
                     let class = if vt.default_class() == Class::Intensive {
                         Class::Intensive
                     } else {
-                        first_class
+                        body.class
                     };
                     return Ok(Ty { vt, shape, class });
                 }

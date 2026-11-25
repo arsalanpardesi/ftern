@@ -22,27 +22,8 @@ pub fn sval_json(v: &SVal) -> J {
 /// Canonical text of a value of a given type (spec 03 §8).
 pub fn val_text(v: &Val, vt: &VT, ccy_here: Option<&str>) -> J {
     match v {
-        Val::Blank => J::Null,
-        Val::Num(d) => match vt {
-            VT::Num { ccy: Some(c), unit } => {
-                let code = match c {
-                    Ccy::Static(s) => s.clone(),
-                    _ => ccy_here.unwrap_or("").to_string(),
-                };
-                let u = if unit.is_none() {
-                    String::new()
-                } else {
-                    format!("/{}", unit.denominator().join("/"))
-                };
-                J::String(format!("{d} {code}{u}").trim_end().to_string())
-            }
-            VT::Num { ccy: None, unit } if !unit.is_none() => J::String(format!("{d} {unit}")),
-            _ => J::String(d.to_string()),
-        },
         Val::Bool(b) => J::Bool(*b),
-        Val::Text(s) => J::String(s.to_string()),
-        Val::Date(d) => J::String(d.to_string()),
-        other => J::String(other.to_string()),
+        other => ftern_engine::value_text(other, vt, ccy_here).map(J::String).unwrap_or(J::Null),
     }
 }
 

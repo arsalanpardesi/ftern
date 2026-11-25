@@ -419,6 +419,44 @@ case("storage.as_recorded", "Queries read the workspace as recorded at an instan
     q('query Units as_recorded "last tuesday"', ["Budget"], ok=False, code="FTERN_PARSE"),
 ], model="basic")
 
+# A scenario takes its parent's horizon: Upside (parent Budget, FY26) spreads 100.00 over the
+# 12 months of FY26, so January is 8.34 (as for Budget), not 100.00 / 24 months.
+case("eval.scenario_horizon", "A scenario without its own horizon takes its parent's (spec 04 §5).", [
+    write("Budget", "Annual", {"Department": "RnD"}, "100.00"),
+    q("query Seasonal where Department = Department.RnD and Time = @2026-01", ["Upside"], ok=True, at=[["/detail/first_page/0/Seasonal", "8.34 USD"]]),
+    q("query Seasonal where Department = Department.RnD and Time = @2027-01", ["Upside"], ok=True, at=[["/detail/rows", 0]]),
+], model="basic")
+
+# ---------- user functions (spec 05 §4.9) ----------
+case("lang.fn_recursion", "User functions may not recurse (spec 05 §4.9).", [],
+     model_src=BASIC + "fn f(a: number) -> number = g(a)\nfn g(a: number) -> number = f(a)\n", expect_model_error="FTERN_CYCLE")
+case("lang.fn_sees_only_parameters", "A function body may not read a measure (spec 05 §4.9).", [],
+     model_src=BASIC + "fn peek(a: number) -> number = a + Required\n", expect_model_error="FTERN_NAME")
+case("lang.fn_builtin_name", "Built-in names are reserved (spec 05 §4.9).", [],
+     model_src=BASIC + "fn sum(a: number) -> number = a\n", expect_model_error="FTERN_NAME")
+# Call by name: lagged(Revenue) at Feb is Jan's revenue, 100 × 10.00 × (1 − 0) = 1000.00.
+case("eval.fn_call_by_name", "prev() inside a function reads its argument a period earlier (spec 05 §4.9).", [
+    write("Budget", "Units", {"Product": "Widget", "Time": "2026-01"}, "100"),
+    write("Budget", "Price", {"Product": "Widget", "Time": "2026-01"}, "10"),
+    write("Budget", "Units", {"Product": "Widget", "Time": "2026-02"}, "100"),
+    write("Budget", "Price", {"Product": "Widget", "Time": "2026-02"}, "12"),
+    q("query Revenue, LagRev by Time where Product = Product.Widget and Time in (@2026-01, @2026-02)", ["Budget"], ok=True,
+      at=[["/detail/first_page/1/Revenue", "1200.00 USD"], ["/detail/first_page/1/LagRev", "1000.00 USD"], ["/detail/first_page/0/LagRev", "1000.00 USD"]]),
+], model_src=BASIC + "fn lagged(a: money<C>) -> money<C> = prev(a, default: a)\nmeasure LagRev = lagged(Revenue)\n")
+TWICE = "fn twice(x: money<C>) -> money<C> = x + x"
+case("eval.function_library", "Agents define workspace functions after a check; queries use them (spec 05 §4.9).", [
+    {"verb": "function", "args": {"action": "define", "source": TWICE}, "expect": {"ok": False, "code": "FTERN_GUARD"}},
+    {"verb": "function", "args": {"action": "check", "source": "fn bad(x: number) -> number = x + Revenue"}, "expect": {"ok": False, "code": "FTERN_NAME"}},
+    {"verb": "function", "args": {"action": "check", "source": TWICE}, "expect": {"ok": True, "summary": {"name": "twice", "signature": "twice(x: money<C>) -> money<C>"}}},
+    {"verb": "function", "args": {"action": "define", "source": TWICE}, "expect": {"ok": True, "summary": {"defined": "twice"}}},
+    {"verb": "function", "args": {"action": "test", "call": "twice(21.50 USD)"}, "expect": {"ok": True, "at": [["/rows/0/result", "43.00 USD"]]}},
+    write("Budget", "Units", {"Product": "Widget", "Time": "2026-01"}, "100"),
+    write("Budget", "Price", {"Product": "Widget", "Time": "2026-01"}, "10"),
+    q("query twice(Revenue) as R2 where Product = Product.Widget and Time = @2026-01", ["Budget"], ok=True, at=[["/detail/first_page/0/R2", "2000.00 USD"]]),
+    {"verb": "function", "args": {"action": "remove", "name": "twice"}, "expect": {"ok": True}},
+    q("query twice(Revenue) as R2 where Time = @2026-01", ["Budget"], ok=False, code="FTERN_NAME"),
+], model="basic")
+
 def main():
     shutil.rmtree(ROOT, ignore_errors=True)
     shutil.rmtree(MODELS, ignore_errors=True)

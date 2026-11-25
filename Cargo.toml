@@ -9,6 +9,10 @@ members = [
     "crates/ftern",
     "crates/ftern-agent",
     "crates/ftern-cli",
+    "crates/ftern-xlsx",
+    "crates/ftern-py",
+    "crates/ftern-node",
+    "crates/ftern-wasm",
 ]
 
 [workspace.package]
@@ -31,6 +35,18 @@ num-bigint = "0.5.1"
 num-integer = "0.1.47"
 num-traits = "0.2.19"
 toml = "1.2.1"
+# xlsx (spec 14 §8): pure Rust, MIT / MIT-or-Apache. Pinned to releases past the cooldown.
+calamine = { version = "=0.38.0", default-features = false }
+rust_xlsxwriter = { version = "=0.102.0", default-features = false }
+# Python bindings (spec 14 §2): built into a wheel by maturin.
+pyo3 = { version = "=0.30.1", default-features = false, features = ["macros", "extension-module", "abi3-py39"] }
+pyo3-build-config = { version = "=0.30.1", features = ["resolve-config"] }
+# Node bindings (spec 14 §3).
+napi = { version = "=3.16.1", default-features = false, features = ["napi6"] }
+napi-derive = { version = "=3.7.0", default-features = false, features = ["type-def"] }
+napi-build = "=2.6.0"
+# Browser build (spec 14 §3).
+wasm-bindgen = "=0.2.130"
 
 ftern-types = { path = "crates/ftern-types" }
 ftern-lang = { path = "crates/ftern-lang" }
@@ -39,6 +55,7 @@ ftern-ops = { path = "crates/ftern-ops" }
 ftern-store = { path = "crates/ftern-store" }
 ftern = { path = "crates/ftern" }
 ftern-agent = { path = "crates/ftern-agent" }
+ftern-xlsx = { path = "crates/ftern-xlsx" }
 
 [profile.dev]
 opt-level = 1

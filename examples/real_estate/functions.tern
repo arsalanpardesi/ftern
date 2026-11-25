@@ -1,0 +1,5 @@
+# Real-estate KPIs (pure functions, spec 05 §4.9).
+fn value_at_cap_rate(annual_noi: money<C>, cap_rate: number) -> money<C> = safe_div(annual_noi, cap_rate, else: blank)
+fn noi_margin(noi: money<C>, revenue: money<C>) -> number = safe_div(noi, revenue, else: blank)
+fn dscr(noi: money<C>, debt_service: money<C>) -> number = safe_div(noi, debt_service, else: blank)
+fn rent_per_occupied_sqft(rent: money<C>, area: quantity<sqft>, occupancy: number) -> money<C>/sqft = safe_div(rent, area * occupancy, else: blank)

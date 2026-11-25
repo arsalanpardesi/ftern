@@ -1,0 +1,19 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "ftern"
+description = "An exact finance engine for FP&A: dimensional driver models, ledger, three statements, FX and consolidation."
+license = "Apache-2.0"
+requires-python = ">=3.9"
+dynamic = ["version"]
+dependencies = []
+
+[project.optional-dependencies]
+pandas = ["pandas>=2"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "ftern._ftern"
+features = []

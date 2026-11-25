@@ -1,0 +1,19 @@
+==================
+Header and measure
+==================
+
+tern 1.0
+model m
+# a comment
+measure Revenue: money<USD> over [Product, Time] = Seats * prev(Price, default: 0 USD)
+
+---
+
+(source_file
+  (declaration (decl_keyword) (number))
+  (declaration (decl_keyword) (identifier))
+  (comment)
+  (declaration (decl_keyword) (identifier) (punctuation) (type) (operator) (identifier) (operator) (keyword)
+    (group (identifier) (punctuation) (identifier))
+    (operator) (identifier) (operator)
+    (call (identifier) (arguments (identifier) (punctuation) (keyword) (punctuation) (number) (identifier)))))

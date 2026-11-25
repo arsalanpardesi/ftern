@@ -71,9 +71,33 @@ pub struct Eval<'e> {
     pub trace: Option<Vec<TraceRef>>,
     depth: u32,
     sign: Option<i8>,
-    dist_memo: HashMap<(usize, String, Ctx), Vec<(u32, Val)>>,
+    dist_memo: HashMap<(String, String, Ctx), Vec<(u32, Val)>>,
     solved: BTreeSet<(String, String, u32)>,
     pub missing: Vec<String>,
+    /// Inlined user-function calls, by the call's canonical text. Keys are content, never
+    /// addresses: query and metric expressions are temporary, and a freed expression's address
+    /// can be reused by a different one.
+    inlined: HashMap<String, Arc<Expr>>,
+}
+
+/// The canonical text of a call: equal text means the same call, wherever it sits in memory.
+fn call_key(f: &str, args: &[Arg]) -> String {
+    let mut k = String::from(f);
+    for a in args {
+        k.push('\u{1}');
+        if let Some(n) = &a.name {
+            k.push_str(n);
+            k.push(':');
+        }
+        k.push_str(&ftern_lang::print::expr_text(&a.value));
+        if let Some(o) = &a.over {
+            k.push_str(&format!(" over {o:?}"));
+        }
+        if let Some(b) = &a.by {
+            k.push_str(&format!(" by {b:?}"));
+        }
+    }
+    k
 }
 
 fn num(v: &Val) -> Result<Option<Dec>> {
@@ -140,6 +164,7 @@ impl<'e> Eval<'e> {
             dist_memo: HashMap::new(),
             solved: BTreeSet::new(),
             missing: vec![],
+            inlined: HashMap::new(),
         }
     }
 
@@ -1565,6 +1590,38 @@ impl<'e> Eval<'e> {
                     Val::Num(crate::finance::irr(&flows, guess)?)
                 }
             }
+            "xnpv" | "xirr" => {
+                // xnpv(rate, flows over Time, dates?) and xirr(flows over Time, dates?, guess?).
+                // Without dates, each flow is dated the last day of its period.
+                let (fi, di) = if f == "xnpv" { (1, 2) } else { (0, 1) };
+                let a = need(self, fi, "flows")?;
+                let s = self.sign.take();
+                let flows: Vec<Dec> = self.agg_values(&a, ctx, v)?.iter().map(|x| x.num().copied().unwrap_or(Dec::ZERO)).collect();
+                let dates: Vec<Date> = match self.arg(args, di, "dates").cloned() {
+                    Some(d) => self
+                        .agg_values(&d, ctx, v)?
+                        .iter()
+                        .map(|x| match x {
+                            Val::Date(d) => Ok(*d),
+                            _ => Err(Error::new(Code::Type, format!("{f}() dates must be dates"))),
+                        })
+                        .collect::<Result<_>>()?,
+                    None => {
+                        let t = self.time();
+                        self.scope_leaves(t, v)?.iter().map(|i| self.e.period(*i).end.add_days(-1)).collect()
+                    }
+                };
+                self.sign = s;
+                if f == "xnpv" {
+                    let r = self
+                        .arg_num(args, 0, "rate", ctx, v)?
+                        .ok_or_else(|| Error::new(Code::Type, "xnpv() needs a rate"))?;
+                    Val::Num(crate::finance::xnpv(&r, &flows, &dates)?)
+                } else {
+                    let guess = self.arg_num(args, 2, "guess", ctx, v)?;
+                    Val::Num(crate::finance::xirr(&flows, &dates, guess)?)
+                }
+            }
             "accrue" => {
                 let b = self.arg_num(args, 0, "balance", ctx, v)?;
                 let r = self.arg_num(args, 1, "annual_rate", ctx, v)?;
@@ -1684,15 +1741,19 @@ impl<'e> Eval<'e> {
                     .get(f)
                     .cloned()
                     .ok_or_else(|| Error::new(Code::Name, format!("unknown function {f}")))?;
-                let n0 = self.scopes.len();
-                let mut vals = vec![];
-                for (a, (pn, _)) in args.iter().zip(&fd.params) {
-                    vals.push((pn.clone(), self.eval(&a.value, ctx, v)?));
-                }
-                self.scopes.extend(vals);
-                let r = self.eval(&fd.body, ctx, v);
-                self.scopes.truncate(n0);
-                r?
+                // Call by name (spec 05 §4.9): evaluate the body with the arguments
+                // substituted, so `prev(p)` in a body reads the argument a period earlier.
+                // The inlined expression is built once per call site.
+                let key = call_key(f, args);
+                let body = match self.inlined.get(&key) {
+                    Some(b) => b.clone(),
+                    None => {
+                        let b = Arc::new(ftern_lang::inline::inline_call(&fd, args)?);
+                        self.inlined.insert(key, b.clone());
+                        b
+                    }
+                };
+                self.eval(&body, ctx, v)?
             }
         })
     }
@@ -1730,7 +1791,7 @@ impl<'e> Eval<'e> {
             _ => return Err(Error::new(Code::Shape, format!("{f}(): {dim} must be a single member here"))),
         };
         let base = ctx.without(d);
-        let key = (args.as_ptr() as usize, v.to_string(), base.clone());
+        let key = (call_key(f, args), v.to_string(), base.clone());
         if !self.dist_memo.contains_key(&key) {
             let s = self.sign.take();
             let leaves: Vec<u32> = {
