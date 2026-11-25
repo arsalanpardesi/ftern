@@ -716,6 +716,7 @@ dependencies = [
  "clap",
  "ftern",
  "ftern-agent",
+ "ftern-engine",
  "ftern-lang",
  "ftern-types",
  "ftern-xlsx",

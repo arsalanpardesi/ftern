@@ -1,5 +1,10 @@
-//! `ftern bench` (spec 17 §5, 18 M12): time the engine on a generated driver model. The
+//! `ftern bench` (spec 17 §5, 18 M12): time the engine on generated driver models. The
 //! numbers come from the run and are printed as JSON; they are never edited by hand.
+//!
+//! Sizes `xs`, `s`, `m` time a small plan end to end. Size `l` is the spec's scale target
+//! (07 §8: 10 million leaf cells across 200 measures) and profiles where recalculation time
+//! goes: every node is timed as it is evaluated and grouped by kind, and a DuckDB baseline
+//! does the same amount of exact integer work in SQL, to bound what SQL pushdown could gain.
 
 use ftern::Workspace;
 use ftern::{SpreadBy, WriteMode, WriteReq};
@@ -49,11 +54,75 @@ post Payroll dr Salaries cr Cash dims [Department]
     )
 }
 
+/// The size-`l` model: `measures` measures over [Product, Region, Time] (12 periods in the
+/// horizon), in dependency order, cycling through the node kinds a real plan has.
+fn large_model(products: usize, regions: usize, measures: usize) -> (String, BTreeMap<String, &'static str>) {
+    let prods: Vec<String> = (0..products).map(|i| format!("\"P{i:04}\"")).collect();
+    let regs: Vec<String> = (0..regions).map(|i| format!("\"R{i:02}\"")).collect();
+    let mut kinds = BTreeMap::new();
+    let mut src = format!(
+        r#"tern 1.0
+model bench_l
+calendar Fiscal = monthly(start: 2026-01-01, end: 2027-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit seat
+dimension Product {{ members [{}] }}
+dimension Region {{ members [{}] }}
+version Budget kind budget horizon @FY26
+input Units: quantity<seat> over [Product, Region, Time] default 100 seat
+input Price: money<USD>/seat over [Product] default 12.50 USD/seat
+input Mix: number over [Region] default 10%
+input Growth: number over [Time] default 1%
+measure M000: money<USD> over [Product, Region, Time] = Units * Price
+"#,
+        prods.join(", "),
+        regs.join(", ")
+    );
+    kinds.insert("M000".to_string(), "pointwise");
+    let mut prev = "M000".to_string();
+    let mut i = 1;
+    while kinds.len() < measures {
+        let name = format!("M{i:03}");
+        let (formula, kind) = match i % 10 {
+            0..=4 => (format!("{prev} * (1 + Growth) + M000 * Mix"), "pointwise"),
+            5 => (format!("if {prev} > 1000 USD then {prev} * 0.99 else {prev}"), "conditional"),
+            6 => (format!("prev({prev}, default: 0 USD) + {prev} * 0.5"), "time_shift"),
+            7 => (format!("ytd({prev}) * 0.1"), "window_ytd"),
+            8 => (format!("rolling({prev}, 3, sum) / 3"), "window_rolling"),
+            // An aggregate used legitimately: a ratio of totals (intensive) broadcast back.
+            _ => (
+                format!("{prev} * safe_div(sum({prev} over Product), sum(M000 over Product), else: 1)"),
+                "aggregate_broadcast",
+            ),
+        };
+        src.push_str(&format!("measure {name}: money<USD> over [Product, Region, Time] round 2 = {formula}\n"));
+        kinds.insert(name.clone(), kind);
+        // Every 20th measure also carries a true temporal recursion (an accumulator).
+        if i % 20 == 0 && kinds.len() < measures {
+            let acc = format!("A{i:03}");
+            src.push_str(&format!(
+                "measure {acc}: money<USD> over [Product, Region, Time] stock round 2 = prev({acc}, default: 0 USD) + {prev} * 0.01\n"
+            ));
+            kinds.insert(acc, "recursion");
+        }
+        prev = name;
+        i += 1;
+    }
+    (src, kinds)
+}
+
 fn ms(t: Instant) -> J {
     json!((t.elapsed().as_micros() as u64) / 1000)
 }
 
+fn us(t: Instant) -> u64 {
+    t.elapsed().as_micros() as u64
+}
+
 pub fn run(size: &str) -> Result<J> {
+    if size == "l" {
+        return run_large(420, 10, 200);
+    }
     let (p, d) = match size {
         "xs" => (10, 5),
         "s" => (200, 50),
@@ -113,6 +182,92 @@ pub fn run(size: &str) -> Result<J> {
                "write_one_cell": write, "query_unaffected_after_write": unaffected_query,
                "query_affected_after_write": affected_query, "plan_postings": postings, "total": ms(total)},
         "caches_kept_after_write": kept,
+        "build": if cfg!(debug_assertions) { "debug" } else { "release" },
+    }))
+}
+
+fn run_large(products: usize, regions: usize, measures: usize) -> Result<J> {
+    let (src, kinds) = large_model(products, regions, measures);
+    let total = Instant::now();
+    let t = Instant::now();
+    let cm = ftern_lang::compile(&[("model.tern".into(), src)])?;
+    let compile = ms(t);
+    let t = Instant::now();
+    let e = ftern_engine::Engine::new(cm)?;
+    let engine_build = ms(t);
+    // Profile: evaluate nodes in dependency order; each node's time is its own cost (its
+    // inputs are already cached).
+    let v = "Budget";
+    let mut by_kind: BTreeMap<&str, (u64, usize, usize)> = BTreeMap::new(); // (µs, cells, nodes)
+    let mut slowest: Vec<(u64, String, &str)> = vec![];
+    let mut cells = 0usize;
+    let t = Instant::now();
+    for n in e.model.node_order.clone() {
+        let Some(kind) = kinds.get(&n).copied() else { continue };
+        let tn = Instant::now();
+        let c = e.eval_node(&n, v)?;
+        let u = us(tn);
+        cells += c;
+        let k = by_kind.entry(kind).or_default();
+        k.0 += u;
+        k.1 += c;
+        k.2 += 1;
+        slowest.push((u, n.clone(), kind));
+    }
+    let recalc_us = us(t);
+    slowest.sort_by_key(|x| std::cmp::Reverse(x.0));
+    let profile: serde_json::Map<String, J> = by_kind
+        .iter()
+        .map(|(k, (u, c, n))| {
+            (
+                k.to_string(),
+                json!({"nodes": n, "cells": c, "ms": u / 1000, "share_of_recalc": format!("{:.1}%", 100.0 * *u as f64 / recalc_us.max(1) as f64),
+                       "ns_per_cell": if *c > 0 { u * 1000 / *c as u64 } else { 0 }}),
+            )
+        })
+        .collect();
+    let t = Instant::now();
+    let last = kinds.keys().filter(|k| k.starts_with('M')).max().cloned().unwrap_or_default();
+    let q = e.query(
+        &format!("query sum({last} over Product) as Total by Region, Time where Time in @FY26"),
+        &[v.to_string()],
+    )?;
+    let query_ms = ms(t);
+    let cached = e.cached_nodes();
+    drop(e);
+    // DuckDB baseline: the same amount of exact integer work in SQL, on all cores. ftern's
+    // pushdown would do arithmetic through its own scalar functions (spec 06 §3), so these
+    // are an upper bound on what pushdown could gain, not a prediction.
+    let ws = Workspace::memory()?;
+    let sql = |q: &'static str| -> Result<u64> {
+        let t = Instant::now();
+        ws.store
+            .conn
+            .execute_batch(q)
+            .map_err(|e| ftern_types::Error::new(ftern_types::Code::Io, e.to_string()))?;
+        Ok(us(t) / 1000)
+    };
+    let generate = sql("CREATE TABLE staging.b AS SELECT range AS k, (range % 997)::HUGEINT * 100 AS c1, 1250::HUGEINT AS c2 FROM range(10000000)")?;
+    let mul = sql("CREATE TABLE staging.r1 AS SELECT k, c1 * c2 + c1 AS m FROM staging.b")?;
+    let agg = sql("CREATE TABLE staging.r2 AS SELECT k % 50400 AS g, sum(c1) AS s FROM staging.b GROUP BY g")?;
+    let win = sql(
+        "CREATE TABLE staging.r3 AS SELECT k, sum(c1) OVER (PARTITION BY k % 4200 ORDER BY k ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS w FROM staging.b",
+    )?;
+    // The heuristic cost model for 8 cores assumes evaluation partitions perfectly by the
+    // non-time dimensions (spec 06 §3); it is labelled as an estimate, not a measurement.
+    let per_cell_ns = recalc_us * 1000 / cells.max(1) as u64;
+    Ok(json!({
+        "size": "l", "products": products, "regions": regions, "periods_in_horizon": 12, "measures": kinds.len(),
+        "leaf_cells": cells, "cached_nodes": cached, "query_rows": q.rows.len(),
+        "ms": {"compile": compile, "engine_build": engine_build, "full_recalc": recalc_us / 1000, "query_after_recalc": query_ms, "total": ms(total)},
+        "ns_per_cell": per_cell_ns,
+        "target": {"spec": "10 million leaf cells across 200 measures in < 10 s on 8 cores (spec 07 §8)",
+                   "measured_single_thread_s": format!("{:.1}", recalc_us as f64 / 1e6),
+                   "estimate_8_cores_perfect_partitioning_s": format!("{:.1}", recalc_us as f64 / 8e6)},
+        "profile_by_kind": profile,
+        "slowest_nodes": slowest.iter().take(8).map(|(u, n, k)| json!({"node": n, "kind": k, "ms": u / 1000})).collect::<Vec<_>>(),
+        "duckdb_baseline_10m_rows_ms": {"generate": generate, "pointwise_multiply_add": mul, "group_by_sum": agg, "window_3_rows": win,
+                                        "note": "plain HUGEINT SQL on all cores; ftern pushdown would call ftern's scalar functions for arithmetic (spec 06 §3)"},
         "build": if cfg!(debug_assertions) { "debug" } else { "release" },
     }))
 }

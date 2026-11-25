@@ -1268,6 +1268,26 @@ impl Engine {
         }
     }
 
+    /// Evaluate one node over its whole domain in a version (filling its cache) and return
+    /// the number of cells. What `recalc` does per node; used to profile evaluation.
+    pub fn eval_node(&self, name: &str, v: &str) -> Result<usize> {
+        let coords = self.domain_coords(name, v)?;
+        let mut ev = Eval::new(self, self.cache.take());
+        let mut n = 0;
+        let mut res = Ok(());
+        for c in coords {
+            match ev.cell(name, v, &c) {
+                Ok(_) => n += 1,
+                Err(e) => {
+                    res = Err(e);
+                    break;
+                }
+            }
+        }
+        *self.cache.borrow_mut() = ev.cache;
+        res.map(|_| n)
+    }
+
     /// Evaluate every measure and check for the given versions (spec 06 §4).
     pub fn recalc(&self, versions: &[String]) -> Result<RecalcReport> {
         let mut report = RecalcReport::default();

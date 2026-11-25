@@ -196,7 +196,7 @@ enum Cmd {
         #[command(subcommand)]
         action: FnCmd,
     },
-    /// Time the engine on a generated model (xs, s, m). Prints JSON.
+    /// Time the engine on a generated model (xs, s, m; l = the 10M-cell scale target). Prints JSON.
     Bench {
         #[arg(long, default_value = "s")]
         size: String,
