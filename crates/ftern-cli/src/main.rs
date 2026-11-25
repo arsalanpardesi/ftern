@@ -173,6 +173,19 @@ enum Cmd {
     Conformance {
         #[arg(long, default_value = "conformance/corpus")]
         corpus: String,
+        /// Run with SQL pushdown: `auto` (every eligible node pushed) or `shadow` (also
+        /// checked against native cell by cell). sql_pushdown_spec §10.1.
+        #[arg(long, default_value = "native")]
+        backend: String,
+    },
+    /// Show or set the workspace's calculation backend (sql_pushdown_spec §9): `native`,
+    /// `auto` or `shadow`. Results are the same digits either way; only speed changes.
+    CalcBackend {
+        /// The backend to set; omit to show the current one.
+        mode: Option<String>,
+        /// `pushdown_min_rows`: nodes below this size stay native (heuristic, default 10000).
+        #[arg(long)]
+        min_rows: Option<u64>,
     },
     /// Serve the agent verbs over MCP (stdio).
     Mcp {
@@ -196,10 +209,17 @@ enum Cmd {
         #[command(subcommand)]
         action: FnCmd,
     },
-    /// Time the engine on a generated model (xs, s, m; l = the 10M-cell scale target). Prints JSON.
+    /// Time the engine on a generated model (xs, s, m; l = the 10M-cell scale target; data =
+    /// 10M stored input cells aggregated). Prints JSON.
     Bench {
         #[arg(long, default_value = "s")]
         size: String,
+        /// `native`, or `auto` for SQL pushdown (sql_pushdown_spec §11).
+        #[arg(long, default_value = "native")]
+        backend: String,
+        /// `pushdown_min_rows` for `--backend auto` (default 10000).
+        #[arg(long)]
+        min_rows: Option<u64>,
     },
     /// The built-in function reference (spec 05 §8).
     Stdlib {
@@ -615,6 +635,16 @@ fn main() -> ExitCode {
                 let mut a = open(&cli)?;
                 print_reply(&a.call("sql", &json!({"sql": sql})), true)
             }
+            Cmd::CalcBackend { mode, min_rows } => {
+                let mut ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                if let Some(m) = mode {
+                    let mode = ftern::CalcBackend::parse(m).ok_or_else(|| format!("unknown backend {m}: use native, auto or shadow"))?;
+                    ws.set_calc_backend(mode, min_rows.unwrap_or(ftern_engine::pushdown::DEFAULT_MIN_ROWS))
+                        .map_err(|e| e.to_string())?;
+                }
+                println!("calc_backend = {}, pushdown_min_rows = {}", ws.calc.0.as_str(), ws.calc.1);
+                true
+            }
             Cmd::Verify => {
                 let mut a = open(&cli)?;
                 print_reply(&a.call("verify", &json!({})), cli.json)
@@ -693,8 +723,10 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            Cmd::Conformance { corpus } => {
-                let results = ftern_agent::conformance::run_corpus(std::path::Path::new(corpus));
+            Cmd::Conformance { corpus, backend } => {
+                let mode = ftern::CalcBackend::parse(backend).ok_or_else(|| format!("unknown backend {backend}"))?;
+                let calc = (mode != ftern::CalcBackend::Native).then_some((mode, 0));
+                let results = ftern_agent::conformance::run_corpus_with(std::path::Path::new(corpus), calc);
                 let failed: Vec<_> = results.iter().filter(|r| !r.passed).collect();
                 for f in &failed {
                     println!("FAIL {}\n  {}", f.id, f.failures.join("\n  "));
@@ -732,8 +764,9 @@ fn main() -> ExitCode {
                 true
             }
             Cmd::Lsp => return Ok(lsp::serve_stdio() == 0),
-            Cmd::Bench { size } => {
-                let r = bench::run(size).map_err(|e| e.to_string())?;
+            Cmd::Bench { size, backend, min_rows } => {
+                let mode = ftern::CalcBackend::parse(backend).ok_or_else(|| format!("unknown backend {backend}"))?;
+                let r = bench::run(size, mode, min_rows.unwrap_or(ftern_engine::pushdown::DEFAULT_MIN_ROWS)).map_err(|e| e.to_string())?;
                 println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
                 true
             }

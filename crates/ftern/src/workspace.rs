@@ -4,7 +4,8 @@
 
 use duckdb::types::Value as DV;
 use ftern_engine::fx::{Rate, RateStore};
-use ftern_engine::{Engine, Member, Settings, Val, WriteOutcome, WriteReq};
+use ftern_engine::pushdown::DEFAULT_MIN_ROWS;
+use ftern_engine::{CalcBackend, Engine, Member, Pushdown, Settings, Val, WriteOutcome, WriteReq};
 use ftern_lang::CheckedModel;
 use ftern_ops::consol::OwnershipEdge;
 use ftern_ops::ledger::*;
@@ -28,6 +29,9 @@ pub struct Workspace {
     /// Recorded-time cutoff in microseconds (spec 07 §3.3, 08 §7). `Some(t)` makes this a
     /// read-only view of the workspace as it had been recorded at instant `t`.
     pub as_recorded: Option<i64>,
+    /// `calc_backend` and `pushdown_min_rows` (sql_pushdown_spec §9). Set by the host only:
+    /// no agent verb reaches them.
+    pub calc: (CalcBackend, u64),
 }
 
 fn hi(d: &Dec) -> DV {
@@ -97,7 +101,9 @@ impl Workspace {
             model_hash: None,
             sources: vec![],
             as_recorded: None,
+            calc: (CalcBackend::Native, DEFAULT_MIN_ROWS),
         };
+        ws.calc = ws.stored_calc()?;
         ws.reload()?;
         Ok(ws)
     }
@@ -116,6 +122,7 @@ impl Workspace {
             model_hash: None,
             sources: vec![],
             as_recorded: Some(t),
+            calc: self.calc,
         };
         ws.reload()?;
         Ok(ws)
@@ -136,6 +143,56 @@ impl Workspace {
             )
             .fix("Write through the workspace itself, not an as_recorded view.")),
         }
+    }
+
+    /// The workspace's stored `calc_backend` and `pushdown_min_rows` (sql_pushdown_spec §9),
+    /// the latest recorded value of each; `native` and 100 000 when never set.
+    fn stored_calc(&self) -> Result<(CalcBackend, u64)> {
+        let mut out = (CalcBackend::Native, DEFAULT_MIN_ROWS);
+        for r in self.store.rows(
+            "SELECT key, value FROM ftern.setting WHERE key IN ('calc_backend', 'pushdown_min_rows') ORDER BY seq",
+            &[],
+        )? {
+            let v = j_str(&r[1]);
+            match j_str(&r[0]).as_str() {
+                "calc_backend" => out.0 = CalcBackend::parse(&v).unwrap_or(CalcBackend::Native),
+                _ => out.1 = v.parse().unwrap_or(DEFAULT_MIN_ROWS),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Set the workspace's calculation backend and record it (host only: no agent verb calls
+    /// this). Results are the same digits either way; this changes only speed.
+    pub fn set_calc_backend(&mut self, mode: CalcBackend, min_rows: u64) -> Result<()> {
+        self.writable()?;
+        let at = now_us();
+        self.store.tx(|s| {
+            for (k, v) in [("calc_backend", mode.as_str().to_string()), ("pushdown_min_rows", min_rows.to_string())] {
+                let seq = s.next_seq()?;
+                s.exec(
+                    "INSERT INTO ftern.setting VALUES (?, ?, make_timestamp(?), ?)",
+                    &[txt(k), txt(&v), DV::BigInt(at), DV::BigInt(seq)],
+                )?;
+            }
+            s.audit(&self.actor, "set_calc_backend", mode.as_str(), &min_rows.to_string())
+        })?;
+        self.use_calc_backend(mode, min_rows)
+    }
+
+    /// Use a calculation backend for this session only, without recording it (the host's
+    /// per-session override, sql_pushdown_spec §9).
+    pub fn use_calc_backend(&mut self, mode: CalcBackend, min_rows: u64) -> Result<()> {
+        self.calc = (mode, min_rows);
+        let hash = self.model_hash.clone();
+        if let (Some(e), Some(h)) = (self.engine.as_mut(), hash) {
+            e.detach_sql();
+            if mode != CalcBackend::Native {
+                let backend = ftern_store::pushdown::StoreBackend::new()?;
+                e.attach_sql(Pushdown::new(Box::new(backend), mode, min_rows, &h)?);
+            }
+        }
+        Ok(())
     }
 
     /// The greatest journal `posted_seq` recorded at or before instant `t`, for ledger reads
@@ -189,6 +246,7 @@ impl Workspace {
             model_hash: None,
             sources: vec![],
             as_recorded: None,
+            calc: (CalcBackend::Native, DEFAULT_MIN_ROWS),
         };
         trial.install(cm.clone())?;
         let seq = self.store.next_seq()?;
@@ -212,8 +270,13 @@ impl Workspace {
     }
 
     fn install(&mut self, cm: CheckedModel) -> Result<()> {
-        self.model_hash = Some(model_hash(&cm));
-        let engine = Engine::new(cm)?;
+        let hash = model_hash(&cm);
+        self.model_hash = Some(hash.clone());
+        let mut engine = Engine::new(cm)?;
+        if self.calc.0 != CalcBackend::Native {
+            let backend = ftern_store::pushdown::StoreBackend::new()?;
+            engine.attach_sql(Pushdown::new(Box::new(backend), self.calc.0, self.calc.1, &hash)?);
+        }
         self.ledger = Ledger {
             calendar: Some(engine.model.calendar().clone()),
             allow_restatement: engine.settings.flag("allow_restatement"),

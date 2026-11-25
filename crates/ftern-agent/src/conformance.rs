@@ -7,7 +7,7 @@
 //! are compared exactly as canonical strings: there is no float comparison.
 
 use crate::Agent;
-use ftern::{Workspace, read_model_dir};
+use ftern::{CalcBackend, Workspace, read_model_dir};
 use serde_json::Value as J;
 use std::path::{Path, PathBuf};
 
@@ -40,6 +40,12 @@ fn matches(got: &J, want: &J) -> bool {
 }
 
 pub fn run_case(dir: &Path) -> CaseResult {
+    run_case_with(dir, None)
+}
+
+/// Run a case with a calculation backend for the session (sql_pushdown_spec §10.1): the host
+/// sets it before the agent sees the workspace.
+pub fn run_case_with(dir: &Path, calc: Option<(CalcBackend, u64)>) -> CaseResult {
     let mut failures = vec![];
     let case: toml::Table = match std::fs::read_to_string(dir.join("case.toml")).ok().and_then(|s| s.parse().ok()) {
         Some(c) => c,
@@ -52,7 +58,13 @@ pub fn run_case(dir: &Path) -> CaseResult {
         }
     };
     let id = case.get("id").and_then(|v| v.as_str()).unwrap_or("?").to_string();
-    let mut ws = match Workspace::memory() {
+    let ws = Workspace::memory().and_then(|mut w| {
+        if let Some((mode, min_rows)) = calc {
+            w.use_calc_backend(mode, min_rows)?;
+        }
+        Ok(w)
+    });
+    let mut ws = match ws {
         Ok(w) => w,
         Err(e) => {
             return CaseResult {
@@ -166,7 +178,12 @@ fn short(v: &J) -> String {
 
 /// Run every case under `root`.
 pub fn run_corpus(root: &Path) -> Vec<CaseResult> {
+    run_corpus_with(root, None)
+}
+
+/// Run every case under `root` with a calculation backend (sql_pushdown_spec §10.1).
+pub fn run_corpus_with(root: &Path, calc: Option<(CalcBackend, u64)>) -> Vec<CaseResult> {
     let mut cases = vec![];
     find_cases(root, &mut cases);
-    cases.iter().map(|c| run_case(c)).collect()
+    cases.iter().map(|c| run_case_with(c, calc)).collect()
 }

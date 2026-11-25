@@ -296,6 +296,10 @@ pub struct ExplainNode {
     pub contribution: Option<Val>,
     pub children: Vec<ExplainNode>,
     pub more: usize,
+    /// `native` or `sql` (sql_pushdown_spec §9), why, and the generated SQL.
+    pub backend: String,
+    pub backend_reason: String,
+    pub sql: Option<String>,
 }
 
 impl Engine {
@@ -340,7 +344,11 @@ impl Engine {
         } else {
             "measure"
         };
+        let assign = self.backend_of(node, version);
         let mut out = ExplainNode {
+            backend: assign.backend().to_string(),
+            backend_reason: assign.reason.clone(),
+            sql: assign.text.clone(),
             node: node.to_string(),
             version: version.to_string(),
             cell: self.ctx_keys(&own),

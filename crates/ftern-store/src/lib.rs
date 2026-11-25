@@ -11,6 +11,9 @@ use serde_json::{Value as J, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+pub mod ftfn;
+pub mod pushdown;
+
 pub const STORAGE_SCHEMA_VERSION: i64 = 1;
 
 fn db(e: duckdb::Error) -> Error {

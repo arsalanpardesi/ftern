@@ -599,5 +599,8 @@ fn explain_json(x: &ftern_engine::ExplainNode, e: &ftern_engine::Engine) -> J {
         "contribution": x.contribution.as_ref().map(|v| e.display_val(v)),
         "children": x.children.iter().map(|c| explain_json(c, e)).collect::<Vec<_>>(),
         "more": x.more,
+        "backend": x.backend,
+        "backend_reason": x.backend_reason,
+        "sql": x.sql,
     })
 }

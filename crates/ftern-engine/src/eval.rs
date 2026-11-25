@@ -78,6 +78,10 @@ pub struct Eval<'e> {
     /// addresses: query and metric expressions are temporary, and a freed expression's address
     /// can be reused by a different one.
     inlined: HashMap<String, Arc<Expr>>,
+    /// Evaluate every node natively, ignoring the SQL backend (`shadow` mode's reference).
+    pub force_native: bool,
+    /// SQL nodes being computed, to report a dependency cycle instead of recursing forever.
+    pub(crate) sql_stack: BTreeSet<(String, String)>,
 }
 
 /// The canonical text of a call: equal text means the same call, wherever it sits in memory.
@@ -165,6 +169,8 @@ impl<'e> Eval<'e> {
             solved: BTreeSet::new(),
             missing: vec![],
             inlined: HashMap::new(),
+            force_native: false,
+            sql_stack: BTreeSet::new(),
         }
     }
 
@@ -326,6 +332,21 @@ impl<'e> Eval<'e> {
                 return Ok(Val::Blank);
             }
         }
+        // A node assigned to SQL (sql_pushdown_spec §5) is read from its cache table. A cell
+        // the SQL run marked as an error is evaluated natively below for its exact error
+        // envelope; if native does not error there, that is a pushdown bug, never hidden.
+        let mut must_err = false;
+        if !self.force_native
+            && let Some(p) = &self.e.pushdown
+            && p.mode != crate::pushdown::CalcBackend::Native
+            && crate::pushdown::exec::route(self.e, p, &key)
+        {
+            crate::pushdown::exec::load(self, p, name, v)?;
+            if let Some(x) = self.cache.get(&key).and_then(|m| m.get(coord)) {
+                return Ok(x.clone());
+            }
+            must_err = crate::pushdown::exec::is_err_cell(p, name, v, coord);
+        }
         let val = match &ni.kind {
             NodeKind::Input(_) => self.e.input_value(self, name, v, coord)?,
             NodeKind::Measure(m) => {
@@ -366,6 +387,15 @@ impl<'e> Eval<'e> {
             }
             NodeKind::Metric(_) => unreachable!("metrics are not cells"),
         };
+        if must_err {
+            return Err(Error::new(
+                Code::Internal,
+                format!(
+                    "pushdown: {name} in {v} errors on SQL at [{}] but not natively",
+                    self.e.coord_text(&dims, coord)
+                ),
+            ));
+        }
         self.cache.entry(key).or_default().insert(coord.clone(), val.clone());
         Ok(val)
     }

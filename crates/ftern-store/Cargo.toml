@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 ftern-types.workspace = true
+ftern-engine.workspace = true
 duckdb.workspace = true
 sha2.workspace = true
 hex.workspace = true

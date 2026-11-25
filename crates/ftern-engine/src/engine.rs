@@ -132,6 +132,8 @@ pub struct Engine {
     pub rates: RateStore,
     pub settings: Settings,
     pub(crate) cache: RefCell<Cache>,
+    /// The SQL pushdown backend, when attached (sql_pushdown_spec §9).
+    pub pushdown: Option<crate::pushdown::Pushdown>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -282,6 +284,7 @@ impl Engine {
             rates: RateStore::default(),
             settings,
             cache: RefCell::new(Cache::new()),
+            pushdown: None,
         };
         for (n, r) in &model.relations {
             let mut rows = vec![];
@@ -358,6 +361,9 @@ impl Engine {
 
     pub fn invalidate(&self) {
         self.cache.borrow_mut().clear();
+        if let Some(p) = &self.pushdown {
+            p.reset();
+        }
     }
 
     /// Every node whose value can change when `node` changes: the node itself, its transitive
@@ -400,6 +406,9 @@ impl Engine {
     pub fn invalidate_from(&self, input: &str) {
         let dirty = self.downstream_of(input);
         self.cache.borrow_mut().retain(|(n, _), _| !dirty.contains(n));
+        if let Some(p) = &self.pushdown {
+            p.drop_nodes(&dirty, Some(input));
+        }
     }
 
     /// Number of (node, version) caches currently held. Used by tests and benchmarks.
@@ -1271,6 +1280,14 @@ impl Engine {
     /// Evaluate one node over its whole domain in a version (filling its cache) and return
     /// the number of cells. What `recalc` does per node; used to profile evaluation.
     pub fn eval_node(&self, name: &str, v: &str) -> Result<usize> {
+        if let Some(p) = &self.pushdown
+            && self.runs_on_sql(name, v)
+        {
+            let mut ev = Eval::new(self, self.cache.take());
+            let r = self.sql_node(&mut ev, p, name, v);
+            *self.cache.borrow_mut() = ev.cache;
+            return r.map(|n| n as usize);
+        }
         let coords = self.domain_coords(name, v)?;
         let mut ev = Eval::new(self, self.cache.take());
         let mut n = 0;
@@ -1310,6 +1327,12 @@ impl Engine {
                     if let NodeKind::Input(i) = &ni.kind
                         && !i.required
                     {
+                        continue;
+                    }
+                    if let Some(p) = &self.pushdown
+                        && self.runs_on_sql(n, v)
+                    {
+                        report.cells += self.sql_node(&mut ev, p, n, v)? as usize;
                         continue;
                     }
                     let coords = self.domain_coords(n, v)?;
@@ -1372,6 +1395,23 @@ impl Engine {
         })();
         *self.cache.borrow_mut() = ev.cache;
         res.map(|_| report)
+    }
+
+    /// Compute an SQL node over its domain and report its first erroring cell exactly as
+    /// the native loop would: the error native gives for that cell (sql_pushdown_spec §3.5).
+    fn sql_node(&self, ev: &mut Eval, p: &crate::pushdown::Pushdown, n: &str, v: &str) -> Result<u64> {
+        crate::pushdown::exec::ensure(ev, p, n, v)?;
+        if let Some(c) = crate::pushdown::exec::first_error(self, p, n, v)? {
+            ev.cell(n, v, &c)?;
+            return Err(Error::new(
+                Code::Internal,
+                format!(
+                    "pushdown: {n} in {v} errors on SQL at [{}] but not natively",
+                    self.coord_text(&self.shape_dims(n), &c)
+                ),
+            ));
+        }
+        Ok(crate::pushdown::exec::cells(self, p, n, v))
     }
 
     fn check_material(&self, ev: &mut Eval, e: &ftern_lang::ast::Expr, ctx: &Ctx, v: &str) -> Result<Val> {

@@ -6,7 +6,7 @@
 //! goes: every node is timed as it is evaluated and grouped by kind, and a DuckDB baseline
 //! does the same amount of exact integer work in SQL, to bound what SQL pushdown could gain.
 
-use ftern::Workspace;
+use ftern::{CalcBackend, Workspace};
 use ftern::{SpreadBy, WriteMode, WriteReq};
 use ftern_types::{Dec, Result};
 use serde_json::{Value as J, json};
@@ -111,6 +111,11 @@ measure M000: money<USD> over [Product, Region, Time] = Units * Price
     (src, kinds)
 }
 
+/// `n` tenths as text with one decimal (`123` → `12.3`), in integers: no floats in ftern.
+fn tenths(n: u64, suffix: &str) -> String {
+    format!("{}.{}{suffix}", n / 10, n % 10)
+}
+
 fn ms(t: Instant) -> J {
     json!((t.elapsed().as_micros() as u64) / 1000)
 }
@@ -119,10 +124,20 @@ fn us(t: Instant) -> u64 {
     t.elapsed().as_micros() as u64
 }
 
-pub fn run(size: &str) -> Result<J> {
-    if size == "l" {
-        return run_large(420, 10, 200);
+pub fn run(size: &str, backend: CalcBackend, min_rows: u64) -> Result<J> {
+    let mut r = match size {
+        "l" => run_large(420, 10, 200, backend, min_rows)?,
+        "data" => run_data(10_000, 84, backend, min_rows)?,
+        _ => run_small(size, backend, min_rows)?,
+    };
+    r["backend"] = json!(backend.as_str());
+    if backend != CalcBackend::Native {
+        r["pushdown_min_rows"] = json!(min_rows);
     }
+    Ok(r)
+}
+
+fn run_small(size: &str, backend: CalcBackend, min_rows: u64) -> Result<J> {
     let (p, d) = match size {
         "xs" => (10, 5),
         "s" => (200, 50),
@@ -133,6 +148,7 @@ pub fn run(size: &str) -> Result<J> {
     let total = Instant::now();
     let t = Instant::now();
     let mut ws = Workspace::memory()?;
+    ws.use_calc_backend(backend, min_rows)?;
     ws.load_model(vec![("model.tern".into(), src)])?;
     let load = ms(t);
     let v = vec!["Budget".to_string()];
@@ -182,23 +198,98 @@ pub fn run(size: &str) -> Result<J> {
                "write_one_cell": write, "query_unaffected_after_write": unaffected_query,
                "query_affected_after_write": affected_query, "plan_postings": postings, "total": ms(total)},
         "caches_kept_after_write": kept,
+        "nodes_on_sql": sql_nodes(ws.engine()?),
         "build": if cfg!(debug_assertions) { "debug" } else { "release" },
     }))
 }
 
-fn run_large(products: usize, regions: usize, measures: usize) -> Result<J> {
+fn sql_nodes(e: &ftern_engine::Engine) -> usize {
+    let mut n: Vec<String> = e.sql_log().into_iter().map(|(n, _)| n).collect();
+    n.sort();
+    n.dedup();
+    n.len()
+}
+
+fn attach(e: &mut ftern_engine::Engine, backend: CalcBackend, min_rows: u64) -> Result<()> {
+    if backend != CalcBackend::Native {
+        let hash = ftern::workspace::model_hash(&e.model);
+        e.attach_sql(ftern::memory_pushdown(backend, min_rows, &hash)?);
+    }
+    Ok(())
+}
+
+/// The data-heavy variant (sql_pushdown_spec §11, Phase A): `customers × products × 12`
+/// stored input cells, aggregated three ways.
+fn run_data(customers: usize, products: usize, backend: CalcBackend, min_rows: u64) -> Result<J> {
+    let cs: Vec<String> = (0..customers).map(|i| format!("\"C{i:05}\"")).collect();
+    let ps: Vec<String> = (0..products).map(|i| format!("\"P{i:03}\"")).collect();
+    let src = format!(
+        r#"tern 1.0
+model bench_data
+calendar Fiscal = monthly(start: 2026-01-01, end: 2027-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+dimension Customer {{ members [{}] }}
+dimension Product {{ members [{}] }}
+version Budget kind budget horizon @FY26
+input Sales: money<USD> over [Customer, Product, Time]
+measure ByProduct: money<USD> over [Product, Time] = sum(Sales over Customer)
+measure ByCustomer: money<USD> over [Customer] = sum(Sales over Product, Time)
+measure Total: money<USD> over [Time] = sum(Sales over Customer, Product)
+"#,
+        cs.join(", "),
+        ps.join(", ")
+    );
+    let total = Instant::now();
+    let cm = ftern_lang::compile(&[("model.tern".into(), src)])?;
+    let mut e = ftern_engine::Engine::new(cm)?;
+    attach(&mut e, backend, min_rows)?;
+    // Stored cells: amounts with cents, deterministic, every cell present.
+    let t = Instant::now();
+    let mut cells = BTreeMap::new();
+    for c in 0..customers as u32 {
+        for p in 0..products as u32 {
+            for m in 0..12u32 {
+                let k = (c as i64 * 7919 + p as i64 * 104729 + m as i64 * 15485863) % 1_000_003;
+                cells.insert(vec![c, p, m], ftern::Val::Num(Dec::new(k as i128, 2)?));
+            }
+        }
+    }
+    let n = cells.len();
+    e.inputs.insert(("Sales".to_string(), "Budget".to_string()), cells);
+    e.invalidate();
+    let load = ms(t);
+    let v = "Budget";
+    let mut nodes = serde_json::Map::new();
+    let t = Instant::now();
+    for node in ["ByProduct", "ByCustomer", "Total"] {
+        let tn = Instant::now();
+        let c = e.eval_node(node, v)?;
+        nodes.insert(node.into(), json!({"cells": c, "ms": ms(tn), "backend": e.backend_of(node, v).backend()}));
+    }
+    let eval = ms(t);
+    Ok(json!({
+        "size": "data", "customers": customers, "products": products, "periods": 12, "stored_input_cells": n,
+        "ms": {"load_inputs": load, "aggregate_nodes": eval, "total": ms(total)},
+        "nodes": nodes,
+        "note": "aggregate_nodes includes, on SQL, mirroring the stored cells into DuckDB once",
+        "build": if cfg!(debug_assertions) { "debug" } else { "release" },
+    }))
+}
+
+fn run_large(products: usize, regions: usize, measures: usize, backend: CalcBackend, min_rows: u64) -> Result<J> {
     let (src, kinds) = large_model(products, regions, measures);
     let total = Instant::now();
     let t = Instant::now();
     let cm = ftern_lang::compile(&[("model.tern".into(), src)])?;
     let compile = ms(t);
     let t = Instant::now();
-    let e = ftern_engine::Engine::new(cm)?;
+    let mut e = ftern_engine::Engine::new(cm)?;
+    attach(&mut e, backend, min_rows)?;
     let engine_build = ms(t);
     // Profile: evaluate nodes in dependency order; each node's time is its own cost (its
     // inputs are already cached).
     let v = "Budget";
-    let mut by_kind: BTreeMap<&str, (u64, usize, usize)> = BTreeMap::new(); // (µs, cells, nodes)
+    let mut by_kind: BTreeMap<&str, (u64, usize, usize, usize)> = BTreeMap::new(); // (µs, cells, nodes, on SQL)
     let mut slowest: Vec<(u64, String, &str)> = vec![];
     let mut cells = 0usize;
     let t = Instant::now();
@@ -212,16 +303,17 @@ fn run_large(products: usize, regions: usize, measures: usize) -> Result<J> {
         k.0 += u;
         k.1 += c;
         k.2 += 1;
+        k.3 += usize::from(e.backend_of(&n, v).backend() == "sql");
         slowest.push((u, n.clone(), kind));
     }
     let recalc_us = us(t);
     slowest.sort_by_key(|x| std::cmp::Reverse(x.0));
     let profile: serde_json::Map<String, J> = by_kind
         .iter()
-        .map(|(k, (u, c, n))| {
+        .map(|(k, (u, c, n, sq))| {
             (
                 k.to_string(),
-                json!({"nodes": n, "cells": c, "ms": u / 1000, "share_of_recalc": format!("{:.1}%", 100.0 * *u as f64 / recalc_us.max(1) as f64),
+                json!({"nodes": n, "nodes_on_sql": sq, "cells": c, "ms": u / 1000, "share_of_recalc": tenths(*u * 1000 / recalc_us.max(1), "%"),
                        "ns_per_cell": if *c > 0 { u * 1000 / *c as u64 } else { 0 }}),
             )
         })
@@ -234,6 +326,7 @@ fn run_large(products: usize, regions: usize, measures: usize) -> Result<J> {
     )?;
     let query_ms = ms(t);
     let cached = e.cached_nodes();
+    let on_sql = sql_nodes(&e);
     drop(e);
     // DuckDB baseline: the same amount of exact integer work in SQL, on all cores. ftern's
     // pushdown would do arithmetic through its own scalar functions (spec 06 §3), so these
@@ -258,12 +351,12 @@ fn run_large(products: usize, regions: usize, measures: usize) -> Result<J> {
     let per_cell_ns = recalc_us * 1000 / cells.max(1) as u64;
     Ok(json!({
         "size": "l", "products": products, "regions": regions, "periods_in_horizon": 12, "measures": kinds.len(),
-        "leaf_cells": cells, "cached_nodes": cached, "query_rows": q.rows.len(),
+        "leaf_cells": cells, "cached_nodes": cached, "nodes_on_sql": on_sql, "query_rows": q.rows.len(),
         "ms": {"compile": compile, "engine_build": engine_build, "full_recalc": recalc_us / 1000, "query_after_recalc": query_ms, "total": ms(total)},
         "ns_per_cell": per_cell_ns,
         "target": {"spec": "10 million leaf cells across 200 measures in < 10 s on 8 cores (spec 07 §8)",
-                   "measured_single_thread_s": format!("{:.1}", recalc_us as f64 / 1e6),
-                   "estimate_8_cores_perfect_partitioning_s": format!("{:.1}", recalc_us as f64 / 8e6)},
+                   "measured_single_thread_s": tenths(recalc_us / 100_000, ""),
+                   "estimate_8_cores_perfect_partitioning_s": tenths(recalc_us / 800_000, "")},
         "profile_by_kind": profile,
         "slowest_nodes": slowest.iter().take(8).map(|(u, n, k)| json!({"node": n, "kind": k, "ms": u / 1000})).collect::<Vec<_>>(),
         "duckdb_baseline_10m_rows_ms": {"generate": generate, "pointwise_multiply_add": mul, "group_by_sum": agg, "window_3_rows": win,

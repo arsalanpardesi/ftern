@@ -47,6 +47,15 @@ Say what you found, how to reproduce it, and what it lets someone do.
   limit.
 - **Bound parameters** for every value in SQL. The gate counts `format!`
   inside SQL calls.
+- **Compiled SQL** (SQL pushdown, `spec/sql_pushdown_spec.md` §8): the engine
+  compiles eligible nodes to DuckDB statements from the compiled model only.
+  Names are quoted by one function, values are member indices, integer literals
+  or bound versions. Statements run only as a `CompiledSql` or `TableName`,
+  whose constructors are private to the compiler, on a private in-memory
+  database per engine: pushdown never writes the workspace file. The gate
+  counts `CompiledSql::new(` sites. A test runs every compiled statement through
+  the guard's denylist and checks it writes only `ftern_calc*`. Agents cannot
+  read those schemas or change `calc_backend`.
 - **Append-only tables and a hash-chained audit log.** `ftern verify`
   recomputes the chain and the row hashes.
 - **No network in the core.** Only `ftern serve` and `ftern mcp` open sockets
@@ -79,7 +88,7 @@ The last review of new surfaces is
   - the seven-day dependency cooldown;
   - secrets (gitleaks);
   - the reviewed baseline of `unsafe`, process spawn, shell, TLS, SQL
-    `format!` and float constructs;
+    `format!`, compiled-SQL and float constructs;
   - workflow pinning;
   - toolchain agreement;
   - clippy.

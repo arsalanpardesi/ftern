@@ -1,6 +1,7 @@
 #!/bin/sh
 # Regenerate docs/benchmarks.md from a run (never edit the numbers by hand).
-# `scripts/bench.sh --with-l` also runs size l (10M leaf cells; several minutes, several GB).
+# `scripts/bench.sh --with-l` also runs size l (10M leaf cells) and the data-heavy variant (10M stored
+# input cells): several minutes, several GB.
 set -e
 cd "$(dirname "$0")/.."
 cargo build --release -p ftern-cli
@@ -12,13 +13,25 @@ B=./target/release/ftern
   echo
   echo "Machine: $(uname -sm), $(date -u +%Y-%m-%d)."
   SIZES="s m"
-  [ "$1" = "--with-l" ] && SIZES="s m l"
+  [ "$1" = "--with-l" ] && SIZES="s m l data"
   for s in $SIZES; do
     echo
     echo "## Size \`$s\`"
     echo
     echo '```json'
     $B bench --size $s
+    echo '```'
+  done
+  echo
+  echo "# SQL pushdown (\`--backend auto\`, sql_pushdown_spec §11)"
+  echo
+  echo "The same models with \`calc_backend = auto\` and the default \`pushdown_min_rows\` (a heuristic, 10 000 rows). \`nodes_on_sql\` counts the nodes that ran on SQL; the rest ran natively."
+  for s in $SIZES; do
+    echo
+    echo "## Size \`$s\`, \`--backend auto\`"
+    echo
+    echo '```json'
+    $B bench --size $s --backend auto
     echo '```'
   done
 } > docs/benchmarks.md

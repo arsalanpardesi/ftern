@@ -162,6 +162,9 @@ PATTERNS = {
     "shell": r'Command::new\("(sh|bash|zsh|cmd|powershell)"',
     "tls_off": r"danger_accept_invalid|NoCertificateVerification|verify_mode\(.*None",
     "sql_format": r'\.(execute|execute_batch|prepare|prepare_cached|query_row|query|exec|q|q1)\(\s*&format!\(',
+    # SQL pushdown (sql_pushdown_spec §8.4): every place the compiler turns text into
+    # CompiledSql, the one type the pushdown backend executes, is reviewed.
+    "compiled_sql": r"CompiledSql::new\(",
     # ftern invariant: no floating point near money. Every f32/f64 is reviewed.
     "float": r"\b(f32|f64)\b",
     "panic_on_input": r"\.unwrap\(\)\s*;\s*//\s*input",

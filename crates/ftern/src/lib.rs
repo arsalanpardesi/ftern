@@ -8,7 +8,7 @@ pub mod run;
 pub mod templates;
 pub mod workspace;
 
-pub use ftern_engine::{Engine, SpreadBy, Val, WriteMode, WriteOutcome, WriteReq};
+pub use ftern_engine::{CalcBackend, Engine, SpreadBy, Val, WriteMode, WriteOutcome, WriteReq};
 pub use ftern_ops::{Entry, Line, RunResult};
 pub use ftern_types::{Code, Dec, Error, Result, SPEC_VERSION};
 pub use run::OPERATORS;
@@ -38,4 +38,11 @@ pub fn read_model_dir(dir: &str) -> Result<Vec<(String, String)>> {
         return Err(Error::new(Code::Io, format!("no .tern files in {dir}")));
     }
     Ok(out)
+}
+
+/// A SQL pushdown backend (over its own in-memory DuckDB) for an engine used without a
+/// workspace (benchmarks, sql_pushdown_spec §11).
+pub fn memory_pushdown(mode: CalcBackend, min_rows: u64, model_hash: &str) -> Result<ftern_engine::Pushdown> {
+    let backend = ftern_store::pushdown::StoreBackend::new()?;
+    ftern_engine::Pushdown::new(Box::new(backend), mode, min_rows, model_hash)
 }
