@@ -8,6 +8,7 @@ pub mod finance;
 pub mod fx;
 pub mod pushdown;
 pub mod query;
+pub mod slice;
 pub mod value;
 
 pub use data::Member;

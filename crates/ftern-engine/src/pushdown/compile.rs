@@ -58,6 +58,10 @@ pub enum Need {
 #[derive(Clone, Debug)]
 pub struct Compiled {
     pub stmt: CompiledSql,
+    /// An update of only the rows of the dirty slice (06 §6, §7), returning them.
+    pub stmt_slice: CompiledSql,
+    /// The time position when the node is an accumulator: its slice spans every period.
+    pub accum_time: Option<usize>,
     pub params: Vec<Param>,
     pub needs: Vec<Need>,
     pub table: TableName,
@@ -125,13 +129,47 @@ pub(crate) fn create_mirror(t: &TableName, nkeys: usize) -> CompiledSql {
     ))
 }
 
+pub(crate) fn qmap_table(hash12: &str) -> TableName {
+    TableName {
+        schema: AUX_SCHEMA,
+        name: format!("qmap__{hash12}"),
+    }
+}
+
 pub(crate) fn create_side(hash12: &str) -> CompiledSql {
     CompiledSql::new(format!(
         "CREATE SCHEMA IF NOT EXISTS {CALC_SCHEMA}; CREATE SCHEMA IF NOT EXISTS {AUX_SCHEMA}; \
          CREATE OR REPLACE TABLE {} (id BIGINT, a BIGINT, b BIGINT, x BIGINT); \
-         CREATE OR REPLACE TABLE {} (id BIGINT, a BIGINT, b BIGINT, c HUGEINT, s UTINYINT)",
+         CREATE OR REPLACE TABLE {} (id BIGINT, a BIGINT, b BIGINT, c HUGEINT, s UTINYINT); \
+         CREATE OR REPLACE TABLE {} (r BIGINT, j BIGINT, idx BIGINT, pos BIGINT)",
         map_table(hash12).sql(),
-        val_table(hash12).sql()
+        val_table(hash12).sql(),
+        qmap_table(hash12).sql()
+    ))
+}
+
+/// Empty the query map before a query's aggregates are appended to it.
+pub(crate) fn clear_qmap(hash12: &str) -> CompiledSql {
+    CompiledSql::new(format!("DELETE FROM {}", qmap_table(hash12).sql()))
+}
+
+/// A query's aggregated reads of one node (sql_pushdown_spec §6.3): for each read `r`, the
+/// query map lists the leaves per dimension and their positions; the fold runs in native
+/// cartesian order. Returns `r`, then `c`, `s`.
+pub(crate) fn aggregate(t: &TableName, nkeys: usize, hash12: &str) -> CompiledSql {
+    let q = qmap_table(hash12).sql();
+    let mut joins = vec![];
+    let mut ord = vec![];
+    for j in 0..nkeys {
+        let r = if j == 0 { String::new() } else { format!("m{j}.r = m0.r AND ") };
+        joins.push(format!("JOIN {q} m{j} ON {r}m{j}.j = {j} AND m{j}.idx = t.k{j}"));
+        ord.push(format!("m{j}.pos"));
+    }
+    CompiledSql::new(format!(
+        "SELECT g, ft_c(v), ft_s(v) FROM (SELECT m0.r AS g, ft_sum_list(list(ft_v(t.c, t.s) ORDER BY {})) AS v FROM {} t {} WHERE t.version = $1 GROUP BY m0.r) z",
+        ord.join(", "),
+        t.sql(),
+        joins.join(" ")
     ))
 }
 
@@ -288,6 +326,180 @@ fn domain_sql(alias: &str, ranges: &[(i64, i64)]) -> String {
         .map(|(j, (lo, hi))| format!("range({lo}, {}) r{j}(k{j})", (*hi).max(*lo)))
         .collect();
     format!("(SELECT * FROM {}) {alias}", parts.join(" CROSS JOIN "))
+}
+
+/// Marks where a node statement's domain goes: the whole domain, or the dirty slice.
+const DOMAIN: &str = "\u{1}DOMAIN\u{1}";
+
+/// The table a dirty slice is appended to: one row `(slot, k)` per dirty member index `k` of
+/// key `slot`. Its values arrive through the appender, never as SQL text (§8.3).
+pub(crate) fn slice_table(hash12: &str) -> TableName {
+    TableName {
+        schema: AUX_SCHEMA,
+        name: format!("slice__{hash12}"),
+    }
+}
+
+/// Marks an inner domain key that equals an outer key (`d.kJ`): `\u{2}pos:J:lo:hi\u{2}`. The
+/// whole statement reads its full range; the sliced statement reads only the dirty members,
+/// because the inner rows are joined back to the outer rows on that key.
+const MARK: char = '\u{2}';
+
+/// The outer key an expression is, when it is one (`d.k3` is key 3 of the node's domain).
+fn top_key(col: &str) -> Option<usize> {
+    col.strip_prefix("d.k")?.parse().ok()
+}
+
+/// An inner domain whose keys may follow outer keys (see [`MARK`]).
+fn inner_domain(alias: &str, keys: &[(i64, i64, Option<usize>)]) -> String {
+    if keys.is_empty() {
+        return format!("(SELECT 1 AS one) {alias}");
+    }
+    let parts: Vec<String> = keys
+        .iter()
+        .enumerate()
+        .map(|(j, (lo, hi, top))| match top {
+            Some(t) => format!("{MARK}{j}:{t}:{lo}:{}{MARK}", (*hi).max(*lo)),
+            None => format!("range({lo}, {}) r{j}(k{j})", (*hi).max(*lo)),
+        })
+        .collect();
+    format!("(SELECT * FROM {}) {alias}", parts.join(" CROSS JOIN "))
+}
+
+/// Marks a table read whose keys follow outer keys: `\u{3}table\u{4}j:J,…\u{3}`. The
+/// sliced statement reads only the slice's rows of it, so its joins build over a handful
+/// of rows instead of the whole table.
+const TMARK: char = '\u{3}';
+const TSEP: char = '\u{4}';
+
+fn filtered(table: &str, keys: &[String]) -> String {
+    let tops: Vec<String> = keys.iter().enumerate().filter_map(|(j, k)| top_key(k).map(|t| format!("{j}:{t}"))).collect();
+    if tops.is_empty() {
+        table.to_string()
+    } else {
+        format!("{TMARK}{table}{TSEP}{}{TMARK}", tops.join(","))
+    }
+}
+
+fn expand_tables(s: &str, sliced: bool, hash12: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (i, part) in s.split(TMARK).enumerate() {
+        if i % 2 == 0 {
+            out.push_str(part);
+            continue;
+        }
+        let (table, tops) = part.split_once(TSEP).unwrap_or((part, ""));
+        if !sliced {
+            out.push_str(table);
+            continue;
+        }
+        let conds: Vec<String> = tops
+            .split(',')
+            .filter_map(|x| x.split_once(':'))
+            .map(|(j, t)| {
+                let t: usize = t.parse().unwrap_or(0);
+                format!("k{j} IN (SELECT k{t} FROM {})", slice_keys(t, 0, i64::MAX / 4, hash12))
+            })
+            .collect();
+        out.push_str(&format!("(SELECT * FROM {table} WHERE {})", conds.join(" AND ")));
+    }
+    out
+}
+
+/// Replace inner-domain marks by full ranges, or by the slice's members.
+fn expand_marks(s: &str, sliced: bool, hash12: &str) -> String {
+    let s = &expand_tables(s, sliced, hash12);
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.split(MARK);
+    if let Some(first) = it.next() {
+        out.push_str(first);
+    }
+    let rest: Vec<&str> = it.collect();
+    for (i, part) in rest.iter().enumerate() {
+        if i % 2 == 1 {
+            out.push_str(part);
+            continue;
+        }
+        let f: Vec<i64> = part.split(':').filter_map(|x| x.parse().ok()).collect();
+        let (j, t, lo, hi) = (f[0], f[1] as usize, f[2], f[3]);
+        if sliced {
+            out.push_str(&format!(
+                "{} s{j}",
+                slice_keys(t, lo, hi, hash12).replace(&format!("AS k{t} "), &format!("AS k{j} "))
+            ));
+        } else {
+            out.push_str(&format!("range({lo}, {hi}) r{j}(k{j})"));
+        }
+    }
+    out
+}
+
+/// The dirty members of key `j` within `[lo, hi)`.
+fn slice_keys(j: usize, lo: i64, hi: i64, hash12: &str) -> String {
+    let t = slice_table(hash12).sql();
+    format!("(SELECT x.k AS k{j} FROM {t} x WHERE x.slot = {j} AND x.k >= {lo} AND x.k < {hi})")
+}
+
+/// The domain restricted to the dirty slice: the cross product of each key's dirty members.
+fn domain_slice_sql(alias: &str, ranges: &[(i64, i64)], hash12: &str) -> String {
+    if ranges.is_empty() {
+        return format!("(SELECT 1 AS one) {alias}");
+    }
+    let parts: Vec<String> = ranges
+        .iter()
+        .enumerate()
+        .map(|(j, (lo, hi))| format!("{} s{j}", slice_keys(j, *lo, (*hi).max(*lo), hash12)))
+        .collect();
+    format!("(SELECT * FROM {}) {alias}", parts.join(" CROSS JOIN "))
+}
+
+pub(crate) fn create_slice(hash12: &str) -> CompiledSql {
+    CompiledSql::new(format!("CREATE OR REPLACE TABLE {} (slot BIGINT, k BIGINT)", slice_table(hash12).sql()))
+}
+
+pub(crate) fn clear_slice(hash12: &str) -> CompiledSql {
+    CompiledSql::new(format!("DELETE FROM {}", slice_table(hash12).sql()))
+}
+
+/// Delete a version's rows in the dirty slice (whose intervals are clipped to the domain),
+/// by joining the slice's members: the slice is small, the table is not.
+pub(crate) fn delete_slice(t: &TableName, nkeys: usize, hash12: &str) -> CompiledSql {
+    if nkeys == 0 {
+        return CompiledSql::new(format!("DELETE FROM {} WHERE version = $1", t.sql()));
+    }
+    let name = super::quote(t.name());
+    let parts: Vec<String> = (0..nkeys).map(|j| format!("{} s{j}", slice_keys(j, 0, i64::MAX / 4, hash12))).collect();
+    let on: String = (0..nkeys).map(|j| format!(" AND {name}.k{j} = z.k{j}")).collect();
+    CompiledSql::new(format!(
+        "DELETE FROM {} USING (SELECT * FROM {}) z WHERE {name}.version = $1{on}",
+        t.sql(),
+        parts.join(" CROSS JOIN ")
+    ))
+}
+
+pub(crate) fn delta_table(input: &str, hash12: &str) -> R<TableName> {
+    if !valid_name(input) {
+        return Err(format!("input name {input:?} cannot be a table name"));
+    }
+    Ok(TableName {
+        schema: AUX_SCHEMA,
+        name: format!("delta:{input}__{hash12}"),
+    })
+}
+
+pub(crate) fn create_delta(t: &TableName, nkeys: usize) -> CompiledSql {
+    let ks: Vec<String> = (0..nkeys).map(|j| format!("k{j} BIGINT")).collect();
+    CompiledSql::new(format!("CREATE OR REPLACE TABLE {} ({})", t.sql(), ks.join(", ")))
+}
+
+/// Remove a version's mirror rows at the cells listed in the delta table.
+pub(crate) fn delete_delta(mirror: &TableName, delta: &TableName, nkeys: usize) -> CompiledSql {
+    let m = super::quote(mirror.name());
+    let mut on = vec![format!("{m}.vkey = $1")];
+    for j in 0..nkeys {
+        on.push(format!("x.k{j} = {m}.k{j}"));
+    }
+    CompiledSql::new(format!("DELETE FROM {} USING {} x WHERE {}", mirror.sql(), delta.sql(), on.join(" AND ")))
 }
 
 /// A decimal literal as a value struct, from its integer coefficient and scale.
@@ -666,7 +878,7 @@ impl<'a> Cx<'a> {
                 return self.input_cell(n, &keys, v, s);
             }
             self.needs.insert(Need::Node(n.to_string(), v.to_string()));
-            let t = node_table(n, self.hash12)?.sql();
+            let t = filtered(&node_table(n, self.hash12)?.sql(), &keys);
             let pv = self.p(v);
             let mut on = vec![format!("{{A}}.version = {pv}")];
             for (j, k) in keys.iter().enumerate() {
@@ -823,7 +1035,7 @@ impl<'a> Cx<'a> {
 
     fn chain_of(&mut self, n: &str, keys: &[String], chain: &[String], default: &str, s: &mut Sel) -> R<String> {
         self.needs.insert(Need::Mirror(n.to_string()));
-        let t = mirror_table(n, self.hash12)?.sql();
+        let t = filtered(&mirror_table(n, self.hash12)?.sql(), keys);
         let mut arms = vec![];
         for cv in chain {
             let pv = self.p(cv);
@@ -1150,10 +1362,15 @@ impl<'a> Cx<'a> {
         if let Some(w) = &w {
             cols_in.push(format!("{w} AS w"));
         }
+        let marked: Vec<(i64, i64, Option<usize>)> = ranges
+            .iter()
+            .enumerate()
+            .map(|(j, (lo, hi))| (*lo, *hi, if j < nfixed { top_key(&f.keys[j].col) } else { None }))
+            .collect();
         let inner_sql = format!(
             "SELECT {} FROM {} {}{}",
             cols_in.join(", "),
-            domain_sql(&ia, &ranges),
+            inner_domain(&ia, &marked),
             is.joins.join(" "),
             if wh.is_empty() {
                 String::new()
@@ -1379,7 +1596,12 @@ impl<'a> Cx<'a> {
         let mut rs = Sel::default();
         let x = self.val(&a.value, &rf, v, &mut rs)?;
         let rks: Vec<String> = (0..f.keys.len()).map(|j| format!("{ra}.k{j} AS k{j}, ")).collect();
-        let rel = format!("(SELECT {}{x} AS v FROM {} {})", rks.concat(), domain_sql(&ra, &rr), rs.joins.join(" "));
+        let rmarked: Vec<(i64, i64, Option<usize>)> = rr
+            .iter()
+            .enumerate()
+            .map(|(j, (lo, hi))| (*lo, *hi, if j == tpos { None } else { top_key(&f.keys[j].col) }))
+            .collect();
+        let rel = format!("(SELECT {}{x} AS v FROM {} {})", rks.concat(), inner_domain(&ra, &rmarked), rs.joins.join(" "));
         let g: Vec<String> = (0..f.keys.len()).map(|j| format!("k{j} AS g{j}, ")).collect();
         let others: Vec<String> = (0..f.keys.len()).filter(|j| *j != tpos).map(|j| format!("k{j}")).collect();
         let sub = if grouped || rows_back.is_some() {
@@ -1429,7 +1651,10 @@ impl<'a> Cx<'a> {
             format!(
                 "(SELECT {}{fold} AS v FROM {} JOIN {} {m} ON {m}.id = {id} AND {m}.a = {wa}.k{tpos} JOIN {rel} {r} ON {} GROUP BY {})",
                 g.concat(),
-                domain_sql(&wa, &wr),
+                inner_domain(
+                    &wa,
+                    &wr.iter().zip(&f.keys).map(|((lo, hi), k)| (*lo, *hi, top_key(&k.col))).collect::<Vec<_>>()
+                ),
                 map_table(self.hash12).sql(),
                 on.join(" AND "),
                 gby.join(", ")
@@ -1901,7 +2126,13 @@ pub fn node(e: &Engine, name: &str, v: &str, hash12: &str, side: &mut Side) -> R
     });
     let ks: Vec<String> = (0..dims.len()).map(|j| format!("k{j}")).collect();
     let mut sel = Sel::default();
-    let body = if let Some((pargs, terms)) = accumulator(e, name, &m.expr) {
+    let accum = accumulator(e, name, &m.expr);
+    let accum_time = if accum.is_some() {
+        dims.iter().position(|(d, l)| *d == e.time_id && l.is_none())
+    } else {
+        None
+    };
+    let body = if let Some((pargs, terms)) = accum {
         let tp = dims
             .iter()
             .position(|(d, l)| *d == e.time_id && l.is_none())
@@ -1945,7 +2176,7 @@ pub fn node(e: &Engine, name: &str, v: &str, hash12: &str, side: &mut Side) -> R
             "SELECT {}unnest(list(q.k{tp} ORDER BY q.k{tp})) AS k{tp}, unnest(ft_accum(list(q.base ORDER BY q.k{tp})[1], flatten(list(q.fv ORDER BY q.k{tp})), {k}::UTINYINT, {signs}::UBIGINT, {rs}::UTINYINT, {rm}::UTINYINT)) AS v \
              FROM (SELECT d.*, {fv} AS fv, {base} AS base FROM {} {}) q{}",
             g.concat(),
-            domain_sql("d", &ranges),
+            DOMAIN,
             sel.joins.join(" "),
             if gby.is_empty() {
                 String::new()
@@ -1962,15 +2193,28 @@ pub fn node(e: &Engine, name: &str, v: &str, hash12: &str, side: &mut Side) -> R
         };
         let x = cx.emit(x);
         let dk: Vec<String> = (0..dims.len()).map(|j| format!("d.k{j}, ")).collect();
-        format!("SELECT {}{x} AS v FROM {} {}", dk.concat(), domain_sql("d", &ranges), sel.joins.join(" "))
+        format!("SELECT {}{x} AS v FROM {DOMAIN} {}", dk.concat(), sel.joins.join(" "))
     };
     let mut kl = ks.join(", ");
     if !kl.is_empty() {
         kl.push_str(", ");
     }
     let stmt = format!("INSERT INTO {} SELECT {kl}{pv}, ft_c(v), ft_s(v) FROM ({body}) q0", table.sql());
+    let full = expand_marks(&stmt.replace(DOMAIN, &domain_sql("d", &ranges)), false, hash12);
+    // The sliced run updates the slice's rows in place (they exist: the node was computed
+    // whole first) and returns them, so its errors are found without scanning the table.
+    let tn = super::quote(table.name());
+    let on: String = (0..dims.len()).map(|j| format!(" AND {tn}.k{j} = z.k{j}")).collect();
+    let back: String = (0..dims.len()).map(|j| format!("{tn}.k{j}, ")).collect();
+    let sliced_body = expand_marks(&body.replace(DOMAIN, &domain_slice_sql("d", &ranges, hash12)), true, hash12);
+    let sliced = format!(
+        "UPDATE {} SET c = z.c, s = z.s FROM (SELECT {kl}ft_c(v) AS c, ft_s(v) AS s FROM ({sliced_body}) q0) z WHERE {tn}.version = {pv}{on} RETURNING {back}{tn}.c, {tn}.s",
+        table.sql()
+    );
     Ok(Compiled {
-        stmt: CompiledSql::new(stmt),
+        stmt: CompiledSql::new(full),
+        stmt_slice: CompiledSql::new(sliced),
+        accum_time,
         params: cx.params,
         needs: cx.needs.into_iter().collect(),
         table,

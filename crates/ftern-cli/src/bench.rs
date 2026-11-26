@@ -325,6 +325,56 @@ fn run_large(products: usize, regions: usize, measures: usize, backend: CalcBack
         &[v.to_string()],
     )?;
     let query_ms = ms(t);
+    // One input edit, then a full recalc: only the edit's dirty slice is recomputed (06 §6;
+    // target < 1 s for 10M cells when the slice is under 1 %).
+    let mut cell = BTreeMap::new();
+    cell.insert("Product".to_string(), "P0007".to_string());
+    cell.insert("Region".to_string(), "R03".to_string());
+    cell.insert("Time".to_string(), "2026-05".to_string());
+    let t = Instant::now();
+    e.write(&WriteReq {
+        version: v.into(),
+        target: "Units".into(),
+        cell,
+        value: Some(Dec::from_i64(250)),
+        mode: WriteMode::Set,
+        by: SpreadBy::Even,
+        via: None,
+        dry_run: false,
+        preview: vec![],
+    })?;
+    let write_ms = ms(t);
+    let t = Instant::now();
+    for n in e.model.node_order.clone() {
+        if kinds.contains_key(&n) {
+            e.eval_node(&n, v)?;
+        }
+    }
+    let recalc_after_write_ms = ms(t);
+    // A second edit, to a cell in another product and region: plans are warm.
+    let mut cell = BTreeMap::new();
+    cell.insert("Product".to_string(), "P0300".to_string());
+    cell.insert("Region".to_string(), "R07".to_string());
+    cell.insert("Time".to_string(), "2026-02".to_string());
+    e.write(&WriteReq {
+        version: v.into(),
+        target: "Units".into(),
+        cell,
+        value: Some(Dec::from_i64(75)),
+        mode: WriteMode::Set,
+        by: SpreadBy::Even,
+        via: None,
+        dry_run: false,
+        preview: vec![],
+    })?;
+    let t = Instant::now();
+    for n in e.model.node_order.clone() {
+        if kinds.contains_key(&n) {
+            e.eval_node(&n, v)?;
+        }
+    }
+    let recalc_after_second_write_ms = ms(t);
+    let partial = e.sql_partial_runs();
     let cached = e.cached_nodes();
     let on_sql = sql_nodes(&e);
     drop(e);
@@ -352,7 +402,10 @@ fn run_large(products: usize, regions: usize, measures: usize, backend: CalcBack
     Ok(json!({
         "size": "l", "products": products, "regions": regions, "periods_in_horizon": 12, "measures": kinds.len(),
         "leaf_cells": cells, "cached_nodes": cached, "nodes_on_sql": on_sql, "query_rows": q.rows.len(),
-        "ms": {"compile": compile, "engine_build": engine_build, "full_recalc": recalc_us / 1000, "query_after_recalc": query_ms, "total": ms(total)},
+        "ms": {"compile": compile, "engine_build": engine_build, "full_recalc": recalc_us / 1000, "query_after_recalc": query_ms,
+               "write_one_cell": write_ms, "recalc_after_one_cell_write": recalc_after_write_ms,
+               "recalc_after_second_cell_write": recalc_after_second_write_ms, "total": ms(total)},
+        "sql_partial_runs_after_write": partial,
         "ns_per_cell": per_cell_ns,
         "target": {"spec": "10 million leaf cells across 200 measures in < 10 s on 8 cores (spec 07 §8)",
                    "measured_single_thread_s": tenths(recalc_us / 100_000, ""),

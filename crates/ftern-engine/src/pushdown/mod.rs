@@ -130,6 +130,9 @@ pub enum Cell {
     Bool(bool),
     /// Coefficient and scale; `None` is blank. Scale 255 marks an error.
     Val(Option<i128>, Option<u8>),
+    U64(Option<u64>),
+    U8(Option<u8>),
+    Null,
 }
 
 /// A column for a columnar append.
@@ -241,6 +244,12 @@ pub struct SqlState {
     pub errs: HashMap<(String, String), BTreeSet<Coord>>,
     /// Native nodes materialized into a cache table for SQL consumers (§6.1).
     pub mats: BTreeSet<(String, String)>,
+    /// Dirty slices of computed SQL nodes, recomputed when next needed (06 §6, §7).
+    pub pending: HashMap<(String, String), crate::slice::Slice>,
+    /// Dirty slices of materialized native nodes.
+    pub mat_pending: HashMap<(String, String), crate::slice::Slice>,
+    /// Written cells of mirrored inputs, by (input, stored version key).
+    pub mirror_delta: BTreeMap<(String, String), BTreeSet<Coord>>,
     /// Inputs whose stored cells are mirrored for SQL reads.
     pub mirrors: BTreeSet<String>,
     /// Tables created by this engine (replaced on first use, so rows left by an earlier
@@ -252,6 +261,12 @@ pub struct SqlState {
     pub shadow: Cache,
     /// Every (node, version) run on SQL, in order. For tests and `explain`.
     pub log: Vec<(String, String)>,
+    /// How many runs recomputed only a dirty slice (06 §6). For tests and benchmarks.
+    pub partial_runs: usize,
+    /// The slice table's current rows, so an unchanged slice is not written again.
+    pub last_slice: Option<Vec<(i64, i64, i64)>>,
+    /// The first erroring cell of an SQL node in native order, once known (`None`: none).
+    pub first_err: HashMap<(String, String), Option<Coord>>,
 }
 
 /// The pushdown configuration attached to an engine.
@@ -287,6 +302,64 @@ impl Pushdown {
         st.created = created;
     }
 
+    /// Forget the dirty slices of a cell write (06 §6): SQL nodes and materialized nodes
+    /// recompute only those rows when next needed; the input's mirror takes the written
+    /// cells as a delta. A loaded SQL node leaves the native cache whole (it reloads).
+    pub fn drop_slices(&self, e: &crate::engine::Engine, slices: &BTreeMap<String, crate::slice::Slice>, input: &str, vkey: &str, cells: &[Coord]) {
+        let mut st = self.state.borrow_mut();
+        let done: Vec<(String, String)> = st.done.iter().filter(|(n, _)| slices.contains_key(n)).cloned().collect();
+        for k in done {
+            let s = &slices[&k.0];
+            if s.is_whole() {
+                st.done.remove(&k);
+                st.pending.remove(&k);
+            } else {
+                let merged = match st.pending.remove(&k) {
+                    Some(old) => old.union(s),
+                    None => s.clone(),
+                };
+                st.pending.insert(k.clone(), merged);
+            }
+        }
+        let mats: Vec<(String, String)> = st.mats.iter().filter(|(n, _)| slices.contains_key(n)).cloned().collect();
+        for k in mats {
+            let s = &slices[&k.0];
+            if s.is_whole() {
+                st.mats.remove(&k);
+                st.mat_pending.remove(&k);
+            } else {
+                let merged = match st.mat_pending.remove(&k) {
+                    Some(old) => old.union(s),
+                    None => s.clone(),
+                };
+                st.mat_pending.insert(k, merged);
+            }
+        }
+        let loaded: Vec<(String, String)> = st.loaded.iter().filter(|(n, _)| slices.contains_key(n)).cloned().collect();
+        if !loaded.is_empty() {
+            let mut cache = e.cache.borrow_mut();
+            for k in loaded {
+                cache.remove(&k);
+                st.loaded.remove(&k);
+            }
+        }
+        st.errs.retain(|(n, _), _| !slices.contains_key(n));
+        st.shadow.retain(|(n, _), m| match slices.get(n) {
+            None => true,
+            Some(s) if s.is_whole() => false,
+            Some(s) => {
+                m.retain(|c, _| !s.contains(c));
+                true
+            }
+        });
+        if st.mirrors.contains(input) {
+            st.mirror_delta
+                .entry((input.to_string(), vkey.to_string()))
+                .or_default()
+                .extend(cells.iter().cloned());
+        }
+    }
+
     /// Forget what depends on the given nodes (an input write, spec 06 §6).
     pub fn drop_nodes(&self, dirty: &BTreeSet<String>, input: Option<&str>) {
         let mut st = self.state.borrow_mut();
@@ -294,9 +367,13 @@ impl Pushdown {
         st.loaded.retain(|(n, _)| !dirty.contains(n));
         st.errs.retain(|(n, _), _| !dirty.contains(n));
         st.mats.retain(|(n, _)| !dirty.contains(n));
+        st.pending.retain(|(n, _), _| !dirty.contains(n));
+        st.first_err.retain(|(n, _), _| !dirty.contains(n));
+        st.mat_pending.retain(|(n, _), _| !dirty.contains(n));
         st.shadow.retain(|(n, _), _| !dirty.contains(n));
         if let Some(i) = input {
             st.mirrors.remove(i);
+            st.mirror_delta.retain(|(x, _), _| x != i);
         }
     }
 }

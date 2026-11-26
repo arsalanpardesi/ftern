@@ -361,3 +361,92 @@ fn as_recorded_views_do_not_share_caches() {
         .unwrap();
     assert_eq!(n[0][0], serde_json::json!(0), "pushdown wrote cache tables into the workspace database");
 }
+
+/// Queries over SQL nodes aggregate inside DuckDB (§6.3): the same rows as native, and the
+/// node is not loaded into the native cache.
+#[test]
+fn queries_aggregate_in_duckdb() {
+    let ops: Vec<Op> = vec![
+        ("Budget", "Units", vec![("Product", "A"), ("Region", "N"), ("Time", "2026-03")], Some("250.125")),
+        ("Budget", "Units", vec![("Product", "B"), ("Region", "S"), ("Time", "2026-01")], None),
+        ("Budget", "Price", vec![("Product", "C")], Some("0.333")),
+    ];
+    let queries = [
+        "query Revenue as R, Grown as G by Region, Time where Time in @FY26",
+        "query sum(Revenue over Product) as R, Revenue - Lag as D by Time",
+        "query Acc as A, Ytd as Y by Product, Time.Quarter",
+        "query Revenue as R by Product where Region = \"N\"",
+        "query ByTime as T, safe_div(Grown, Revenue, else: 0) as X by Time.Year",
+    ];
+    let mut native = ws_with(&one(BASIC), CalcBackend::Native);
+    apply(&mut native, &ops);
+    let mut auto = ws_with(&one(BASIC), CalcBackend::Auto);
+    apply(&mut auto, &ops);
+    let v = vec!["Budget".to_string()];
+    for q in queries {
+        let a = native.engine().unwrap().query(q, &v);
+        let b = auto.engine().unwrap().query(q, &v);
+        let show = |r: ftern_types::Result<ftern_engine::QueryResult>| match r {
+            Ok(r) => r
+                .rows
+                .iter()
+                .map(|x| format!("{:?} {:?}", x.keys, x.vals.iter().map(shown).collect::<Vec<_>>()))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(e) => format!("error {} {}", e.code.as_str(), e.message),
+        };
+        assert_eq!(show(b), show(a), "{q}");
+    }
+    let e = auto.engine().unwrap();
+    assert!(e.sql_log().iter().any(|(n, _)| n == "Revenue"));
+    assert!(!e.sql_loaded("Revenue", "Budget"), "Revenue was loaded into the native cache");
+}
+
+/// A one-cell write dirties only its slice (06 §6): the members it touches, later periods
+/// through shifts and windows, every member across an aggregation. SQL recomputes only those
+/// rows.
+#[test]
+fn a_cell_write_dirties_only_its_slice() {
+    use ftern_engine::slice::Sel;
+    let mut ws = ws_with(&one(BASIC), CalcBackend::Auto);
+    ws.recalc(&["Budget".to_string()]).unwrap();
+    let e = ws.engine().unwrap();
+    // Units[A, N, 2026-03]: Product A is index 0, Region N 0, March 2.
+    let s = e.dirty_slices("Units", &[vec![0, 0, 2]]);
+    let set = |xs: &[u32]| Sel::Set(xs.iter().copied().collect());
+    assert_eq!(s["Revenue"].0, vec![set(&[0]), set(&[0]), set(&[2])]);
+    assert_eq!(s["Grown"].0, vec![set(&[0]), set(&[0]), set(&[2])]);
+    assert_eq!(s["Lag"].0, vec![set(&[0]), set(&[0]), Sel::From(2)]);
+    assert_eq!(s["Ytd"].0, vec![set(&[0]), set(&[0]), Sel::From(2)]);
+    assert_eq!(s["Acc"].0, vec![set(&[0]), set(&[0]), Sel::From(2)]);
+    assert_eq!(s["ByTime"].0, vec![set(&[2])]);
+    let before = e.sql_partial_runs();
+    apply(
+        &mut ws,
+        &[("Budget", "Units", vec![("Product", "A"), ("Region", "N"), ("Time", "2026-03")], Some("999"))],
+    );
+    ws.recalc(&["Budget".to_string()]).unwrap();
+    let e = ws.engine().unwrap();
+    assert!(e.sql_partial_runs() >= before + 6, "{} partial runs", e.sql_partial_runs() - before);
+    // And the result is what a fresh workspace computes.
+    let mut fresh = ws_with(&one(BASIC), CalcBackend::Native);
+    apply(
+        &mut fresh,
+        &[("Budget", "Units", vec![("Product", "A"), ("Region", "N"), ("Time", "2026-03")], Some("999"))],
+    );
+    assert_eq!(observe(&ws), observe(&fresh));
+}
+
+/// `sum(x over D)` inside a measure that has D reads only its own member (native
+/// `agg_targets`), so a write there does not spread across D.
+#[test]
+fn an_aggregate_over_a_bound_dimension_does_not_widen() {
+    use ftern_engine::slice::Sel;
+    let src = format!(
+        "{BASIC}measure Share: money<USD> over [Product, Region, Time] = Revenue * safe_div(sum(Revenue over Product), sum(Grown over Product), else: 1)\n"
+    );
+    let ws = ws_with(&one(&src), CalcBackend::Native);
+    let s = ws.engine().unwrap().dirty_slices("Units", &[vec![0, 0, 2]]);
+    let set = |xs: &[u32]| Sel::Set(xs.iter().copied().collect());
+    assert_eq!(s["Share"].0, vec![set(&[0]), set(&[0]), set(&[2])]);
+}

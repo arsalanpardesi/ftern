@@ -217,15 +217,19 @@ fn random_models_match_native() {
         for (k, w) in &want {
             assert_eq!(got.get(k), Some(w), "seed {seed}: SQL differs at {k}\n{src}");
         }
-        // §10.4: compute, then write, then compute again: the same as computing from scratch.
-        let mut inc = build(&src, CalcBackend::Auto).unwrap();
-        let (first, second) = ops.split_at(ops.len() / 2);
-        write_all(&mut inc, first);
-        let _ = observe(&inc);
-        write_all(&mut inc, second);
-        let again = observe(&inc);
-        for (k, w) in &want {
-            assert_eq!(again.get(k), Some(w), "seed {seed}: incremental SQL differs at {k}\n{src}");
+        // §10.4 and 06 §6: compute, write, compute again, several times: the same as
+        // computing from scratch, on both backends (dirty slices drop only some cells).
+        for mode in [CalcBackend::Auto, CalcBackend::Native] {
+            let mut inc = build(&src, mode).unwrap();
+            let k = 1 + ops.len() / 4;
+            for chunk in ops.chunks(k) {
+                let _ = observe(&inc);
+                write_all(&mut inc, chunk);
+            }
+            let again = observe(&inc);
+            for (key, w) in &want {
+                assert_eq!(again.get(key), Some(w), "seed {seed}: incremental {mode:?} differs at {key}\n{src}");
+            }
         }
         pushed += auto.engine().unwrap().sql_log().len();
         checked += 1;

@@ -155,6 +155,18 @@ impl Engine {
                         base = base.with(*d, if ls.len() == 1 { Bind::Leaf(ls[0]) } else { Bind::Set(Arc::new(ls)) });
                     }
                 }
+                if let Some(p) = &self.pushdown {
+                    let mut ctxs = vec![];
+                    for combo in cartesian(&lens) {
+                        let mut ctx = base.clone();
+                        for (k, i) in combo.iter().enumerate() {
+                            let (_, d, b) = &options[k][*i as usize];
+                            ctx = ctx.with(*d, b.clone());
+                        }
+                        ctxs.push(ctx);
+                    }
+                    self.prefetch_query(&mut ev, p, &q.exprs, &ctxs, v)?;
+                }
                 for combo in cartesian(&lens) {
                     let mut ctx = base.clone();
                     let mut keys = vec![];
@@ -221,6 +233,109 @@ impl Engine {
             types,
             rows,
         })
+    }
+
+    /// Aggregate in DuckDB what a query reads from SQL nodes at its row grain, before the
+    /// rows are evaluated (sql_pushdown_spec §6.3). Only reads at the row's own context are
+    /// prefetched; anything else is read as before.
+    fn prefetch_query(&self, ev: &mut Eval, p: &crate::pushdown::Pushdown, exprs: &[(String, Expr)], ctxs: &[Ctx], v: &str) -> Result<()> {
+        let mut nodes: BTreeSet<(String, Vec<DimId>)> = BTreeSet::new();
+        for (_, e) in exprs {
+            self.row_reads(e, &[], &mut nodes, 0);
+        }
+        for (n, over) in nodes {
+            if !self.runs_on_sql(&n, v) || crate::pushdown::exec::is_loaded(p, &n, v) {
+                continue;
+            }
+            if self.model.nodes[&n].ty.class == ftern_lang::ast::Class::Intensive {
+                continue;
+            }
+            let mut reads = vec![];
+            let mut seen = BTreeSet::new();
+            for c in ctxs {
+                // An aggregate over `over` reads the node at each of its targets (native
+                // `agg_targets`: the bound members, else every member in scope).
+                let mut targets = vec![];
+                for d in &over {
+                    targets.push(match c.get(*d) {
+                        Some(b) => ev.leaves_of(*d, b),
+                        None => ev.scope_leaves(*d, v)?,
+                    });
+                }
+                for combo in cartesian(&targets) {
+                    let mut cc = c.clone();
+                    for (d, i) in over.iter().zip(&combo) {
+                        cc = cc.with(*d, Bind::Leaf(*i));
+                    }
+                    if let Ok(crate::eval::Read::Agg(l)) = ev.node_lists(&n, v, &cc)
+                        && seen.insert(l.clone())
+                    {
+                        reads.push(l);
+                    }
+                }
+            }
+            crate::pushdown::exec::prefetch(ev, p, &n, v, reads)?;
+        }
+        Ok(())
+    }
+
+    /// Measures an expression reads at the row's own context (directly, through pointwise
+    /// operators, or through a metric's formula), or once per member of an aggregate's plain
+    /// `over`/`by` dimensions: (node, those dimensions).
+    fn row_reads(&self, e: &Expr, over: &[DimId], out: &mut BTreeSet<(String, Vec<DimId>)>, depth: u32) {
+        if depth > 32 {
+            return;
+        }
+        match &*e.kind {
+            ExprKind::Ref(n) => match self.model.nodes.get(n) {
+                Some(ni) if ni.is_metric() => {
+                    if let Some(x) = ni.expr() {
+                        self.row_reads(x, over, out, depth + 1);
+                    }
+                }
+                Some(ni) if !ni.is_input() => {
+                    out.insert((n.clone(), over.to_vec()));
+                }
+                _ => {}
+            },
+            ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::IsBlank { e: x, .. } => self.row_reads(x, over, out, depth + 1),
+            ExprKind::Bin(_, a, b) => {
+                self.row_reads(a, over, out, depth + 1);
+                self.row_reads(b, over, out, depth + 1);
+            }
+            ExprKind::If { arms, else_, .. } => {
+                for (c, x) in arms {
+                    self.row_reads(c, over, out, depth + 1);
+                    self.row_reads(x, over, out, depth + 1);
+                }
+                self.row_reads(else_, over, out, depth + 1);
+            }
+            ExprKind::Call { name, args } if !self.model.fns.contains_key(name) => match name.as_str() {
+                "safe_div" | "abs" | "round" | "coalesce" | "min_of" | "max_of" | "clamp" | "percent_change" => {
+                    for a in args {
+                        if a.over.is_none() && a.by.is_none() {
+                            self.row_reads(&a.value, over, out, depth + 1);
+                        }
+                    }
+                }
+                "sum" | "agg" | "avg" | "min" | "max" | "count" if over.is_empty() => {
+                    if let Some(a) = args.first() {
+                        let mut ds = vec![];
+                        for dr in a.over.iter().flatten().chain(a.by.iter().flatten()) {
+                            match self.data.dim_id(&dr.dim) {
+                                Some(d) if dr.level.is_none() && dr.via.is_none() => ds.push(d),
+                                _ => return,
+                            }
+                        }
+                        if !ds.is_empty() {
+                            self.row_reads(&a.value, &ds, out, depth + 1);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
     }
 
     /// Split a filter into per-dimension restrictions and residual row conditions.

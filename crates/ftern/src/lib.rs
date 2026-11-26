@@ -43,6 +43,11 @@ pub fn read_model_dir(dir: &str) -> Result<Vec<(String, String)>> {
 /// A SQL pushdown backend (over its own in-memory DuckDB) for an engine used without a
 /// workspace (benchmarks, sql_pushdown_spec §11).
 pub fn memory_pushdown(mode: CalcBackend, min_rows: u64, model_hash: &str) -> Result<ftern_engine::Pushdown> {
-    let backend = ftern_store::pushdown::StoreBackend::new()?;
+    memory_pushdown_with(mode, min_rows, model_hash, &ftern_store::pushdown::DbConfig::default())
+}
+
+/// As [`memory_pushdown`], with a memory limit and spill directory (sql_pushdown_spec Q4).
+pub fn memory_pushdown_with(mode: CalcBackend, min_rows: u64, model_hash: &str, cfg: &ftern_store::pushdown::DbConfig) -> Result<ftern_engine::Pushdown> {
+    let backend = ftern_store::pushdown::StoreBackend::with_config(cfg)?;
     ftern_engine::Pushdown::new(Box::new(backend), mode, min_rows, model_hash)
 }

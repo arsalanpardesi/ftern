@@ -349,7 +349,7 @@ fn a_write_keeps_caches_it_cannot_reach() {
     let r = cell(&[("Product", "Widget"), ("Time", "2025-01")]);
     assert_eq!(n(e.value_at("Payroll", "Budget", &c).unwrap()), "120000");
     assert_eq!(n(e.value_at("Revenue", "Budget", &r).unwrap()), "1000");
-    let before = e.cached_nodes();
+    let before: usize = e.cache.borrow().values().map(|m| m.len()).sum();
     // Units feeds Revenue and its aggregates, never Payroll or Heads.
     let down = e.downstream_of("Units");
     assert!(down.contains("Revenue") && down.contains("TotalRevenue") && down.contains("FamilyRevenue"));
@@ -371,8 +371,15 @@ fn a_write_keeps_caches_it_cannot_reach() {
     e.write(&w).unwrap();
     let kept: Vec<String> = e.cache.borrow().keys().map(|k| k.0.clone()).collect();
     assert!(kept.iter().any(|k| k == "Payroll"), "Payroll's cache survives a Units write: {kept:?}");
-    assert!(!kept.iter().any(|k| k == "Revenue" || k == "Units"));
-    assert!(e.cached_nodes() < before);
+    // Only the dirty slice goes (06 §6): the written cell, in every version.
+    let wc: Vec<u32> = vec![e.data.dim("Product").unwrap().find("Widget").unwrap(), 0];
+    for ((node, _), m) in e.cache.borrow().iter() {
+        if node == "Revenue" || node == "Units" {
+            assert!(!m.contains_key(&wc), "{node} still caches the written cell");
+        }
+    }
+    let after: usize = e.cache.borrow().values().map(|m| m.len()).sum();
+    assert!(after < before);
     // And the values are right after the partial invalidation.
     assert_eq!(n(e.value_at("Revenue", "Budget", &r).unwrap()), "2000");
     assert_eq!(n(e.value_at("Payroll", "Budget", &c).unwrap()), "120000");

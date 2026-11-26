@@ -2,13 +2,13 @@
   "comment": "Reviewed security-relevant constructs, as a count per file. scripts/security_scan.py fails when a count rises. Record a new one with --update-baseline only after review, and say why below.",
   "reviewed": {
     "crates/ftern-cli/src/bench.rs:sql_format": 1,
-    "crates/ftern-engine/src/pushdown/compile.rs:compiled_sql": 7,
+    "crates/ftern-engine/src/pushdown/compile.rs:compiled_sql": 16,
     "crates/ftern-xlsx/src/export.rs:float": 2,
     "crates/ftern-xlsx/src/lib.rs:float": 2
   },
   "why": {
     "crates/ftern-cli/src/bench.rs:sql_format": "Not SQL: Engine::query takes a Tern query (spec 05 \u00a710), built from a generated measure name in the benchmark model. It is parsed and checked by the Tern front end and never reaches DuckDB as text. Present since the size-l benchmark (d26a610). Reviewed 2026-11-25.",
-    "crates/ftern-engine/src/pushdown/compile.rs:compiled_sql": "SQL pushdown compiler (sql_pushdown_spec \u00a78): the only place SQL text is built from more than constants. Every site formats text from the compiled model only: table names through pushdown::quote (no control characters, \" doubled) or the fixed schemas, member indices and integer literals emitted from Dec, never data or request text; versions are $n bound parameters. crates/ftern-agent/tests/pushdown.rs runs every statement it emits through guard::check_compiled and checks writes target only ftern_calc*. Reviewed 2026-11-25.",
+    "crates/ftern-engine/src/pushdown/compile.rs:compiled_sql": "SQL pushdown compiler (sql_pushdown_spec \u00a78): the only place SQL text is built from more than constants. Every site formats text from the compiled model only: table names through pushdown::quote (no control characters, \" doubled) or the fixed schemas, member indices and integer literals emitted from Dec, never data or request text; versions are $n bound parameters. crates/ftern-agent/tests/pushdown.rs runs every statement it emits through guard::check_compiled and checks writes target only ftern_calc*. Reviewed 2026-11-25. 2026-11-26: nine more sites for dirty slices (slice table, sliced update, delete), the query map and input-mirror deltas; the same rule holds: text from fixed schemas, pushdown::quote, key positions and the model hash only; slice members, query reads and written cells arrive through the appender, versions as $1. crates/ftern-agent/tests/pushdown.rs::slice_and_query_sql_passes_the_denylist records them.",
     "crates/ftern-xlsx/src/export.rs:float": "Binding boundary (spec 03 \u00a71): an exported amount becomes an Excel number only when it has at most 15 significant digits, so the double round-trips exactly; longer amounts are written as text, and every amount's exact text is kept in the hidden _ftern_exact sheet. Reviewed 2026-11-25.",
     "crates/ftern-xlsx/src/lib.rs:float": "Binding boundary (spec 03 \u00a71): Excel stores numbers as doubles. A cell's f64 is turned into text by shortest round-trip Display and parsed as Dec; no arithmetic is done in floating point. Reviewed 2026-11-25."
   }

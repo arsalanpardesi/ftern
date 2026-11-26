@@ -28,16 +28,106 @@ fn db(e: duckdb::Error) -> Error {
 pub struct StoreBackend {
     conn: Connection,
     programs: ftfn::Programs,
+    /// The spill directory this backend created, removed when it is dropped.
+    own_temp: Option<std::path::PathBuf>,
+    /// The database file under a memory limit, removed when the backend is dropped.
+    own_file: Option<std::path::PathBuf>,
+}
+
+/// Memory settings of the pushdown database (sql_pushdown_spec §6.1, Q4). Set by the host
+/// only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DbConfig {
+    /// DuckDB's `memory_limit` in bytes; `None` keeps DuckDB's default (80 % of RAM).
+    pub memory_limit: Option<u64>,
+    /// Where DuckDB spills when a query outgrows the limit. `None`: a fresh directory
+    /// under the system temporary directory, removed when the engine is dropped.
+    pub temp_dir: Option<std::path::PathBuf>,
 }
 
 impl StoreBackend {
     pub fn new() -> Result<StoreBackend> {
-        let conn = Connection::open_in_memory().map_err(db)?;
+        StoreBackend::with_config(&DbConfig::default())
+    }
+
+    pub fn with_config(cfg: &DbConfig) -> Result<StoreBackend> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let (temp, own_temp) = match &cfg.temp_dir {
+            Some(t) => (t.clone(), None),
+            None => {
+                let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let t = std::env::temp_dir().join(format!("ftern-pushdown-{}-{n}", std::process::id()));
+                (t.clone(), Some(t))
+            }
+        };
+        let temp_s = temp
+            .to_str()
+            .ok_or_else(|| Error::new(Code::Io, "the pushdown spill directory is not valid UTF-8"))?
+            .to_string();
+        // No file, URL or extension access from SQL at all: pushdown needs none (§8.5).
+        // The spill directory and limit are set first: with external access off, DuckDB
+        // refuses to change them.
+        // Results never depend on row order (every fold has its ORDER BY), so DuckDB may drop
+        // insertion order, which it recommends for memory-bound work.
+        let mut config = duckdb::Config::default()
+            .with("temp_directory", &temp_s)
+            .and_then(|c| c.with("preserve_insertion_order", "false"))
+            .map_err(db)?;
+        if let Some(m) = cfg.memory_limit {
+            // Heuristic (Q4, measured with tests/pushdown_memory.rs): each DuckDB thread needs
+            // working memory that does not spill, so allow one thread per 64 MiB of limit.
+            let cores = std::thread::available_parallelism().map(|n| n.get() as u64).unwrap_or(1);
+            let threads = (m >> 26).clamp(1, cores);
+            config = config.max_memory(&format!("{m}B")).and_then(|c| c.threads(threads as i64)).map_err(db)?;
+        }
+        let config = config
+            .enable_autoload_extension(false)
+            .and_then(|c| c.enable_external_access(false))
+            .map_err(db)?;
+        // Under a memory limit the database is a file in the spill directory: DuckDB can evict
+        // a file database's table blocks, while an in-memory database's tables must fit (Q4).
+        // It is never the workspace file, and it is deleted with the directory.
+        let conn = if cfg.memory_limit.is_some() {
+            std::fs::create_dir_all(&temp).map_err(|e| Error::new(Code::Io, format!("pushdown spill directory: {e}")))?;
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let file = temp.join(format!("pushdown-{}-{n}.duckdb", std::process::id()));
+            let _ = std::fs::remove_file(&file);
+            Connection::open_with_flags(&file, config).map_err(db)?
+        } else {
+            Connection::open_in_memory_with_flags(config).map_err(db)?
+        };
         let programs = ftfn::Programs::default();
         ftfn::register_with(&conn, &programs)?;
         conn.execute_batch("CREATE SCHEMA IF NOT EXISTS ftern_calc; CREATE SCHEMA IF NOT EXISTS ftern_calc_aux;")
             .map_err(db)?;
-        Ok(StoreBackend { conn, programs })
+        let own_file = conn.path().map(|p| p.to_path_buf()).filter(|p| p.starts_with(&temp));
+        // Plans are reused across edits: a node's statements are the same text each time.
+        conn.set_prepared_statement_cache_capacity(4096);
+        Ok(StoreBackend {
+            conn,
+            programs,
+            own_temp,
+            own_file,
+        })
+    }
+
+    /// Bytes DuckDB has spilled to the temporary directory right now (Q4 tests).
+    pub fn spilled_bytes(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT coalesce(sum(size), 0)::BIGINT FROM duckdb_temporary_files()", [], |r| r.get(0))
+            .map_err(db)
+    }
+}
+
+impl Drop for StoreBackend {
+    fn drop(&mut self) {
+        if let Some(f) = &self.own_file {
+            let _ = std::fs::remove_file(f);
+            let _ = std::fs::remove_file(f.with_extension("duckdb.wal"));
+        }
+        if let Some(t) = &self.own_temp {
+            let _ = std::fs::remove_dir_all(t);
+        }
     }
 }
 
@@ -64,12 +154,12 @@ impl SqlBackend for StoreBackend {
             self.conn.execute_batch(sql.text()).map_err(db)?;
             return Ok(0);
         }
-        let mut st = self.conn.prepare(sql.text()).map_err(db)?;
+        let mut st = self.conn.prepare_cached(sql.text()).map_err(db)?;
         st.execute(duckdb::params_from_iter(params(ps).iter())).map_err(db)
     }
 
     fn rows(&self, sql: &CompiledSql, ps: &[Param], nkeys: usize) -> Result<Vec<(Coord, SqlVal)>> {
-        let mut st = self.conn.prepare(sql.text()).map_err(db)?;
+        let mut st = self.conn.prepare_cached(sql.text()).map_err(db)?;
         let mut rs = st.query(duckdb::params_from_iter(params(ps).iter())).map_err(db)?;
         let mut out = vec![];
         while let Some(r) = rs.next().map_err(db)? {
@@ -102,6 +192,9 @@ impl SqlBackend for StoreBackend {
                         vals.push(c.map(DV::HugeInt).unwrap_or(DV::Null));
                         vals.push(s.map(DV::UTinyInt).unwrap_or(DV::Null));
                     }
+                    Cell::U64(x) => vals.push(x.map(DV::UBigInt).unwrap_or(DV::Null)),
+                    Cell::U8(x) => vals.push(x.map(DV::UTinyInt).unwrap_or(DV::Null)),
+                    Cell::Null => vals.push(DV::Null),
                 }
             }
             app.append_row(duckdb::appender_params_from_iter(vals.iter())).map_err(db)?;

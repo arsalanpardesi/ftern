@@ -61,6 +61,17 @@ pub struct TraceRef {
 
 pub type Cache = HashMap<(String, String), HashMap<Coord, Val>>;
 
+/// What a read of a node at a context covers.
+pub(crate) enum Read {
+    Blank,
+    Cell(Coord),
+    /// Leaf lists per dimension of the node, folded in their cartesian order.
+    Agg(Vec<Vec<u32>>),
+}
+
+/// Aggregates computed ahead by the SQL backend for one query: (node, version, lists).
+pub type AggMemo = HashMap<(String, String, Vec<Vec<u32>>), Val>;
+
 pub struct Eval<'e> {
     pub e: &'e Engine,
     pub cache: Cache,
@@ -80,6 +91,8 @@ pub struct Eval<'e> {
     inlined: HashMap<String, Arc<Expr>>,
     /// Evaluate every node natively, ignoring the SQL backend (`shadow` mode's reference).
     pub force_native: bool,
+    /// Query aggregates computed in DuckDB (sql_pushdown_spec §6.3).
+    pub agg_memo: AggMemo,
     /// SQL nodes being computed, to report a dependency cycle instead of recursing forever.
     pub(crate) sql_stack: BTreeSet<(String, String)>,
 }
@@ -170,6 +183,7 @@ impl<'e> Eval<'e> {
             missing: vec![],
             inlined: HashMap::new(),
             force_native: false,
+            agg_memo: HashMap::new(),
             sql_stack: BTreeSet::new(),
         }
     }
@@ -229,6 +243,42 @@ impl<'e> Eval<'e> {
             let expr = ni.expr().expect("metric expr").clone();
             return self.eval(&expr, ctx, v).map_err(|e| e.measure(name));
         }
+        let class = ni.ty.class;
+        let lists = match self.node_lists(name, v, ctx)? {
+            Read::Blank => return Ok(Val::Blank),
+            Read::Cell(coord) => {
+                let val = self.cell(name, v, &coord)?;
+                self.record(name, v, ctx, &val);
+                return Ok(val);
+            }
+            Read::Agg(lists) => lists,
+        };
+        // An aggregate the SQL backend computed for this query (sql_pushdown_spec §6.3).
+        if !self.agg_memo.is_empty()
+            && let Some(x) = self.agg_memo.get(&(name.to_string(), v.to_string(), lists.clone())).cloned()
+        {
+            self.record(name, v, ctx, &x);
+            return Ok(x);
+        }
+        let mut acc = Val::Blank;
+        let saved_trace = self.trace.take();
+        for coord in cartesian(&lists) {
+            let val = self.cell(name, v, &coord)?;
+            acc = if class == Class::Intensive {
+                if acc.is_blank() { val } else { acc }
+            } else {
+                add(&acc, &val, false)?
+            };
+        }
+        self.trace = saved_trace;
+        self.record(name, v, ctx, &acc);
+        Ok(acc)
+    }
+
+    /// Which cells a read of `name` at `ctx` covers (the front half of `node_at`): one cell,
+    /// nothing, or the leaf lists to fold by class, in native iteration order.
+    pub(crate) fn node_lists(&mut self, name: &str, v: &str, ctx: &Ctx) -> Result<Read> {
+        let ni = &self.e.model.nodes[name];
         let dims = self.e.shape_dims(name);
         let class = ni.ty.class;
         if self.strict && class != Class::Intensive && ni.ty.vt.is_num() {
@@ -263,13 +313,10 @@ impl<'e> Eval<'e> {
             lists.push(leaves);
         }
         if lists.iter().all(|l| l.len() == 1) {
-            let coord: Coord = lists.iter().map(|l| l[0]).collect();
-            let val = self.cell(name, v, &coord)?;
-            self.record(name, v, ctx, &val);
-            return Ok(val);
+            return Ok(Read::Cell(lists.iter().map(|l| l[0]).collect()));
         }
         if lists.iter().any(|l| l.is_empty()) {
-            return Ok(Val::Blank);
+            return Ok(Read::Blank);
         }
         // Aggregate by class.
         let time_pos = dims.iter().position(|(d, l)| *d == self.time() && l.is_none());
@@ -287,19 +334,7 @@ impl<'e> Eval<'e> {
                     .fix("Use wavg() or a metric."),
             );
         }
-        let mut acc = Val::Blank;
-        let saved_trace = self.trace.take();
-        for coord in cartesian(&lists) {
-            let val = self.cell(name, v, &coord)?;
-            acc = if class == Class::Intensive {
-                if acc.is_blank() { val } else { acc }
-            } else {
-                add(&acc, &val, false)?
-            };
-        }
-        self.trace = saved_trace;
-        self.record(name, v, ctx, &acc);
-        Ok(acc)
+        Ok(Read::Agg(lists))
     }
 
     fn record(&mut self, name: &str, v: &str, ctx: &Ctx, val: &Val) {

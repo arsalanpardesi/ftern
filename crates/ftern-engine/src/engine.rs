@@ -112,6 +112,12 @@ pub struct VersionInfo {
     pub rates: Option<String>,
 }
 
+/// A node's domain: stored keys (sparse) or member lists (dense).
+enum Domain {
+    Sparse(Vec<Coord>),
+    Dense(Vec<Vec<u32>>),
+}
+
 /// One cell: member keys per dimension, and the value.
 pub type CellRow = (Vec<(String, String)>, Val);
 
@@ -134,6 +140,11 @@ pub struct Engine {
     pub(crate) cache: RefCell<Cache>,
     /// The SQL pushdown backend, when attached (sql_pushdown_spec §9).
     pub pushdown: Option<crate::pushdown::Pushdown>,
+    /// Dependency edges classified for dirty slices (06 §6), by (consumer, producer).
+    pub(crate) edges: RefCell<std::collections::HashMap<(String, String), crate::slice::Edge>>,
+    /// Native nodes evaluated over their whole domain since their last change: `None`, or
+    /// the dirty slice a write has removed since (06 §6).
+    pub(crate) complete: RefCell<std::collections::HashMap<(String, String), Option<crate::slice::Slice>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,6 +296,8 @@ impl Engine {
             settings,
             cache: RefCell::new(Cache::new()),
             pushdown: None,
+            edges: RefCell::default(),
+            complete: RefCell::default(),
         };
         for (n, r) in &model.relations {
             let mut rows = vec![];
@@ -361,6 +374,7 @@ impl Engine {
 
     pub fn invalidate(&self) {
         self.cache.borrow_mut().clear();
+        self.complete.borrow_mut().clear();
         if let Some(p) = &self.pushdown {
             p.reset();
         }
@@ -406,6 +420,7 @@ impl Engine {
     pub fn invalidate_from(&self, input: &str) {
         let dirty = self.downstream_of(input);
         self.cache.borrow_mut().retain(|(n, _), _| !dirty.contains(n));
+        self.complete.borrow_mut().retain(|(n, _), _| !dirty.contains(n));
         if let Some(p) = &self.pushdown {
             p.drop_nodes(&dirty, Some(input));
         }
@@ -972,18 +987,20 @@ impl Engine {
                 m.insert(ch.coord.clone(), ch.new.clone());
             }
         }
-        self.invalidate_from(&req.target);
+        // Only the written cells' dirty slice (06 §6).
+        let written: Vec<Coord> = changes.iter().map(|c| c.coord.clone()).collect();
+        self.invalidate_cells(&req.target, &vkey, &written);
         let after = self.preview_values(&req.preview, &req.version);
         if req.dry_run || after.is_err() {
             match snapshot {
                 Some(s) => {
-                    self.inputs.insert((req.target.clone(), vkey), s);
+                    self.inputs.insert((req.target.clone(), vkey.clone()), s);
                 }
                 None => {
-                    self.inputs.remove(&(req.target.clone(), vkey));
+                    self.inputs.remove(&(req.target.clone(), vkey.clone()));
                 }
             }
-            self.invalidate_from(&req.target);
+            self.invalidate_cells(&req.target, &vkey, &written);
         }
         let after = after?;
         let preview = req.preview.iter().cloned().zip(before).zip(after).map(|((n, b), a)| (n, b, a)).collect();
@@ -1208,6 +1225,14 @@ impl Engine {
 
     /// Domain coordinates of a node for a version.
     pub fn domain_coords(&self, name: &str, v: &str) -> Result<Vec<Coord>> {
+        Ok(match self.domain_parts(name, v)? {
+            Domain::Sparse(c) => c,
+            Domain::Dense(lists) => cartesian(&lists),
+        })
+    }
+
+    /// A node's domain: the stored keys of a sparse node, or one member list per dimension.
+    fn domain_parts(&self, name: &str, v: &str) -> Result<Domain> {
         let dims = self.shape_dims(name);
         let vi = self.versions.get(v).ok_or_else(|| Error::new(Code::Name, format!("unknown version {v}")))?;
         let mut lists = vec![];
@@ -1241,7 +1266,7 @@ impl Engine {
                 }
             }
             if !set.is_empty() {
-                return Ok(set.into_iter().collect());
+                return Ok(Domain::Sparse(set.into_iter().collect()));
             }
         }
         if total > self.settings.max_dense_cells {
@@ -1251,7 +1276,67 @@ impl Engine {
             )
             .fix("Declare a restricted (`where`), mapped (`within`) or `sparse` domain."));
         }
-        Ok(cartesian(&lists))
+        Ok(Domain::Dense(lists))
+    }
+
+    /// The domain cells of a node inside a dirty slice, and the size of the whole domain.
+    fn domain_in_slice(&self, name: &str, v: &str, sl: &crate::slice::Slice) -> Result<(Vec<Coord>, usize)> {
+        Ok(match self.domain_parts(name, v)? {
+            Domain::Sparse(c) => {
+                let n = c.len();
+                (c.into_iter().filter(|x| sl.contains(x)).collect(), n)
+            }
+            Domain::Dense(lists) => {
+                let n = lists.iter().map(|l| l.len()).product();
+                let cut: Vec<Vec<u32>> = lists
+                    .iter()
+                    .zip(&sl.0)
+                    .map(|(l, s)| l.iter().copied().filter(|i| s.contains(*i)).collect())
+                    .collect();
+                (cartesian(&cut), n)
+            }
+        })
+    }
+
+    /// Evaluate a native node in a version, skipping what is already cached: a node evaluated
+    /// whole since the last change is only counted, and after a cell write only its dirty
+    /// slice is evaluated (06 §6). Returns the cells in its domain, or the first error.
+    fn eval_native(&self, ev: &mut Eval, n: &str, v: &str, mut missing: Option<&mut Vec<String>>) -> Result<usize> {
+        let key = (n.to_string(), v.to_string());
+        let state = self.complete.borrow().get(&key).cloned();
+        let (coords, total) = match state {
+            Some(None) => {
+                let total = match self.domain_parts(n, v)? {
+                    Domain::Sparse(c) => c.len(),
+                    Domain::Dense(lists) => lists.iter().map(|l| l.len()).product(),
+                };
+                return Ok(total);
+            }
+            Some(Some(sl)) => self.domain_in_slice(n, v, &sl)?,
+            None => {
+                let c = self.domain_coords(n, v)?;
+                let t = c.len();
+                (c, t)
+            }
+        };
+        let is_input = self.model.nodes[n].is_input();
+        let mut any_missing = false;
+        for c in coords {
+            match ev.cell(n, v, &c) {
+                Ok(_) => {}
+                Err(e) if e.code == Code::Missing && is_input && missing.is_some() => {
+                    any_missing = true;
+                    if let Some(m) = missing.as_deref_mut() {
+                        m.push(self.coord_text(&self.shape_dims(n), &c));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if !any_missing {
+            self.complete.borrow_mut().insert(key, None);
+        }
+        Ok(total)
     }
 
     /// Every non-blank cell of a node for a version, with member keys.
@@ -1288,21 +1373,10 @@ impl Engine {
             *self.cache.borrow_mut() = ev.cache;
             return r.map(|n| n as usize);
         }
-        let coords = self.domain_coords(name, v)?;
         let mut ev = Eval::new(self, self.cache.take());
-        let mut n = 0;
-        let mut res = Ok(());
-        for c in coords {
-            match ev.cell(name, v, &c) {
-                Ok(_) => n += 1,
-                Err(e) => {
-                    res = Err(e);
-                    break;
-                }
-            }
-        }
+        let r = self.eval_native(&mut ev, name, v, None);
         *self.cache.borrow_mut() = ev.cache;
-        res.map(|_| n)
+        r
     }
 
     /// Evaluate every measure and check for the given versions (spec 06 §4).
@@ -1335,15 +1409,8 @@ impl Engine {
                         report.cells += self.sql_node(&mut ev, p, n, v)? as usize;
                         continue;
                     }
-                    let coords = self.domain_coords(n, v)?;
                     let mut missing = vec![];
-                    for c in coords {
-                        match ev.cell(n, v, &c) {
-                            Ok(_) => report.cells += 1,
-                            Err(e) if e.code == Code::Missing && ni.is_input() => missing.push(self.coord_text(&self.shape_dims(n), &c)),
-                            Err(e) => return Err(e),
-                        }
-                    }
+                    report.cells += self.eval_native(&mut ev, n, v, Some(&mut missing))?;
                     if !missing.is_empty() {
                         let n_missing = missing.len();
                         return Err(Error::new(Code::Missing, format!("required input {n} has {n_missing} blank cell(s) in {v}"))

@@ -9,6 +9,7 @@ use ftern_engine::{CalcBackend, Engine, Member, Pushdown, Settings, Val, WriteOu
 use ftern_lang::CheckedModel;
 use ftern_ops::consol::OwnershipEdge;
 use ftern_ops::ledger::*;
+use ftern_store::pushdown::DbConfig;
 use ftern_store::{Store, canon, now_us};
 use ftern_types::{Code, Date, Dec, Error, Result};
 use serde_json::{Value as J, json};
@@ -32,6 +33,9 @@ pub struct Workspace {
     /// `calc_backend` and `pushdown_min_rows` (sql_pushdown_spec §9). Set by the host only:
     /// no agent verb reaches them.
     pub calc: (CalcBackend, u64),
+    /// Memory limit and spill directory of the pushdown database (sql_pushdown_spec Q4).
+    /// Host only.
+    pub pushdown_db: DbConfig,
 }
 
 fn hi(d: &Dec) -> DV {
@@ -102,8 +106,10 @@ impl Workspace {
             sources: vec![],
             as_recorded: None,
             calc: (CalcBackend::Native, DEFAULT_MIN_ROWS),
+            pushdown_db: DbConfig::default(),
         };
         ws.calc = ws.stored_calc()?;
+        ws.pushdown_db = ws.stored_db()?;
         ws.reload()?;
         Ok(ws)
     }
@@ -123,6 +129,7 @@ impl Workspace {
             sources: vec![],
             as_recorded: Some(t),
             calc: self.calc,
+            pushdown_db: self.pushdown_db.clone(),
         };
         ws.reload()?;
         Ok(ws)
@@ -162,6 +169,44 @@ impl Workspace {
         Ok(out)
     }
 
+    /// The stored memory limit and spill directory of the pushdown database.
+    fn stored_db(&self) -> Result<DbConfig> {
+        let mut out = DbConfig::default();
+        for r in self.store.rows(
+            "SELECT key, value FROM ftern.setting WHERE key IN ('pushdown_memory_limit', 'pushdown_temp_dir') ORDER BY seq",
+            &[],
+        )? {
+            let v = j_str(&r[1]);
+            match j_str(&r[0]).as_str() {
+                "pushdown_memory_limit" => out.memory_limit = v.parse().ok(),
+                _ => out.temp_dir = (!v.is_empty()).then(|| std::path::PathBuf::from(v)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Set the pushdown database's memory limit (bytes) and spill directory, and record them
+    /// (host only). Takes effect for the next engine; call `use_calc_backend` to rebuild now.
+    pub fn set_pushdown_db(&mut self, cfg: DbConfig) -> Result<()> {
+        self.writable()?;
+        let at = now_us();
+        let limit = cfg.memory_limit.map(|m| m.to_string()).unwrap_or_default();
+        let dir = cfg.temp_dir.as_ref().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+        self.store.tx(|s| {
+            for (k, v) in [("pushdown_memory_limit", limit.clone()), ("pushdown_temp_dir", dir.clone())] {
+                let seq = s.next_seq()?;
+                s.exec(
+                    "INSERT INTO ftern.setting VALUES (?, ?, make_timestamp(?), ?)",
+                    &[txt(k), txt(&v), DV::BigInt(at), DV::BigInt(seq)],
+                )?;
+            }
+            s.audit(&self.actor, "set_pushdown_db", &limit, &dir)
+        })?;
+        self.pushdown_db = cfg;
+        let (m, r) = self.calc;
+        self.use_calc_backend(m, r)
+    }
+
     /// Set the workspace's calculation backend and record it (host only: no agent verb calls
     /// this). Results are the same digits either way; this changes only speed.
     pub fn set_calc_backend(&mut self, mode: CalcBackend, min_rows: u64) -> Result<()> {
@@ -188,7 +233,7 @@ impl Workspace {
         if let (Some(e), Some(h)) = (self.engine.as_mut(), hash) {
             e.detach_sql();
             if mode != CalcBackend::Native {
-                let backend = ftern_store::pushdown::StoreBackend::new()?;
+                let backend = ftern_store::pushdown::StoreBackend::with_config(&self.pushdown_db)?;
                 e.attach_sql(Pushdown::new(Box::new(backend), mode, min_rows, &h)?);
             }
         }
@@ -247,6 +292,7 @@ impl Workspace {
             sources: vec![],
             as_recorded: None,
             calc: (CalcBackend::Native, DEFAULT_MIN_ROWS),
+            pushdown_db: DbConfig::default(),
         };
         trial.install(cm.clone())?;
         let seq = self.store.next_seq()?;
@@ -274,7 +320,7 @@ impl Workspace {
         self.model_hash = Some(hash.clone());
         let mut engine = Engine::new(cm)?;
         if self.calc.0 != CalcBackend::Native {
-            let backend = ftern_store::pushdown::StoreBackend::new()?;
+            let backend = ftern_store::pushdown::StoreBackend::with_config(&self.pushdown_db)?;
             engine.attach_sql(Pushdown::new(Box::new(backend), self.calc.0, self.calc.1, &hash)?);
         }
         self.ledger = Ledger {

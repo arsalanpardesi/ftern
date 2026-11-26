@@ -186,6 +186,13 @@ enum Cmd {
         /// `pushdown_min_rows`: nodes below this size stay native (heuristic, default 10000).
         #[arg(long)]
         min_rows: Option<u64>,
+        /// Memory limit of the pushdown database, in bytes (default: DuckDB's, 80 % of RAM).
+        #[arg(long)]
+        memory_limit: Option<u64>,
+        /// Where the pushdown database spills (default: a fresh directory under the system
+        /// temporary directory, removed on exit).
+        #[arg(long)]
+        temp_dir: Option<String>,
     },
     /// Serve the agent verbs over MCP (stdio).
     Mcp {
@@ -635,14 +642,39 @@ fn main() -> ExitCode {
                 let mut a = open(&cli)?;
                 print_reply(&a.call("sql", &json!({"sql": sql})), true)
             }
-            Cmd::CalcBackend { mode, min_rows } => {
+            Cmd::CalcBackend {
+                mode,
+                min_rows,
+                memory_limit,
+                temp_dir,
+            } => {
                 let mut ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                if memory_limit.is_some() || temp_dir.is_some() {
+                    let mut cfg = ws.pushdown_db.clone();
+                    if memory_limit.is_some() {
+                        cfg.memory_limit = *memory_limit;
+                    }
+                    if let Some(t) = temp_dir {
+                        cfg.temp_dir = Some(std::path::PathBuf::from(t));
+                    }
+                    ws.set_pushdown_db(cfg).map_err(|e| e.to_string())?;
+                }
                 if let Some(m) = mode {
                     let mode = ftern::CalcBackend::parse(m).ok_or_else(|| format!("unknown backend {m}: use native, auto or shadow"))?;
                     ws.set_calc_backend(mode, min_rows.unwrap_or(ftern_engine::pushdown::DEFAULT_MIN_ROWS))
                         .map_err(|e| e.to_string())?;
                 }
-                println!("calc_backend = {}, pushdown_min_rows = {}", ws.calc.0.as_str(), ws.calc.1);
+                println!(
+                    "calc_backend = {}, pushdown_min_rows = {}, pushdown_memory_limit = {}, pushdown_temp_dir = {}",
+                    ws.calc.0.as_str(),
+                    ws.calc.1,
+                    ws.pushdown_db.memory_limit.map(|m| m.to_string()).unwrap_or_else(|| "default".into()),
+                    ws.pushdown_db
+                        .temp_dir
+                        .as_ref()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_else(|| "default".into())
+                );
                 true
             }
             Cmd::Verify => {

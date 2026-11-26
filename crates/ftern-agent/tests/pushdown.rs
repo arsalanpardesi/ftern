@@ -92,7 +92,7 @@ fn compiled_sql_passes_the_denylist_and_writes_only_caches() {
     for s in sql.iter() {
         ftern_agent::guard::check_compiled(s).unwrap_or_else(|e| panic!("{}: {s}", e.message));
         let up = s.trim_start().to_ascii_uppercase();
-        for w in ["INSERT INTO ", "DELETE FROM ", "CREATE OR REPLACE TABLE "] {
+        for w in ["INSERT INTO ", "DELETE FROM ", "UPDATE ", "CREATE OR REPLACE TABLE "] {
             if let Some(rest) = up.strip_prefix(w) {
                 assert!(
                     rest.starts_with("FTERN_CALC.") || rest.starts_with("FTERN_CALC_AUX."),
@@ -186,4 +186,52 @@ fn agents_cannot_read_the_caches_and_read_only_still_computes() {
         &json!({"version": "Budget", "input": "Units", "cell": {"Product": "A", "Time": "2026-01"}, "value": "5"}),
     );
     assert_eq!(r["ok"], json!(false), "{r}");
+}
+
+/// Writes (dirty-slice updates, mirror deltas) and queries (aggregates in DuckDB) emit SQL too:
+/// it must pass the same checks.
+#[test]
+fn slice_and_query_sql_passes_the_denylist() {
+    let sql = Arc::new(Mutex::new(vec![]));
+    let tables = Arc::new(Mutex::new(vec![]));
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(vec![("model.tern".into(), MODEL.into())]).unwrap();
+    let hash = ws.model_hash.clone().unwrap();
+    let rec = Recording {
+        inner: ftern_store::pushdown::StoreBackend::new().unwrap(),
+        sql: sql.clone(),
+        tables: tables.clone(),
+    };
+    ws.engine_mut()
+        .unwrap()
+        .attach_sql(Pushdown::new(Box::new(rec), CalcBackend::Shadow, 0, &hash).unwrap());
+    ws.recalc(&[]).unwrap();
+    let mut agent = Agent::new(ws, false);
+    let r = agent.call(
+        "write",
+        &json!({"version": "Budget", "input": "Units", "cell": {"Product": "A", "Time": "2026-02"}, "value": "7"}),
+    );
+    assert_eq!(r["ok"], json!(true), "{r}");
+    agent.ws.recalc(&[]).unwrap();
+    let r = agent.call("query", &json!({"query": "query Rev as R by Time", "versions": ["Budget"]}));
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert!(agent.ws.engine().unwrap().sql_partial_runs() > 0);
+    let sql = sql.lock().unwrap();
+    assert!(sql.iter().any(|s| s.starts_with("UPDATE ")), "no slice update was emitted");
+    assert!(sql.iter().any(|s| s.contains("qmap__")), "no query aggregate was emitted");
+    for s in sql.iter() {
+        ftern_agent::guard::check_compiled(s).unwrap_or_else(|e| panic!("{}: {s}", e.message));
+        let up = s.trim_start().to_ascii_uppercase();
+        for w in ["INSERT INTO ", "DELETE FROM ", "UPDATE ", "CREATE OR REPLACE TABLE "] {
+            if let Some(rest) = up.strip_prefix(w) {
+                assert!(
+                    rest.starts_with("FTERN_CALC.") || rest.starts_with("FTERN_CALC_AUX."),
+                    "writes outside the caches: {s}"
+                );
+            }
+        }
+    }
+    for t in tables.lock().unwrap().iter() {
+        assert!(t == "ftern_calc" || t == "ftern_calc_aux", "append to {t}");
+    }
 }
