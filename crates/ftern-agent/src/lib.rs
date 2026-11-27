@@ -7,6 +7,7 @@ pub mod conformance;
 pub mod guard;
 pub mod http;
 pub mod mcp;
+pub mod schema;
 
 use ftern::json::*;
 use ftern::{OPERATORS, Workspace, entry_from_json};
@@ -160,7 +161,7 @@ impl Agent {
                 Ok(json!({"seq": seq, "model_hash": model_hash, "at": at}))
             }
             "tools" => Ok(json!({
-                "verbs": VERBS.iter().map(|(n, d, w)| json!({"name": n, "description": d, "writes": w})).collect::<Vec<_>>(),
+                "verbs": VERBS.iter().map(|(n, d, w)| json!({"name": n, "description": d, "writes": w, "input_schema": schema::input_schema(n)})).collect::<Vec<_>>(),
                 "operators": OPERATORS.iter().map(|(n, id, ex)| json!({"name": n, "identity": id, "example": serde_json::from_str::<J>(ex).unwrap_or(J::Null)})).collect::<Vec<_>>(),
                 "guide": USAGE_GUIDE,
                 "spec_version": ftern_types::SPEC_VERSION,

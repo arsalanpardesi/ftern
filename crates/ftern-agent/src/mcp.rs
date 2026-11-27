@@ -1,6 +1,6 @@
 //! MCP server (spec 15 §5): JSON-RPC 2.0 over stdio, one tool per verb.
 
-use crate::{Agent, USAGE_GUIDE, VERBS};
+use crate::{Agent, USAGE_GUIDE, VERBS, schema};
 use serde_json::{Value as J, json};
 use std::io::{BufRead, Write};
 
@@ -27,10 +27,13 @@ pub fn handle(agent: &mut Agent, msg: &J) -> Option<J> {
         }
         "ping" => json!({}),
         "tools/list" => {
-            json!({"tools": VERBS.iter().filter(|(n, _, _)| !(agent.read_only && matches!(*n, "hold" | "version" | "model_apply" | "data"))).map(|(name, desc, writes)| json!({
-            "name": format!("ftern_{name}"), "description": desc,
-            "inputSchema": {"type": "object", "additionalProperties": true},
-            "annotations": {"readOnlyHint": !writes, "openWorldHint": false}})).collect::<Vec<_>>()})
+            json!({"tools": VERBS.iter().filter(|(n, _, _)| !(agent.read_only && matches!(*n, "hold" | "version" | "model_apply" | "data"))).map(|(name, desc, writes)| {
+                let input = schema::input_schema(name).unwrap_or_else(|| json!({"type": "object"}));
+                json!({
+                    "name": format!("ftern_{name}"), "description": schema::tool_description(name, desc, &input),
+                    "inputSchema": input,
+                    "annotations": {"readOnlyHint": !writes, "openWorldHint": false}})
+            }).collect::<Vec<_>>()})
         }
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");

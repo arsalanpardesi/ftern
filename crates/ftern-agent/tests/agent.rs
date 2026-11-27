@@ -87,3 +87,19 @@ fn read_only_server_cannot_write() {
     let r = ftern_agent::mcp::handle(&mut a, &msg).unwrap();
     assert_eq!(r["result"]["isError"], false);
 }
+
+/// An agent can edit a model loaded from a template: `model_check` of the loaded model
+/// evaluates on its scratch copy, so `model_apply` accepts it. Every template ships
+/// `functions.tern`; re-storing its sources used to declare each fn twice.
+#[test]
+fn model_check_and_apply_work_on_a_loaded_template() {
+    let (_, _, files) = ftern::templates::TEMPLATES.iter().find(|t| t.0 == "saas").unwrap();
+    let files: Vec<(String, String)> = files.iter().map(|(p, c)| (p.to_string(), c.to_string())).collect();
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(files.clone()).unwrap();
+    let mut a = Agent::new(ws, false);
+    let args = json!({"files": files.iter().map(|(p, c)| json!({"path": p, "content": c})).collect::<Vec<_>>()});
+    let c = a.call("model_check", &args);
+    assert_eq!(c["summary"]["evaluates"], true, "{c}");
+    assert_eq!(a.call("model_apply", &args)["ok"], true);
+}

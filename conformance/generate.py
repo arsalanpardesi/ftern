@@ -419,6 +419,22 @@ case("storage.as_recorded", "Queries read the workspace as recorded at an instan
     q('query Units as_recorded "last tuesday"', ["Budget"], ok=False, code="FTERN_PARSE"),
 ], model="basic")
 
+# Re-applying the loaded model stores its sources once (spec 07: one source_file row per
+# model_hash and path), so the scratch copy model_check evaluates still compiles and
+# model_apply accepts it. It used to read every declaration twice (FTERN_NAME).
+# BASIC without its required input (left blank, it fails model_check's evaluation by design),
+# plus a fn: the declarations the duplicate was first seen on.
+REAPPLY = BASIC.replace("input Required: number over [Product] required\nmeasure UsesRequired: number over [Product] = Required * 2\n", "") \
+    + "fn double(a: number) -> number = a * 2\n"
+assert "Required" not in REAPPLY
+_SAME = [{"path": "model.tern", "content": REAPPLY}]
+case("storage.reapply_same_model", "Re-applying the loaded model keeps one copy of its sources (spec 07).", [
+    {"verb": "model_check", "args": {"files": _SAME}, "expect": {"ok": True, "at": [["/summary/evaluates", True], ["/summary/changed", 0]]}},
+    {"verb": "model_apply", "args": {"files": _SAME}, "expect": {"ok": True}},
+    write("Budget", "Units", {"Product": "Widget", "Time": "2026-01"}, "100"),
+    q("query Units where Product = Product.Widget and Time = @2026-01", ["Budget"], ok=True, at=[["/detail/first_page/0/Units", "100 seat"]]),
+], model_src=REAPPLY)
+
 # A scenario takes its parent's horizon: Upside (parent Budget, FY26) spreads 100.00 over the
 # 12 months of FY26, so January is 8.34 (as for Budget), not 100.00 / 24 months.
 case("eval.scenario_horizon", "A scenario without its own horizon takes its parent's (spec 04 §5).", [

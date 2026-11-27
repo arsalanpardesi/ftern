@@ -13,7 +13,7 @@
   <a href="LICENSE"><img src="assets/badges/license.svg" alt="License: Apache-2.0" /></a>
   <img src="assets/badges/rust.svg" alt="Rust 1.100+" />
   <img src="assets/badges/money.svg" alt="Money: Exact Decimal" />
-  <img src="assets/badges/conformance.svg" alt="Conformance: 47/47 passing" />
+  <img src="assets/badges/conformance.svg" alt="Conformance: 48/48 passing" />
   <img src="assets/badges/surfaces.svg" alt="Surfaces: CLI, MCP, HTTP, Excel" />
   <img src="assets/badges/bindings.svg" alt="Bindings: Python, Node, WASM" />
 </p>
@@ -139,13 +139,43 @@ Every surface calls the exact same `Agent::call(verb, args)` interface, with ide
 
 | Surface | Usage |
 |---|---|
-| **MCP (AI Assistants)** | `ftern --ws plan.ftern mcp --read-only` |
+| **MCP (AI Assistants)** | `ftern --ws plan.ftern mcp --read-only`. Every tool carries its argument schema and a worked example; `ftern_run` lists all 27 operators |
 | **JSON over HTTP(S)** | `ftern --ws plan.ftern serve --http 127.0.0.1:7470 --read-only` (loopback default; `--allow-remote` requires `FTERN_SERVE_TOKEN`) |
-| **Python** (`crates/ftern-py`) | `cd crates/ftern-py && maturin develop` — returns exact `Decimal` amounts and pandas frames |
-| **Node** (`crates/ftern-node`) | `cargo build --release -p ftern-node` — exact string/decimal `Money` values |
+| **Python** (`crates/ftern-py`) | `pip install ftern` (or `cd crates/ftern-py && maturin develop` from a clone). Returns exact `Decimal` amounts and pandas frames |
+| **Node** (`crates/ftern-node`) | Development build from a clone (not on npm yet): see [Node binding](#node-binding-development-build) below. Exact string/decimal `Money` values |
 | **WebAssembly** (`crates/ftern-wasm`) | `cargo build -p ftern-wasm --target wasm32-unknown-unknown --release` — Tern compiler + in-memory engine in the browser |
 | **Rust** (`crates/ftern`) | Embed `ftern::Workspace` directly in Rust applications |
 | **Editor Tooling** (`tooling/`) | `ftern lsp` (diagnostics, hover, completion), `ftern fmt`, Tree-sitter & TextMate grammars |
+
+### Node binding (development build)
+
+The Node binding is not published to npm yet. Build it from a clone; it needs Node 18 or
+later and the Rust toolchain:
+
+```sh
+cargo build --release -p ftern-node
+# Copy the built library next to index.js as ftern.node (the file name differs by OS):
+cp target/release/libftern_node.dylib crates/ftern-node/js/ftern.node   # macOS
+cp target/release/libftern_node.so    crates/ftern-node/js/ftern.node   # Linux
+copy target\release\ftern_node.dll    crates\ftern-node\js\ftern.node    # Windows
+cd crates/ftern-node/js && npm test                                     # the binding's tests
+```
+
+```js
+const ftern = require('./crates/ftern-node/js');   // or `npm install ./crates/ftern-node/js` in your project
+
+(async () => {
+  await ftern.init('model', 'retail');
+  const ws = await ftern.open('plan.ftern');
+  await ws.loadModel('model');
+  const r = await ws.query('query sum(Sales over Region, Category) as S where Time = @2026-01', { versions: ['Budget'] });
+  console.log(String(r.rows[0].S));                  // e.g. "7200000 USD", an exact ftern.Money
+})();
+```
+
+Every method returns a promise. Amounts are `ftern.Money` / `ftern.Quantity` holding the exact
+decimal as a string; a fractional JS number passed as input is refused. To load the library
+from somewhere else, set `FTERN_NATIVE` to its path.
 
 ---
 
@@ -161,7 +191,7 @@ Every surface calls the exact same `Agent::call(verb, args)` interface, with ide
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
-cargo run -p ftern-cli -- conformance       # 47/47 conformance cases
+cargo run -p ftern-cli -- conformance       # 48/48 conformance cases
 node --test addin/test.mjs                  # Excel add-in unit & security tests
 python3 scripts/install_tools.py            # once: install pinned security tools
 python3 scripts/security_scan.py            # cargo-deny, cooldown, gitleaks, code baseline

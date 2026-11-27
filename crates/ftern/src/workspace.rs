@@ -303,7 +303,19 @@ impl Workspace {
                 "INSERT INTO ftern_model.model VALUES (?, ?, make_timestamp(?), ?, true, ?)",
                 &[txt(&hash), txt(&cm.ast.tern_version), DV::BigInt(at), txt(&self.actor), DV::BigInt(seq)],
             )?;
+            // Source files are keyed by the compiled model's hash (spec 07): one row per
+            // (model_hash, path). Loading a model whose hash is already stored, such as
+            // re-applying it, or the scratch copy `model_check` loads, adds no source rows.
+            // Otherwise reload would read every file twice.
+            let stored: BTreeSet<String> = s
+                .rows("SELECT path FROM ftern_model.source_file WHERE model_hash = ?", &[txt(&hash)])?
+                .into_iter()
+                .map(|r| j_str(&r[0]))
+                .collect();
             for (path, content) in &files {
+                if stored.contains(path) {
+                    continue;
+                }
                 s.exec(
                     "INSERT INTO ftern_model.source_file VALUES (?, ?, ?, ?)",
                     &[txt(&hash), txt(path), txt(content), txt(&ftern_store::sha256_hex(content))],

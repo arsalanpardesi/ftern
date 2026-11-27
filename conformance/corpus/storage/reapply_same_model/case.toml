@@ -1,0 +1,3 @@
+id = "storage.reapply_same_model"
+spec = "0.3"
+description = "Re-applying the loaded model keeps one copy of its sources (spec 07)."
