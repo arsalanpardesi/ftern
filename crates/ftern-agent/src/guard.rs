@@ -250,6 +250,18 @@ mod tests {
             "SELECT current_setting('threads')",
             "PRAGMA version",
             "SET threads = 1",
+            // Further file, network, settings and stacking tricks. The guard's verdict on these
+            // must survive a parser upgrade unchanged.
+            "SELECT * FROM read_text('/etc/hosts')",
+            "SELECT * FROM read_parquet('x.parquet')",
+            "SELECT * FROM 'https://example.com/a.csv'",
+            "SELECT 1 /* ; */ ; INSERT INTO ftern.input_cell VALUES (1)",
+            "WITH x AS (SELECT 1) INSERT INTO ftern.input_cell SELECT * FROM x",
+            "SELECT * FROM duckdb_settings()",
+            "DETACH x",
+            "LOAD httpfs",
+            "EXPORT DATABASE '/tmp/x'",
+            "CALL pragma_version()",
         ] {
             assert_eq!(validate_select(bad).unwrap_err().code, Code::Guard, "{bad}");
         }
