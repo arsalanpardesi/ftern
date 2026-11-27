@@ -41,7 +41,7 @@ num-traits = "0.2.19"
 toml = "1.2.1"
 # xlsx (spec 14 §8): pure Rust, MIT / MIT-or-Apache. Pinned to releases past the cooldown.
 calamine = { version = "=0.38.0", default-features = false }
-rust_xlsxwriter = { version = "=0.102.0", default-features = false }
+rust_xlsxwriter = { version = "=0.103.0", default-features = false }
 # Python bindings (spec 14 §2): built into a wheel by maturin.
 pyo3 = { version = "=0.30.1", default-features = false, features = ["macros", "extension-module", "abi3-py39"] }
 pyo3-build-config = { version = "=0.30.1", features = ["resolve-config"] }
