@@ -215,6 +215,22 @@ fn exports_hold_exact_values() {
     assert_eq!(r["identity_ok"], true);
     let g = read_grid(&s, Some("Income statement")).unwrap();
     assert!(g.rows.iter().any(|r| r.first().and_then(|c| c.as_deref()) == Some("NetIncome")));
+    // The format column directs the layout and is not shown.
+    assert!(
+        !g.rows.iter().any(|r| r.iter().any(|c| c.as_deref() == Some("format"))),
+        "no format column in the sheet"
+    );
+    // EbitdaMargin = (336600 - 432000) / 336600 with Core at 10.125 USD/seat: 18 places from
+    // division. Shown as a number rounded to 15 significant digits (so its % format applies);
+    // the exact value stays in the exact sheet.
+    let margin = g
+        .rows
+        .iter()
+        .position(|r| r.first().and_then(|c| c.as_deref()) == Some("EbitdaMargin"))
+        .expect("EbitdaMargin row");
+    assert_eq!(g.cell(margin, 1), Some("-0.283422459893048"));
+    let exact = read_grid(&s, Some(export::EXACT_SHEET)).unwrap();
+    assert!(exact.rows.iter().any(|r| r.get(2).and_then(|c| c.as_deref()) == Some("-0.283422459893048128")));
     assert!(
         g.rows
             .iter()

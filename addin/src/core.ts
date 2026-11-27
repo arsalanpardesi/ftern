@@ -75,7 +75,102 @@ export function formatValueForExcel(raw: unknown): number | string {
   if (digits.length <= 15) {
     return Number(numPart);
   }
+  // An amount (with a currency or unit) past 15 significant digits stays exact text. A
+  // unitless ratio (a margin, a rate) is not money: when only its fraction runs past 15
+  // digits (division gives 18 places), show the nearest number so its number format
+  // applies (excel_addin_spec §4.2). Large unitless integers stay exact text.
+  const unitless = s.slice(numPart.length).trim() === "";
+  const intDigits = numPart.replace(/^-/, "").split(".")[0].replace(/^0+/, "").length;
+  if (unitless && intDigits <= 15) {
+    return Number(numPart);
+  }
   return numPart;
+}
+
+/** How a statement line is laid out in Excel. */
+export type LineKind = "normal" | "subtotal" | "percent" | "ratio";
+
+/**
+ * The layout of one statement row `[line, amount, subtotal, format]`, taken from what ftern
+ * returns, never from the line's name: `format` is `amount`, a metric's declared format
+ * (`percent`), or `number`. Rows without a format column (older servers) fall back to the
+ * value: an amount carries its currency, a ratio is a plain number.
+ */
+export function statementLineKind(row: unknown[]): LineKind {
+  const format = row[3];
+  const isSubtotal = row[2] === true;
+  if (format === "percent") return "percent";
+  if (format === "number") return "ratio";
+  if (format === undefined && row[1] !== null && row[1] !== undefined && /^-?\d+(\.\d+)?$/.test(String(row[1]).trim())) {
+    return "ratio";
+  }
+  return isSubtotal ? "subtotal" : "normal";
+}
+
+/** A month of a monthly fiscal calendar, from a Time member `{key: "2026-02", name: "FY27-01"}`. */
+export interface FiscalPeriod {
+  key: string;
+  fy: string;     // "FY27"
+  fp: number;     // fiscal period 1..12
+}
+
+/** Parse Time members whose labels follow the monthly calendar form `FY<yy>-<pp>`. */
+export function parseFiscalPeriods(members: Array<{ key: string; name: string }>): FiscalPeriod[] {
+  const out: FiscalPeriod[] = [];
+  for (const m of members) {
+    const match = /^(FY\d{2})-(\d{2})$/.exec(String(m.name));
+    if (match) out.push({ key: m.key, fy: match[1], fp: Number(match[2]) });
+  }
+  return out;
+}
+
+export interface StatementColumn {
+  label: string;
+  from: string;
+  to: string;
+  at: string;          // the balance-sheet date: the column's last period
+  version: string | null;  // null: the workspace's default version
+}
+
+/**
+ * The period columns of a statement, from the model's own calendar (no hard-coded years):
+ * - "annual": up to four fiscal years ending with the last year of the version's horizon.
+ *   A year inside the horizon reads the version; an earlier year reads actuals.
+ * - "quarterly": the quarters of the first fiscal year of the version's horizon, then the
+ *   full year (not for a balance sheet, which is a point in time).
+ */
+export function statementColumns(
+  periods: FiscalPeriod[],
+  mode: "annual" | "quarterly",
+  version: { name: string; horizon: [string | null, string | null] },
+  kind: "is" | "bs" | "cf",
+): StatementColumn[] {
+  if (periods.length === 0) return [];
+  const years: string[] = [];
+  for (const p of periods) if (!years.includes(p.fy)) years.push(p.fy);
+  const inYear = (fy: string) => periods.filter((p) => p.fy === fy);
+  const [hFrom, hTo] = version.horizon;
+  const fyOf = (key: string | null) => periods.find((p) => p.key === key)?.fy;
+  const firstFy = fyOf(hFrom) ?? years[0];
+  const lastFy = fyOf(hTo) ?? years[years.length - 1];
+  const span = (ps: FiscalPeriod[]) => ({ from: ps[0].key, to: ps[ps.length - 1].key, at: ps[ps.length - 1].key });
+  if (mode === "quarterly") {
+    const yp = inYear(firstFy);
+    const cols: StatementColumn[] = [];
+    for (let q = 1; q <= 4; q++) {
+      const qp = yp.filter((p) => Math.ceil(p.fp / 3) === q);
+      if (qp.length) cols.push({ label: `${firstFy} Q${q}`, ...span(qp), version: version.name });
+    }
+    if (kind !== "bs" && yp.length) cols.push({ label: `${firstFy} ${version.name}`, ...span(yp), version: version.name });
+    return cols;
+  }
+  const end = years.indexOf(lastFy);
+  const chosen = years.slice(Math.max(0, end - 3), end + 1);
+  const firstIdx = years.indexOf(firstFy);
+  return chosen.map((fy) => {
+    const planned = years.indexOf(fy) >= firstIdx;
+    return { label: `${fy} ${planned ? version.name : "Actual"}`, ...span(inYear(fy)), version: planned ? version.name : null };
+  });
 }
 
 /**
@@ -257,7 +352,7 @@ export interface PivotSpec {
   rowAxis: string;      // "Measures" | dimension/level name (e.g. "Product", "Time")
   colAxis: string;      // dimension/level name (e.g. "Time.fiscal_quarter", "Time", "Product", "Version")
   versions: string[];
-  timeFilter?: string;  // e.g. "@FY27", "@FY27.Q1", or ""
+  timeFilter?: string;  // e.g. "@FY26", "@FY26.Q1", or ""
 }
 
 /**

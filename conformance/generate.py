@@ -266,6 +266,10 @@ case("ledger.statements", "TB balances; BS identity; both cash flow methods = Δ
     run("income_statement_v1", {"book": US, "entity": "US", "from": "2025-01", "to": "2025-02"}, ok=True, summary={"net_income": "270.00 USD"}),
     run("balance_sheet_v1", {"book": US, "entity": "US", "period": "2025-02"}, ok=True, summary={"current_year_earnings": "270.00 USD"}),
 ], model="ledger")
+# cf_class takes one of five values (spec 04 §3). A typo is refused at load instead of
+# landing outside every cash-flow line.
+case("ledger.cf_class_unknown", "An account with an unknown cf_class is refused at load (spec 04 §3).", [],
+     model_src=LEDGER.replace("cf_class: operating", "cf_class: operatng", 1), expect_model_error="FTERN_TAG")
 case("ledger.trial_balance_load", "A TB load reproduces the TB; an unbalanced TB is rejected (spec 08 §3).", [
     {"verb": "data", "args": {"kind": "trial_balance", "book": US, "rows": [
         {"period": "2025-12", "account": "1000", "balance": "100"}, {"period": "2025-12", "account": "4000", "balance": "-100"},
@@ -328,8 +332,20 @@ ts.insert(0, {"verb": "post", "args": {"entries": [je("mgmt", "US", "2026-01", "
 ts += [
     run("plan_postings_v1", {"version": "Fcst", "book": "mgmt"}, ok=True, summary={"identity_ok": True}),
     run("balance_sheet_v1", {"book": "mgmt", "period": "2026-12", "version": "Fcst"}, ok=True, summary={"identity_ok": True}),
-    run("cash_flow_indirect_v1", {"book": "mgmt", "from": "2026-01", "to": "2026-12", "version": "Fcst", "strict": True}, ok=True, summary={"identity_ok": True}),
+    # Cash-flow rows carry the statement columns (10 §2): the computed totals are subtotals.
+    run("cash_flow_indirect_v1", {"book": "mgmt", "from": "2026-01", "to": "2026-12", "version": "Fcst", "strict": True}, ok=True, summary={"identity_ok": True},
+        at=[["/detail/columns", ["line", "amount", "subtotal", "format"]],
+            ["/detail/first_page/3/0", "CashFromOperations"], ["/detail/first_page/3/2", True],
+            ["/detail/first_page/6/0", "NetChangeInCash"], ["/detail/first_page/6/2", True],
+            ["/detail/first_page/0/2", False]]),
     run("cash_forecast_v1", {"book": "mgmt", "from": "2026-04", "to": "2026-12", "version": "Fcst"}, ok=True, summary={"identity_ok": True}),
+    # Each statement row says how it is shown (spec 10 §2): `amount` for a line in the book
+    # currency, a metric's declared format (`metric EbitdaMargin ... format percent`, the sixth
+    # line of the model's IncomeStatement), so a presentation layer never guesses from names.
+    run("income_statement_v1", {"book": "mgmt", "from": "2026-01", "to": "2026-12", "version": "Fcst"}, ok=True, summary={"identity_ok": True},
+        at=[["/detail/columns", ["line", "amount", "subtotal", "format"]], ["/detail/first_page/0/3", "amount"],
+            ["/detail/first_page/2/0", "EBITDA"], ["/detail/first_page/2/2", True],
+            ["/detail/first_page/5/0", "EbitdaMargin"], ["/detail/first_page/5/3", "percent"]]),
 ]
 case("statements.three_statement_plan", "Plan postings make the plan balance sheet balance by construction (spec 10 §4).", ts, model="example:three_statement")
 

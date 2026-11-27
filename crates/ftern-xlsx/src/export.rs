@@ -7,7 +7,7 @@ use crate::import::col_name;
 use ftern::Workspace;
 use ftern_lang::{Ccy, VT};
 use ftern_ops::SVal;
-use ftern_types::{Code, Dec, Error, Result};
+use ftern_types::{Code, Dec, Error, Result, Rounding};
 use rust_xlsxwriter::{DataValidation, Format, FormatBorder, Formula, Workbook, Worksheet, XlsxError};
 use serde_json::{Value as J, json};
 use std::collections::BTreeMap;
@@ -37,6 +37,30 @@ fn as_excel_number(d: &Dec) -> Option<f64> {
         return None;
     }
     d.to_string().parse::<f64>().ok()
+}
+
+/// A unitless ratio (a statement metric such as a margin) is not an amount. Past 15
+/// significant digits (division gives 18 places), it is rounded half-even to 15 for display
+/// (spec 14 §8), so Excel shows a number and the line's format applies. The exact value is
+/// still kept in `_ftern_exact`. A ratio whose integer part alone has more than 15 digits
+/// is not rounded (`None`): it is written as exact text.
+fn excel_ratio(d: &Dec) -> Option<Dec> {
+    if significant_digits(d) <= 15 {
+        return Some(*d);
+    }
+    let s = d.to_string();
+    let s = s.trim_start_matches('-');
+    let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+    let int_digits = int.trim_start_matches('0').len();
+    if int_digits > 15 {
+        return None;
+    }
+    let keep = if int_digits == 0 {
+        frac.len() - frac.trim_start_matches('0').len() + 15
+    } else {
+        15 - int_digits
+    };
+    d.rescale((keep as u8).min(d.scale()), Rounding::HalfEven).ok()
 }
 
 /// A number format for a value type: currency minor units and the unit label.
@@ -77,12 +101,17 @@ impl Writer {
         Ok(Writer { exact, exact_row: 1 })
     }
 
-    /// Write an amount: a number when exact, else text; always recorded exactly.
-    fn amount(&mut self, ws: &mut Worksheet, sheet: &str, r: u32, c: u16, d: &Dec, fmt: &Format) -> Result<()> {
-        match as_excel_number(d) {
+    /// Write a unitless ratio: a number rounded to 15 significant digits (see `excel_ratio`),
+    /// recorded exactly like an amount.
+    fn ratio(&mut self, ws: &mut Worksheet, sheet: &str, r: u32, c: u16, d: &Dec, fmt: &Format) -> Result<()> {
+        match excel_ratio(d).as_ref().and_then(as_excel_number) {
             Some(f) => ws.write_number_with_format(r, c, f, fmt).map_err(x)?,
             None => ws.write_string_with_format(r, c, d.to_string(), fmt).map_err(x)?,
         };
+        self.record(sheet, r, c, d)
+    }
+
+    fn record(&mut self, sheet: &str, r: u32, c: u16, d: &Dec) -> Result<()> {
         self.exact.write_string(self.exact_row, 0, sheet).map_err(x)?;
         self.exact
             .write_string(self.exact_row, 1, format!("{}{}", col_name(c as usize), r + 1))
@@ -90,6 +119,15 @@ impl Writer {
         self.exact.write_string(self.exact_row, 2, d.to_string()).map_err(x)?;
         self.exact_row += 1;
         Ok(())
+    }
+
+    /// Write an amount: a number when exact, else text; always recorded exactly.
+    fn amount(&mut self, ws: &mut Worksheet, sheet: &str, r: u32, c: u16, d: &Dec, fmt: &Format) -> Result<()> {
+        match as_excel_number(d) {
+            Some(f) => ws.write_number_with_format(r, c, f, fmt).map_err(x)?,
+            None => ws.write_string_with_format(r, c, d.to_string(), fmt).map_err(x)?,
+        };
+        self.record(sheet, r, c, d)
     }
 }
 
@@ -160,7 +198,16 @@ pub fn query(ws: &Workspace, text: &str, versions: &[String], path: &Path) -> Re
                 .and_then(|o| o.get(&q.exprs[j]))
                 .and_then(|s| s.as_str())
                 .and_then(|s| s.split_once(' ').map(|p| p.1.to_string()));
+            let unitless = matches!(&ty.vt, VT::Num { ccy: None, unit } if unit.is_none());
             match v {
+                ftern_engine::Val::Num(d) if unitless => w.ratio(
+                    &mut sheet,
+                    "Query",
+                    r,
+                    col,
+                    d,
+                    &Format::new().set_num_format(num_format(&ty.vt, label.as_deref())),
+                )?,
                 ftern_engine::Val::Num(d) => w.amount(
                     &mut sheet,
                     "Query",
@@ -223,17 +270,20 @@ pub fn statement(ws: &mut Workspace, op: &str, args: &J, path: &Path) -> Result<
         ],
     )?;
     let head = Format::new().set_bold().set_border_bottom(FormatBorder::Thin);
-    let shown_cols: Vec<&String> = r.columns.iter().filter(|c| c.as_str() != "subtotal").collect();
+    // `subtotal` and `format` direct the layout; they are not shown as columns.
+    let shown_cols: Vec<&String> = r.columns.iter().filter(|c| !matches!(c.as_str(), "subtotal" | "format")).collect();
     for (i, c) in shown_cols.iter().enumerate() {
         sheet.write_string_with_format(top, i as u16, c.as_str(), &head).map_err(x)?;
     }
     let sub_col = r.columns.iter().position(|c| c == "subtotal");
+    let fmt_col = r.columns.iter().position(|c| c == "format");
     let mut w = Writer::new()?;
     let sheet_name = title.to_string();
     let plain = Format::new();
     for (i, row) in r.rows.iter().enumerate() {
         let rr = top + 1 + i as u32;
         let sub = sub_col.is_some_and(|c| matches!(row.get(c), Some(SVal::Bool(true))));
+        let percent = fmt_col.is_some_and(|c| matches!(row.get(c), Some(SVal::Text(f)) if f == "percent"));
         let text_fmt = if sub {
             Format::new().set_bold().set_border_top(FormatBorder::Thin)
         } else {
@@ -241,7 +291,7 @@ pub fn statement(ws: &mut Workspace, op: &str, args: &J, path: &Path) -> Result<
         };
         let mut c = 0u16;
         for (j, v) in row.iter().enumerate() {
-            if Some(j) == sub_col {
+            if Some(j) == sub_col || Some(j) == fmt_col {
                 continue;
             }
             match v {
@@ -258,7 +308,11 @@ pub fn statement(ws: &mut Workspace, op: &str, args: &J, path: &Path) -> Result<
                     }
                     w.amount(&mut sheet, &sheet_name, rr, c, d, &f)?;
                 }
-                SVal::Num(d) => w.amount(&mut sheet, &sheet_name, rr, c, d, &Format::new())?,
+                // A metric line: a ratio, shown as a percent when the model declares it.
+                SVal::Num(d) => {
+                    let f = Format::new().set_num_format(if percent { "0.0%" } else { "0.00" });
+                    w.ratio(&mut sheet, &sheet_name, rr, c, d, &f)?
+                }
                 SVal::Int(n) => {
                     sheet.write_number(rr, c, *n as i32).map_err(x)?;
                 }
@@ -481,6 +535,20 @@ pub fn input_template(ws: &Workspace, input: &str, version: &str, path: &Path) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ratios_round_to_15_significant_digits_for_display() {
+        let r = |s: &str| excel_ratio(&Dec::parse(s).unwrap()).map(|d| d.to_string());
+        // Values worked out by hand (half-even at the 15th significant digit).
+        assert_eq!(r("0.256410256410256410").as_deref(), Some("0.256410256410256"));
+        assert_eq!(r("0.000123456789012345678").as_deref(), Some("0.000123456789012346"));
+        assert_eq!(r("12.3456789012345678901").as_deref(), Some("12.3456789012346"));
+        assert_eq!(r("-0.283422459893048128").as_deref(), Some("-0.283422459893048"));
+        // Already short enough: unchanged.
+        assert_eq!(r("0.25").as_deref(), Some("0.25"));
+        // An integer part alone past 15 digits is never rounded: it stays exact text.
+        assert_eq!(r("1234567890123456789.5"), None);
+    }
 
     #[test]
     fn exact_numbers_only() {

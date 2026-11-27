@@ -56,8 +56,8 @@
       </div>
       <label for="stmt-horizon">Period Columns</label>
       <select id="stmt-horizon">
-        <option value="4yr">FY24A · FY25A · FY26A · FY27 Forecast (4-Year)</option>
-        <option value="fy27_qtr">FY27 Quarterly (Q1 · Q2 · Q3 · Q4 · Full Year)</option>
+        <option value="annual">Annual: prior actuals + plan (up to 4 fiscal years)</option>
+        <option value="quarterly">Quarterly: plan year Q1 · Q2 · Q3 · Q4 · Full Year</option>
       </select>
     </div>
 
@@ -119,12 +119,8 @@
         <div>
           <label for="pivot-time">Period Filter</label>
           <select id="pivot-time">
-            <option value="@FY27">FY27 (@FY27)</option>
-            <option value="@FY27.Q1">FY27 Q1</option>
-            <option value="@FY27.Q2">FY27 Q2</option>
-            <option value="@FY27.Q3">FY27 Q3</option>
-            <option value="@FY27.Q4">FY27 Q4</option>
-            <option value="">All Periods</option>
+            <!-- Filled from the model's fiscal calendar when the pane connects. -->
+            <option value="">All periods</option>
           </select>
         </div>
         <div>
@@ -175,7 +171,7 @@
         </div>
       </div>
       <label for="write-cell">Cell Coordinates (Dim=Member, comma-separated)</label>
-      <input id="write-cell" type="text" placeholder="Time=@FY27.Q4"/>
+      <input id="write-cell" type="text" placeholder="Time=@FY26.Q4"/>
       <label for="write-reason">Audit Reason</label>
       <input id="write-reason" type="text" placeholder="Q4 AI infrastructure update"/>
       <div class="actions">
@@ -211,7 +207,7 @@
 
     <details class="card">
       <summary class="card-title clickable">Advanced Tern Query</summary>
-      <textarea id="adv-query" rows="3" placeholder="query SubRevenue by Product where Time in @FY27"></textarea>
+      <textarea id="adv-query" rows="3" placeholder="query Revenue by Product where Time in @FY26"></textarea>
       <div class="actions">
         <button id="btn-adv-run" type="button">Insert Query Result</button>
       </div>

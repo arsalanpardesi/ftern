@@ -1,0 +1,4 @@
+id = "ledger.cf_class_unknown"
+spec = "0.3"
+description = "An account with an unknown cf_class is refused at load (spec 04 \u00a73)."
+expect_model_error = "FTERN_TAG"

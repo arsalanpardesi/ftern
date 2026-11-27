@@ -13,7 +13,10 @@ import {
   isFormulaTrigger,
   numberToDecimalString,
   parseCoords,
+  parseFiscalPeriods,
   pivotQueryToMatrix,
+  statementColumns,
+  statementLineKind,
 } from "./dist/core.js";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -131,4 +134,59 @@ test("buildPivotQuery and pivotQueryToMatrix put dates on top and line items as 
     ["NetIncome", 20, 25],
   ]);
   assert.deepEqual(m.rowKinds, ["subtotal", "subtotal"]);
+});
+
+test("formatValueForExcel keeps amounts exact but shows long unitless ratios as numbers", () => {
+  // A margin from division has 18 places: unitless, so a number (its % format applies).
+  assert.equal(formatValueForExcel("0.256410256410256410"), 0.25641025641025641);
+  // Amounts stay exact text past 15 significant digits, as before.
+  assert.equal(formatValueForExcel("0.256410256410256410 USD"), "0.256410256410256410");
+  // A large unitless integer is not a ratio: exact text.
+  assert.equal(formatValueForExcel("1234567890123456789"), "1234567890123456789");
+});
+
+test("statementLineKind formats by ftern's format column and subtotal flag, not by name", () => {
+  assert.equal(statementLineKind(["EbitdaMargin", "0.25", true, "percent"]), "percent");
+  assert.equal(statementLineKind(["DaysSalesOutstanding", "41.2", true, "number"]), "ratio");
+  // A money line whose name says "Margin" is an amount, not a percent.
+  assert.equal(statementLineKind(["GrossMargin", "450000.00 USD", true, "amount"]), "subtotal");
+  // "Liabilities" is not a subtotal just because of its name.
+  assert.equal(statementLineKind(["Liabilities", "0.00 USD", false, "amount"]), "normal");
+  // Older servers without the format column: a plain number is a ratio.
+  assert.equal(statementLineKind(["Margin", "0.25", true]), "ratio");
+  assert.equal(statementLineKind(["NetIncome", "100.00 USD", true]), "subtotal");
+});
+
+test("statementColumns follows the model's calendar, not fixed years", () => {
+  // A February-start fiscal year (FY27 runs 2026-02..2027-01) over three years.
+  const months = [];
+  for (let i = 0; i < 36; i++) {
+    const y = 2025 + Math.floor((i + 1) / 12), m = ((i + 1) % 12) + 1;   // FY26-01 = 2025-02
+    const fy = 26 + Math.floor(i / 12), fp = (i % 12) + 1;
+    months.push({ key: `${y}-${String(m).padStart(2, "0")}`, name: `FY${fy}-${String(fp).padStart(2, "0")}` });
+  }
+  const periods = parseFiscalPeriods(months);
+  assert.equal(periods.length, 36);
+  const fcst = { name: "Fcst", horizon: ["2026-02", "2027-01"] };
+  const annual = statementColumns(periods, "annual", fcst, "is");
+  assert.deepEqual(annual.map((c) => c.label), ["FY26 Actual", "FY27 Fcst"]);
+  assert.deepEqual([annual[1].from, annual[1].to, annual[1].version], ["2026-02", "2027-01", "Fcst"]);
+  assert.equal(annual[0].version, null);
+  const q = statementColumns(periods, "quarterly", fcst, "is");
+  assert.deepEqual(q.map((c) => [c.label, c.from, c.to]), [
+    ["FY27 Q1", "2026-02", "2026-04"], ["FY27 Q2", "2026-05", "2026-07"],
+    ["FY27 Q3", "2026-08", "2026-10"], ["FY27 Q4", "2026-11", "2027-01"], ["FY27 Fcst", "2026-02", "2027-01"],
+  ]);
+  // A balance sheet is a point in time: no full-year column; `at` is each quarter's last month.
+  const bs = statementColumns(periods, "quarterly", fcst, "bs");
+  assert.deepEqual(bs.map((c) => c.at), ["2026-04", "2026-07", "2026-10", "2027-01"]);
+  // A calendar-year model (the saas template: FY26 = 2026) works too.
+  const cal = parseFiscalPeriods(Array.from({ length: 24 }, (_, i) => ({
+    key: `${2026 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`,
+    name: `FY${26 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`,
+  })));
+  const budget = statementColumns(cal, "annual", { name: "Budget", horizon: ["2026-01", "2026-12"] }, "is");
+  assert.deepEqual(budget.map((c) => [c.label, c.from, c.to]), [["FY26 Budget", "2026-01", "2026-12"]]);
+  // A non-monthly calendar yields no columns (the pane says so instead of guessing).
+  assert.deepEqual(statementColumns(parseFiscalPeriods([{ key: "W1", name: "Week 1" }]), "annual", budget[0] && { name: "Budget", horizon: [null, null] }, "is"), []);
 });

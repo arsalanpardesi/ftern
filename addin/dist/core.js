@@ -1,283 +1,383 @@
-// Compiled from addin/src/core.ts (zero runtime npm dependencies).
-
+// Core client, decimal-boundary conversion, formula-injection guard,
+// custom-function batcher, and pending writeback queue.
+/**
+ * Convert an Excel-typed value at the boundary (spec 03 §1, excel_addin_spec §4.2).
+ * Numbers use Number.prototype.toString (ECMAScript shortest round-trip) and are
+ * always sent as decimal strings, never as JSON numbers.
+ */
 export function numberToDecimalString(v) {
-  if (typeof v === "number") {
-    if (!Number.isFinite(v)) {
-      throw new Error("Non-finite number cannot be written to ftern");
-    }
-    return v.toString();
-  }
-  return String(v).trim();
-}
-
-export function formatValueForExcel(raw) {
-  if (raw === null || raw === undefined || raw === "") return "";
-  const s = String(raw).trim();
-  const numPart = s.split(/\s+/)[0];
-  if (!/^-?\d+(\.\d+)?$/.test(numPart)) {
-    return s;
-  }
-  const digits = numPart.replace(/^-/, "").replace(".", "").replace(/^0+/, "").replace(/0+$/, "");
-  if (digits.length <= 15) {
-    return Number(numPart);
-  }
-  return numPart;
-}
-
-export function isFormulaTrigger(text) {
-  return /^[=+\-@\t\r]/.test(text);
-}
-
-export function parseCoords(spec) {
-  const out = {};
-  for (const part of spec.split(",")) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0) {
-      throw new Error(`Invalid coordinate "${trimmed}"; expected Dim=Member`);
-    }
-    out[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
-  }
-  return out;
-}
-
-export class FternClient {
-  constructor(baseUrl = "", fetchImpl = globalThis.fetch.bind(globalThis)) {
-    this.token = null;
-    this.baseUrl = baseUrl.replace(/\/$/, "");
-    this.fetchImpl = fetchImpl;
-  }
-
-  setToken(token) {
-    this.token = token && token.trim() ? token.trim() : null;
-  }
-
-  async call(verb, args = {}) {
-    const headers = { "Content-Type": "application/json" };
-    if (this.token) {
-      headers["Authorization"] = `Bearer ${this.token}`;
-    }
-    const resp = await this.fetchImpl(`${this.baseUrl}/call/${encodeURIComponent(verb)}`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(args),
-    });
-    return await resp.json();
-  }
-
-  async head() {
-    const r = await this.call("head", {});
-    if (!r.ok) throw new Error(r.error?.message ?? "head failed");
-    return {
-      seq: Number(r.seq ?? 0),
-      model_hash: r.model_hash ?? null,
-      at: r.at ?? null,
-    };
-  }
-
-  async tools() {
-    return this.call("tools", {});
-  }
-
-  async orient() {
-    return this.call("orient", {});
-  }
-
-  async query(queryText, versions = [], asRecorded) {
-    const args = { query: queryText, versions, page_rows: 100000 };
-    if (asRecorded && asRecorded.trim()) {
-      args.as_recorded = asRecorded.trim();
-    }
-    return this.call("query", args);
-  }
-
-  async explain(measure, version, cell, depth = 2) {
-    return this.call("explain", { measure, version, cell, depth });
-  }
-}
-
-export class QueryBatcher {
-  constructor(client) {
-    this.client = client;
-    this.cacheSeq = -1;
-    this.cache = new Map();
-  }
-
-  invalidateIfSeqChanged(seq) {
-    if (seq !== this.cacheSeq) {
-      this.cacheSeq = seq;
-      this.cache.clear();
-      return true;
-    }
-    return false;
-  }
-
-  currentSeq() {
-    return this.cacheSeq;
-  }
-
-  cachedQuery(queryText, versions) {
-    const key = JSON.stringify([queryText, versions]);
-    let p = this.cache.get(key);
-    if (!p) {
-      p = this.client.query(queryText, versions);
-      this.cache.set(key, p);
-    }
-    return p;
-  }
-}
-
-export class PendingEditQueue {
-  constructor() {
-    this.edits = [];
-  }
-
-  add(edit) {
-    this.edits.push(edit);
-  }
-
-  list() {
-    return [...this.edits];
-  }
-
-  clear() {
-    this.edits = [];
-  }
-
-  size() {
-    return this.edits.length;
-  }
-
-  async preview(client, reason) {
-    if (this.edits.length === 0) {
-      return { ok: false, error: { code: "FTERN_TYPE", message: "No pending edits to preview" } };
-    }
-    const args = { cells: this.edits, dry_run: true, via: "excel" };
-    if (reason) args.reason = reason;
-    return client.call("write", args);
-  }
-
-  async commit(client, ifSeq, reason) {
-    if (this.edits.length === 0) {
-      return { ok: false, error: { code: "FTERN_TYPE", message: "No pending edits to commit" } };
-    }
-    const args = { cells: this.edits, dry_run: false, if_seq: ifSeq, via: "excel" };
-    if (reason) args.reason = reason;
-    const r = await client.call("write", args);
-    if (r.ok) {
-      this.edits = [];
-    }
-    return r;
-  }
-}
-
-export function buildPivotQuery(spec) {
-  if (!spec.measures || spec.measures.length === 0) {
-    throw new Error("Select at least one measure or input.");
-  }
-  const byDims = [];
-  for (const ax of [spec.rowAxis, spec.colAxis]) {
-    if (ax && ax !== "Measures" && ax !== "Version" && !byDims.includes(ax)) {
-      byDims.push(ax);
-    }
-  }
-  const byClause = byDims.length ? ` by ${byDims.join(", ")}` : "";
-  const whereClause = spec.timeFilter && spec.timeFilter.trim()
-    ? ` where Time in ${spec.timeFilter.trim()}`
-    : "";
-  return `query ${spec.measures.join(", ")}${byClause}${whereClause}`;
-}
-
-export function pivotQueryToMatrix(spec, rows, sheetName = "Sheet1", startRow = 3) {
-  const rowKinds = [];
-  const keyRows = [];
-
-  if (spec.rowAxis === "Measures") {
-    const colKey = spec.colAxis === "Version" ? "version" : spec.colAxis;
-    const colLabels = [];
-    const seenCols = new Set();
-    const multiVer = (spec.versions?.length ?? 0) > 1 && spec.colAxis !== "Version";
-
-    const colIdOf = (r) => {
-      const base = colKey ? String(r[colKey] ?? r.version ?? "Total") : String(r.version ?? "Total");
-      return multiVer ? `${base} (${String(r.version ?? "")})` : base;
-    };
-
-    for (const r of rows) {
-      const cid = colIdOf(r);
-      if (!seenCols.has(cid)) {
-        seenCols.add(cid);
-        colLabels.push(cid);
-      }
-    }
-    const headers = ["Line Item", ...colLabels];
-    const lookup = new Map();
-    for (const r of rows) {
-      lookup.set(colIdOf(r), r);
-    }
-
-    const matrixRows = [];
-    for (let mIdx = 0; mIdx < spec.measures.length; mIdx++) {
-      const m = spec.measures[mIdx];
-      const outRow = [m];
-      for (let cIdx = 0; cIdx < colLabels.length; cIdx++) {
-        const rec = lookup.get(colLabels[cIdx]);
-        const v = rec ? formatValueForExcel(rec[m]) : "";
-        outRow.push(v);
-        if (rec && typeof v === "number") {
-          keyRows.push([
-            `${sheetName}!R${startRow + 1 + mIdx}C${cIdx + 2}`,
-            m,
-            String(rec.version ?? spec.versions?.[0] ?? ""),
-            JSON.stringify(rec),
-          ]);
+    if (typeof v === "number") {
+        if (!Number.isFinite(v)) {
+            throw new Error("Non-finite number cannot be written to ftern");
         }
-      }
-      matrixRows.push(outRow);
-      const isPct = m.endsWith("Pct") || m.endsWith("Rate") || m.endsWith("Margin");
-      const isSub = /^(Total|GrossProfit|OperatingIncome|PretaxIncome|NetIncome|FreeCashFlow|EBITDA)/.test(m);
-      rowKinds.push(isPct ? "percent" : isSub ? "subtotal" : "normal");
+        return v.toString();
+    }
+    return v.trim();
+}
+/**
+ * Parse a display value from ftern (e.g. "1234.56 USD" or "0.2345") for Excel.
+ * Returns a JS number ONLY when the decimal has at most 15 significant digits so
+ * Excel's IEEE-754 double round-trips without precision loss (spec 14 §8, §4.3).
+ * Longer amounts are returned as exact text.
+ */
+export function formatValueForExcel(raw) {
+    if (raw === null || raw === undefined || raw === "")
+        return "";
+    const s = String(raw).trim();
+    const numPart = s.split(/\s+/)[0];
+    if (!/^-?\d+(\.\d+)?$/.test(numPart)) {
+        return s;
+    }
+    const digits = numPart.replace(/^-/, "").replace(".", "").replace(/^0+/, "").replace(/0+$/, "");
+    if (digits.length <= 15) {
+        return Number(numPart);
+    }
+    // An amount (with a currency or unit) past 15 significant digits stays exact text. A
+    // unitless ratio (a margin, a rate) is not money: when only its fraction runs past 15
+    // digits (division gives 18 places), show the nearest number so its number format
+    // applies (excel_addin_spec §4.2). Large unitless integers stay exact text.
+    const unitless = s.slice(numPart.length).trim() === "";
+    const intDigits = numPart.replace(/^-/, "").split(".")[0].replace(/^0+/, "").length;
+    if (unitless && intDigits <= 15) {
+        return Number(numPart);
+    }
+    return numPart;
+}
+/**
+ * The layout of one statement row `[line, amount, subtotal, format]`, taken from what ftern
+ * returns, never from the line's name: `format` is `amount`, a metric's declared format
+ * (`percent`), or `number`. Rows without a format column (older servers) fall back to the
+ * value: an amount carries its currency, a ratio is a plain number.
+ */
+export function statementLineKind(row) {
+    const format = row[3];
+    const isSubtotal = row[2] === true;
+    if (format === "percent")
+        return "percent";
+    if (format === "number")
+        return "ratio";
+    if (format === undefined && row[1] !== null && row[1] !== undefined && /^-?\d+(\.\d+)?$/.test(String(row[1]).trim())) {
+        return "ratio";
+    }
+    return isSubtotal ? "subtotal" : "normal";
+}
+/** Parse Time members whose labels follow the monthly calendar form `FY<yy>-<pp>`. */
+export function parseFiscalPeriods(members) {
+    const out = [];
+    for (const m of members) {
+        const match = /^(FY\d{2})-(\d{2})$/.exec(String(m.name));
+        if (match)
+            out.push({ key: m.key, fy: match[1], fp: Number(match[2]) });
+    }
+    return out;
+}
+/**
+ * The period columns of a statement, from the model's own calendar (no hard-coded years):
+ * - "annual": up to four fiscal years ending with the last year of the version's horizon.
+ *   A year inside the horizon reads the version; an earlier year reads actuals.
+ * - "quarterly": the quarters of the first fiscal year of the version's horizon, then the
+ *   full year (not for a balance sheet, which is a point in time).
+ */
+export function statementColumns(periods, mode, version, kind) {
+    if (periods.length === 0)
+        return [];
+    const years = [];
+    for (const p of periods)
+        if (!years.includes(p.fy))
+            years.push(p.fy);
+    const inYear = (fy) => periods.filter((p) => p.fy === fy);
+    const [hFrom, hTo] = version.horizon;
+    const fyOf = (key) => periods.find((p) => p.key === key)?.fy;
+    const firstFy = fyOf(hFrom) ?? years[0];
+    const lastFy = fyOf(hTo) ?? years[years.length - 1];
+    const span = (ps) => ({ from: ps[0].key, to: ps[ps.length - 1].key, at: ps[ps.length - 1].key });
+    if (mode === "quarterly") {
+        const yp = inYear(firstFy);
+        const cols = [];
+        for (let q = 1; q <= 4; q++) {
+            const qp = yp.filter((p) => Math.ceil(p.fp / 3) === q);
+            if (qp.length)
+                cols.push({ label: `${firstFy} Q${q}`, ...span(qp), version: version.name });
+        }
+        if (kind !== "bs" && yp.length)
+            cols.push({ label: `${firstFy} ${version.name}`, ...span(yp), version: version.name });
+        return cols;
+    }
+    const end = years.indexOf(lastFy);
+    const chosen = years.slice(Math.max(0, end - 3), end + 1);
+    const firstIdx = years.indexOf(firstFy);
+    return chosen.map((fy) => {
+        const planned = years.indexOf(fy) >= firstIdx;
+        return { label: `${fy} ${planned ? version.name : "Actual"}`, ...span(inYear(fy)), version: planned ? version.name : null };
+    });
+}
+/**
+ * Guard against Excel formula injection (excel_addin_spec §7):
+ * Label cells are formatted as text ('@') before writing, and any string starting
+ * with formula-trigger characters is kept strictly as text.
+ */
+export function isFormulaTrigger(text) {
+    return /^[=+\-@\t\r]/.test(text);
+}
+/**
+ * Parse "Dim1=Key1, Dim2=Key2" into a coordinate map.
+ */
+export function parseCoords(spec) {
+    const out = {};
+    for (const part of spec.split(",")) {
+        const trimmed = part.trim();
+        if (!trimmed)
+            continue;
+        const eq = trimmed.indexOf("=");
+        if (eq <= 0) {
+            throw new Error(`Invalid coordinate "${trimmed}"; expected Dim=Member`);
+        }
+        out[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+    }
+    return out;
+}
+/**
+ * Same-origin HTTP/HTTPS client for `ftern serve --addin`.
+ * Bearer token (for `--allow-remote`) is kept in memory only and never persisted.
+ */
+export class FternClient {
+    token = null;
+    fetchImpl;
+    baseUrl;
+    constructor(baseUrl = "", fetchImpl = globalThis.fetch.bind(globalThis)) {
+        this.baseUrl = baseUrl.replace(/\/$/, "");
+        this.fetchImpl = fetchImpl;
+    }
+    setToken(token) {
+        this.token = token && token.trim() ? token.trim() : null;
+    }
+    async call(verb, args = {}) {
+        const headers = { "Content-Type": "application/json" };
+        if (this.token) {
+            headers["Authorization"] = `Bearer ${this.token}`;
+        }
+        const resp = await this.fetchImpl(`${this.baseUrl}/call/${encodeURIComponent(verb)}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(args),
+        });
+        const data = (await resp.json());
+        return data;
+    }
+    async head() {
+        const r = await this.call("head", {});
+        if (!r.ok)
+            throw new Error(r.error?.message ?? "head failed");
+        return {
+            seq: Number(r.seq ?? 0),
+            model_hash: r.model_hash ?? null,
+            at: r.at ?? null,
+        };
+    }
+    async tools() {
+        return this.call("tools", {});
+    }
+    async orient() {
+        return this.call("orient", {});
+    }
+    async query(queryText, versions = [], asRecorded) {
+        const args = { query: queryText, versions, page_rows: 100000 };
+        if (asRecorded && asRecorded.trim()) {
+            args.as_recorded = asRecorded.trim();
+        }
+        return this.call("query", args);
+    }
+    async explain(measure, version, cell, depth = 2) {
+        return this.call("explain", { measure, version, cell, depth });
+    }
+}
+/**
+ * Batches FTERN.VALUE / FTERN.QUERY calls per recalculation tick and caches by audit seq.
+ */
+export class QueryBatcher {
+    client;
+    cacheSeq = -1;
+    cache = new Map();
+    constructor(client) {
+        this.client = client;
+    }
+    invalidateIfSeqChanged(seq) {
+        if (seq !== this.cacheSeq) {
+            this.cacheSeq = seq;
+            this.cache.clear();
+            return true;
+        }
+        return false;
+    }
+    currentSeq() {
+        return this.cacheSeq;
+    }
+    cachedQuery(queryText, versions) {
+        const key = JSON.stringify([queryText, versions]);
+        let p = this.cache.get(key);
+        if (!p) {
+            p = this.client.query(queryText, versions);
+            this.cache.set(key, p);
+        }
+        return p;
+    }
+}
+/**
+ * Holds staged planning edits until Preview (dry_run) or Commit (with if_seq).
+ */
+export class PendingEditQueue {
+    edits = [];
+    add(edit) {
+        this.edits.push(edit);
+    }
+    list() {
+        return [...this.edits];
+    }
+    clear() {
+        this.edits = [];
+    }
+    size() {
+        return this.edits.length;
+    }
+    async preview(client, reason) {
+        if (this.edits.length === 0) {
+            return { ok: false, error: { code: "FTERN_TYPE", message: "No pending edits to preview" } };
+        }
+        return client.call("write", {
+            cells: this.edits,
+            dry_run: true,
+            via: "excel",
+            ...(reason ? { reason } : {}),
+        });
+    }
+    async commit(client, ifSeq, reason) {
+        if (this.edits.length === 0) {
+            return { ok: false, error: { code: "FTERN_TYPE", message: "No pending edits to commit" } };
+        }
+        const r = await client.call("write", {
+            cells: this.edits,
+            dry_run: false,
+            if_seq: ifSeq,
+            via: "excel",
+            ...(reason ? { reason } : {}),
+        });
+        if (r.ok) {
+            this.edits = [];
+        }
+        return r;
+    }
+}
+/**
+ * Build a valid Tern query from a visual PivotSpec (no user-typed query required).
+ */
+export function buildPivotQuery(spec) {
+    if (spec.measures.length === 0) {
+        throw new Error("Select at least one measure or input.");
+    }
+    const byDims = [];
+    for (const ax of [spec.rowAxis, spec.colAxis]) {
+        if (ax && ax !== "Measures" && ax !== "Version" && !byDims.includes(ax)) {
+            byDims.push(ax);
+        }
+    }
+    const byClause = byDims.length ? ` by ${byDims.join(", ")}` : "";
+    const whereClause = spec.timeFilter && spec.timeFilter.trim()
+        ? ` where Time in ${spec.timeFilter.trim()}`
+        : "";
+    return `query ${spec.measures.join(", ")}${byClause}${whereClause}`;
+}
+/**
+ * Pivot flat ftern query rows into a human-readable financial matrix:
+ * - Default (rowAxis="Measures", colAxis="Time.fiscal_quarter"):
+ *   Dates/Periods across TOP columns, Measures/Line items down LEFT rows.
+ * - Cross-tab (rowAxis="Product", colAxis="Time.fiscal_quarter"):
+ *   Products down LEFT rows, Periods across TOP columns.
+ */
+export function pivotQueryToMatrix(spec, rows, sheetName = "Sheet1", startRow = 3) {
+    const rowKinds = [];
+    const keyRows = [];
+    // Case 1: Measures as Rows, Period/Dim/Version as Columns (classic financial layout)
+    if (spec.rowAxis === "Measures") {
+        const colKey = spec.colAxis === "Version" ? "version" : spec.colAxis;
+        const colLabels = [];
+        const seenCols = new Set();
+        const multiVer = spec.versions.length > 1 && spec.colAxis !== "Version";
+        const colIdOf = (r) => {
+            const base = colKey ? String(r[colKey] ?? r.version ?? "Total") : String(r.version ?? "Total");
+            return multiVer ? `${base} (${String(r.version ?? "")})` : base;
+        };
+        for (const r of rows) {
+            const cid = colIdOf(r);
+            if (!seenCols.has(cid)) {
+                seenCols.add(cid);
+                colLabels.push(cid);
+            }
+        }
+        const headers = ["Line Item", ...colLabels];
+        const lookup = new Map();
+        for (const r of rows) {
+            lookup.set(colIdOf(r), r);
+        }
+        const matrixRows = [];
+        for (let mIdx = 0; mIdx < spec.measures.length; mIdx++) {
+            const m = spec.measures[mIdx];
+            const outRow = [m];
+            for (let cIdx = 0; cIdx < colLabels.length; cIdx++) {
+                const rec = lookup.get(colLabels[cIdx]);
+                const v = rec ? formatValueForExcel(rec[m]) : "";
+                outRow.push(v);
+                if (rec && typeof v === "number") {
+                    keyRows.push([
+                        `${sheetName}!R${startRow + 1 + mIdx}C${cIdx + 2}`,
+                        m,
+                        String(rec.version ?? spec.versions[0] ?? ""),
+                        JSON.stringify(rec),
+                    ]);
+                }
+            }
+            matrixRows.push(outRow);
+            const isPct = m.endsWith("Pct") || m.endsWith("Rate") || m.endsWith("Margin");
+            const isSub = /^(Total|GrossProfit|OperatingIncome|PretaxIncome|NetIncome|FreeCashFlow|EBITDA)/.test(m);
+            rowKinds.push(isPct ? "percent" : isSub ? "subtotal" : "normal");
+        }
+        return { headers, rows: matrixRows, rowKinds, keyRows };
+    }
+    // Case 2: Dimension as Rows (e.g. Product), Dimension/Time/Version as Columns
+    const rowField = spec.rowAxis;
+    const colField = spec.colAxis === "Version" ? "version" : spec.colAxis;
+    const measure = spec.measures[0];
+    const rowLabels = [];
+    const colLabels = [];
+    const grid = new Map();
+    for (const r of rows) {
+        const rl = String(r[rowField] ?? "");
+        const cl = colField === "Measures" ? measure : String(r[colField] ?? r.version ?? "Total");
+        if (!rowLabels.includes(rl))
+            rowLabels.push(rl);
+        if (!colLabels.includes(cl))
+            colLabels.push(cl);
+        grid.set(`${rl}\0${cl}`, r);
+    }
+    const headers = [rowField, ...colLabels];
+    const matrixRows = [];
+    for (let rIdx = 0; rIdx < rowLabels.length; rIdx++) {
+        const rl = rowLabels[rIdx];
+        const outRow = [rl];
+        for (let cIdx = 0; cIdx < colLabels.length; cIdx++) {
+            const rec = grid.get(`${rl}\0${colLabels[cIdx]}`);
+            const v = rec ? formatValueForExcel(rec[measure]) : "";
+            outRow.push(v);
+            if (rec && typeof v === "number") {
+                keyRows.push([
+                    `${sheetName}!R${startRow + 1 + rIdx}C${cIdx + 2}`,
+                    measure,
+                    String(rec.version ?? spec.versions[0] ?? ""),
+                    JSON.stringify(rec),
+                ]);
+            }
+        }
+        matrixRows.push(outRow);
+        rowKinds.push("normal");
     }
     return { headers, rows: matrixRows, rowKinds, keyRows };
-  }
-
-  const rowField = spec.rowAxis;
-  const colField = spec.colAxis === "Version" ? "version" : spec.colAxis;
-  const measure = spec.measures[0];
-  const rowLabels = [];
-  const colLabels = [];
-  const grid = new Map();
-
-  for (const r of rows) {
-    const rl = String(r[rowField] ?? "");
-    const cl = colField === "Measures" ? measure : String(r[colField] ?? r.version ?? "Total");
-    if (!rowLabels.includes(rl)) rowLabels.push(rl);
-    if (!colLabels.includes(cl)) colLabels.push(cl);
-    grid.set(`${rl}\0${cl}`, r);
-  }
-
-  const headers = [rowField, ...colLabels];
-  const matrixRows = [];
-  for (let rIdx = 0; rIdx < rowLabels.length; rIdx++) {
-    const rl = rowLabels[rIdx];
-    const outRow = [rl];
-    for (let cIdx = 0; cIdx < colLabels.length; cIdx++) {
-      const rec = grid.get(`${rl}\0${colLabels[cIdx]}`);
-      const v = rec ? formatValueForExcel(rec[measure]) : "";
-      outRow.push(v);
-      if (rec && typeof v === "number") {
-        keyRows.push([
-          `${sheetName}!R${startRow + 1 + rIdx}C${cIdx + 2}`,
-          measure,
-          String(rec.version ?? spec.versions?.[0] ?? ""),
-          JSON.stringify(rec),
-        ]);
-      }
-    }
-    matrixRows.push(outRow);
-    rowKinds.push("normal");
-  }
-  return { headers, rows: matrixRows, rowKinds, keyRows };
 }
-

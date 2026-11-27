@@ -57,6 +57,24 @@ fn every_sector_template_ties() {
             json!({"book": "mgmt", "from": "2026-01", "to": "2026-12", "version": "Budget", "strict": true}),
         );
         assert!(cf.identity_ok, "{t}: cash flow ties to the change in cash");
+        // Statement rows say how they are shown (spec 10 §2): the computed totals are
+        // subtotals, every amount has one scale, and there is no unnamed bucket.
+        assert_eq!(cf.columns, ["line", "amount", "subtotal", "format"], "{t}: cash-flow columns");
+        let sub = |name: &str| {
+            cf.rows
+                .iter()
+                .find(|r| matches!(&r[0], ftern_ops::SVal::Text(n) if n == name))
+                .map(|r| r[2].clone())
+        };
+        assert_eq!(sub("CashFromOperations"), Some(ftern_ops::SVal::Bool(true)), "{t}");
+        assert_eq!(sub("NetChangeInCash"), Some(ftern_ops::SVal::Bool(true)), "{t}");
+        assert!(sub("Other").is_none(), "{t}: no Other line");
+        let cf_scales: std::collections::BTreeSet<u8> = cf
+            .rows
+            .iter()
+            .filter_map(|r| if let ftern_ops::SVal::Money(d, _) = &r[1] { Some(d.scale()) } else { None })
+            .collect();
+        assert_eq!(cf_scales.len(), 1, "{t}: one cash-flow scale, got {cf_scales:?}");
         // Every metric evaluates at year grain.
         let e = ws.engine().unwrap();
         for (n, ni) in &e.model.nodes {

@@ -6,14 +6,19 @@
 // - Bearer tokens are kept in memory only and never stored in workbook settings.
 
 import {
+  FiscalPeriod,
   GridDefinition,
+  LineKind,
   PendingEditQueue,
   PivotSpec,
   buildPivotQuery,
   formatValueForExcel,
   numberToDecimalString,
   parseCoords,
+  parseFiscalPeriods,
   pivotQueryToMatrix,
+  statementColumns,
+  statementLineKind,
 } from "./core.js";
 import { getSharedBatcher, getSharedClient } from "./functions.js";
 
@@ -37,6 +42,10 @@ let currentModel = "ftern";
 let serverReadOnly = true;
 let pollTimer: number | null = null;
 let allNodes: OrientNode[] = [];
+// The model's own calendar and version horizons (from orient and the Time members), so
+// statement columns and period filters never assume particular fiscal years.
+let fiscalPeriods: FiscalPeriod[] = [];
+const versionHorizons = new Map<string, [string | null, string | null]>();
 const selectedFields = new Set<string>();
 const POLL_MS = 5000;
 
@@ -158,7 +167,7 @@ async function writeMatrixToSheet(opts: {
   title: string;
   headers: string[];
   rows: Array<Array<number | string>>;
-  rowKinds: Array<"normal" | "subtotal" | "percent">;
+  rowKinds: LineKind[];
   footnote: string;
   keyRows?: Array<[string, string, string, string]>;
   asTable?: boolean;
@@ -205,7 +214,9 @@ async function writeMatrixToSheet(opts: {
         const kind = opts.rowKinds[rIdx] ?? "normal";
         return r.map((v, cIdx) => {
           if (cIdx === 0 || typeof v === "string") return "@";
-          return kind === "percent" ? "0.0%" : "#,##0;(#,##0);\"-\"";
+          if (kind === "percent") return "0.0%";
+          if (kind === "ratio") return "0.00";
+          return "#,##0;(#,##0);\"-\"";
         });
       });
       dataRange.numberFormat = fmts;
@@ -269,27 +280,23 @@ async function insertStatement(kind: "is" | "bs" | "cf"): Promise<void> {
   const labelMap = { is: "Income Statement (P&L)", bs: "Balance Sheet", cf: "Cash Flow Statement (Indirect)" };
   showOk(`Building ${labelMap[kind]}…`);
 
-  const periods = horizon === "fy27_qtr"
-    ? [
-        { label: "FY27 Q1", from: "2026-02", to: "2026-04", at: "2026-04", ver: version },
-        { label: "FY27 Q2", from: "2026-05", to: "2026-07", at: "2026-07", ver: version },
-        { label: "FY27 Q3", from: "2026-08", to: "2026-10", at: "2026-10", ver: version },
-        { label: "FY27 Q4", from: "2026-11", to: "2027-01", at: "2027-01", ver: version },
-        ...(kind === "bs" ? [] : [{ label: `FY27 ${version}`, from: "2026-02", to: "2027-01", at: "2027-01", ver: version }]),
-      ]
-    : [
-        { label: "FY24 Actual", from: "2023-02", to: "2024-01", at: "2024-01", ver: null },
-        { label: "FY25 Actual", from: "2024-02", to: "2025-01", at: "2025-01", ver: null },
-        { label: "FY26 Actual", from: "2025-02", to: "2026-01", at: "2026-01", ver: null },
-        { label: `FY27 ${version}`, from: "2026-02", to: "2027-01", at: "2027-01", ver: version },
-      ];
+  const periods = statementColumns(
+    fiscalPeriods,
+    horizon === "quarterly" ? "quarterly" : "annual",
+    { name: version, horizon: versionHorizons.get(version) ?? [null, null] },
+    kind,
+  );
+  if (periods.length === 0) {
+    showError("Statements need a monthly calendar (Time members labelled like FY26-01); this model's calendar has none.");
+    return;
+  }
 
   const colResults: Array<{ label: string; rows: any[][]; runId: string; ok: boolean }> = [];
   for (const p of periods) {
     const args: Record<string, unknown> = kind === "bs"
       ? { book, period: p.at }
       : { book, from: p.from, to: p.to, ...(kind === "cf" ? { strict: true } : {}) };
-    if (p.ver) args.version = p.ver;
+    if (p.version) args.version = p.version;
     const res = await client.call("run", { operator: op, args });
     if (!res.ok) {
       showError(`${res.error?.code ?? "FTERN_ERROR"}: ${res.error?.message ?? "statement failed"}`);
@@ -306,29 +313,27 @@ async function insertStatement(kind: "is" | "bs" | "cf"): Promise<void> {
   }
 
   // Merge line names in order across all periods
+  // Line order and layout come from ftern's rows: the subtotal flag and the format column
+  // (amount, percent, number), never from a line's name.
   const lineOrder: string[] = [];
-  const subtotalSet = new Set<string>();
+  const lineKinds = new Map<string, LineKind>();
   const colMaps = colResults.map((c) => {
     const m = new Map<string, number | string>();
     for (const r of c.rows) {
       const name = String(r[0]);
-      const val = formatValueForExcel(r[1]);
       if (!lineOrder.includes(name)) lineOrder.push(name);
-      if (r[2] === true || /^(Total|GrossProfit|OperatingIncome|PretaxIncome|NetIncome|NetChange|Assets|Liabilities|Equity)/i.test(name)) {
-        subtotalSet.add(name);
-      }
-      m.set(name, val);
+      if (!lineKinds.has(name)) lineKinds.set(name, statementLineKind(r));
+      m.set(name, formatValueForExcel(r[1]));
     }
     return m;
   });
 
   const headers = ["Line Item", ...colResults.map((c) => c.label)];
   const matrixRows: Array<Array<number | string>> = [];
-  const rowKinds: Array<"normal" | "subtotal" | "percent"> = [];
+  const rowKinds: LineKind[] = [];
   for (const line of lineOrder) {
     matrixRows.push([line, ...colMaps.map((m) => m.get(line) ?? "")]);
-    const isPct = /Margin|Rate|Pct/i.test(line);
-    rowKinds.push(isPct ? "percent" : subtotalSet.has(line) ? "subtotal" : "normal");
+    rowKinds.push(lineKinds.get(line) ?? "normal");
   }
 
   const head = await client.head();
@@ -503,6 +508,10 @@ async function refreshStatus(): Promise<void> {
       const locked = typeof v === "object" && v.locked;
       return { value: name, label: locked ? `${name} (locked)` : name };
     });
+    versionHorizons.clear();
+    for (const v of versionsRaw) {
+      if (typeof v === "object" && Array.isArray(v.horizon)) versionHorizons.set(v.name, [v.horizon[0] ?? null, v.horizon[1] ?? null]);
+    }
     const fcstOpts = verOpts.filter((v) => v.value !== "Actual");
     populateSelect("stmt-version", fcstOpts.length ? fcstOpts : verOpts);
     populateSelect("pivot-version", verOpts);
@@ -517,6 +526,22 @@ async function refreshStatus(): Promise<void> {
     populateSelect("write-input", inputOpts);
 
     const dims = (orient.dimensions as Array<{ name: string; levels: string[]; time: boolean }>) ?? [];
+    const timeDim = dims.find((d) => d.time)?.name;
+    if (timeDim) {
+      const tm = await client.call("members", { dim: timeDim, limit: 500 });
+      fiscalPeriods = parseFiscalPeriods(((tm.members as Array<{ key: string; name: string }>) ?? []));
+    } else {
+      fiscalPeriods = [];
+    }
+    const timeSel = el("pivot-time") as HTMLSelectElement;
+    const keepTime = timeSel.value;
+    const timeOpts: Array<{ value: string; label: string }> = [{ value: "", label: "All periods" }];
+    for (const fy of Array.from(new Set(fiscalPeriods.map((p) => p.fy)))) {
+      timeOpts.push({ value: `@${fy}`, label: `${fy} (@${fy})` });
+      for (let q = 1; q <= 4; q++) timeOpts.push({ value: `@${fy}.Q${q}`, label: `${fy} Q${q}` });
+    }
+    populateSelect("pivot-time", timeOpts);
+    if (timeOpts.some((o) => o.value === keepTime)) timeSel.value = keepTime;
     const axisOpts: Array<{ value: string; label: string }> = [
       { value: "Measures", label: "Measures (Line Items)" },
       { value: "Time.fiscal_quarter", label: "Time · Fiscal Quarter" },

@@ -62,7 +62,8 @@ impl Selection {
 pub enum LineDef {
     Accounts(Selection, Option<Selection>),
     Subtotal(Expr),
-    Metric(Expr),
+    /// A ratio line and its declared display format (`format percent`), if any.
+    Metric(Expr, Option<String>),
     Measure(String),
 }
 
@@ -83,7 +84,7 @@ impl StatementDef {
                     LineDef::Accounts(Selection::from_call(select)?, except.as_ref().map(Selection::from_call).transpose()?),
                 ),
                 StatementLine::Subtotal { name, expr, .. } => (name.clone(), LineDef::Subtotal(expr.clone())),
-                StatementLine::Metric { name, expr, .. } => (name.clone(), LineDef::Metric(expr.clone())),
+                StatementLine::Metric { name, expr, format, .. } => (name.clone(), LineDef::Metric(expr.clone(), format.clone())),
                 StatementLine::Measure { name, expr, .. } => match &*expr.kind {
                     ExprKind::Ref(m) => (name.clone(), LineDef::Measure(m.clone())),
                     _ => (name.clone(), LineDef::Subtotal(expr.clone())),
@@ -251,7 +252,7 @@ fn compute(
                 }
                 out.push((name.clone(), v, true));
             }
-            LineDef::Metric(e) => out.push((name.clone(), eval_lines(e, &vals)?, true)),
+            LineDef::Metric(e, _) => out.push((name.clone(), eval_lines(e, &vals)?, true)),
             LineDef::Measure(m) => {
                 let v = measure(m)?;
                 if let Some(x) = v {
@@ -272,7 +273,7 @@ fn compute(
     // Present every amount line at the statement's widest scale, so an empty line reads
     // "0.00 USD" beside "108000.00 USD" rather than "0 USD". This only appends zeros: it
     // never rounds. Ratio (`metric`) lines are plain numbers with their own scale.
-    let is_metric = |n: &str| def.lines.iter().any(|(m, d)| m == n && matches!(d, LineDef::Metric(_)));
+    let is_metric = |n: &str| def.lines.iter().any(|(m, d)| m == n && matches!(d, LineDef::Metric(..)));
     let scale = out
         .iter()
         .filter(|(n, _, _)| !is_metric(n))
@@ -292,8 +293,31 @@ fn compute(
 
 /// A line's value: an amount in the book currency, except a `metric` line (a ratio such as a
 /// margin), which is a plain number.
+/// Push cash-flow lines `(name, amount, subtotal)` as statement rows, with the same columns
+/// and presentation scale as the other statements (10 §2): all amounts at the widest scale
+/// among them (appending zeros only).
+fn push_amount_lines(r: &mut RunResult, lines: Vec<(&str, Dec, bool)>, ccy: &str) -> Result<()> {
+    let scale = lines.iter().map(|(_, d, _)| d.scale()).max().unwrap_or(0);
+    for (name, d, sub) in lines {
+        let d = if d.scale() < scale { d.rescale(scale, Rounding::Down)? } else { d };
+        r.row(vec![name.into(), money(d, ccy), SVal::Bool(sub), SVal::Text("amount".into())]);
+    }
+    Ok(())
+}
+
+/// How a line is meant to be shown: `amount` for a line in the book currency; for a `metric`
+/// line its declared format (`percent`), or `number` when it declares none. A presentation
+/// layer formats by this column, never by the line's name.
+fn line_format(def: &StatementDef, name: &str) -> SVal {
+    match def.lines.iter().find(|(n, _)| n == name).map(|(_, d)| d) {
+        Some(LineDef::Metric(_, Some(f))) => SVal::Text(f.clone()),
+        Some(LineDef::Metric(_, None)) => SVal::Text("number".into()),
+        _ => SVal::Text("amount".into()),
+    }
+}
+
 fn line_value(def: &StatementDef, name: &str, v: Option<Dec>, ccy: &str) -> SVal {
-    let metric = def.lines.iter().any(|(n, d)| n == name && matches!(d, LineDef::Metric(_)));
+    let metric = def.lines.iter().any(|(n, d)| n == name && matches!(d, LineDef::Metric(..)));
     match v {
         None => SVal::Null,
         Some(d) if metric => SVal::Num(d),
@@ -327,9 +351,9 @@ pub fn income_statement(
     let c = ccy(l, sc.book);
     let pres = presentation(l, sc, from, to, &[EntryType::Close])?;
     let lines = compute(def, l, sc, &pres, measure)?;
-    let mut r = RunResult::new("income_statement", &["line", "amount", "subtotal"]);
+    let mut r = RunResult::new("income_statement", &["line", "amount", "subtotal", "format"]);
     for (n, v, s) in &lines {
-        r.row(vec![n.as_str().into(), line_value(def, n, *v, &c), SVal::Bool(*s)]);
+        r.row(vec![n.as_str().into(), line_value(def, n, *v, &c), SVal::Bool(*s), line_format(def, n)]);
     }
     for (k, v) in &pres {
         r.lineage.push(LineageRow::operand(k, "journal_line", &format!("{}/{k}", sc.book), *v, &c));
@@ -386,12 +410,17 @@ pub fn balance_sheet(l: &Ledger, def: &StatementDef, sc: &Scope, at: usize, meas
         presented.insert(k.clone(), v);
     }
     let lines = compute(def, l, sc, &presented, measure)?;
-    let mut r = RunResult::new("balance_sheet", &["line", "amount", "subtotal"]);
+    let mut r = RunResult::new("balance_sheet", &["line", "amount", "subtotal", "format"]);
     for (n, v, s) in &lines {
-        r.row(vec![n.as_str().into(), line_value(def, n, *v, &c), SVal::Bool(*s)]);
+        r.row(vec![n.as_str().into(), line_value(def, n, *v, &c), SVal::Bool(*s), line_format(def, n)]);
     }
     if cye_acct.is_none() {
-        r.row(vec!["UnclosedEarnings".into(), money(unclosed, &c), SVal::Bool(false)]);
+        r.row(vec![
+            "UnclosedEarnings".into(),
+            money(unclosed, &c),
+            SVal::Bool(false),
+            SVal::Text("amount".into()),
+        ]);
     }
     let rhs = li.add(&eq)?.add(&unclosed)?;
     r.set("assets", money(a, &c));
@@ -486,7 +515,7 @@ pub fn cash_flow_indirect(l: &Ledger, sc: &Scope, from: usize, to: usize, strict
     let mut ni = Dec::ZERO;
     let mut classes: BTreeMap<String, Dec> = BTreeMap::new();
     let mut dcash = Dec::ZERO;
-    let mut r = RunResult::new("cash_flow_indirect", &["line", "amount"]);
+    let mut r = RunResult::new("cash_flow_indirect", &["line", "amount", "subtotal", "format"]);
     for (k, b) in &bal {
         let a = l.account(sc.book, k)?;
         if a.ty.is_is() {
@@ -508,25 +537,25 @@ pub fn cash_flow_indirect(l: &Ledger, sc: &Scope, from: usize, to: usize, strict
     }
     let get = |k: &str| classes.get(k).copied().unwrap_or(Dec::ZERO);
     let cfo = ni.add(&get("non_cash"))?.add(&get("operating"))?;
+    // Model load admits only these cf_classes (spec 04 §3), so every movement lands on a
+    // named line. Anything else would show as the identity break below, never as a bucket.
     let total = cfo.add(&get("investing"))?.add(&get("financing"))?;
-    let other: Dec = classes
-        .iter()
-        .filter(|(k, _)| !matches!(k.as_str(), "non_cash" | "operating" | "investing" | "financing"))
-        .try_fold(Dec::ZERO, |s, (_, v)| s.add(v))?;
-    let total = total.add(&other)?;
-    r.row(vec!["NetIncome".into(), money(ni, &c)]);
-    r.row(vec!["NonCashAdjustments".into(), money(get("non_cash"), &c)]);
-    r.row(vec!["WorkingCapital".into(), money(get("operating"), &c)]);
-    r.row(vec!["CashFromOperations".into(), money(cfo, &c)]);
-    r.row(vec!["CashFromInvesting".into(), money(get("investing"), &c)]);
-    r.row(vec!["CashFromFinancing".into(), money(get("financing"), &c)]);
-    if !other.is_zero() {
-        r.row(vec!["Other".into(), money(other, &c)]);
-    }
-    r.row(vec!["NetChangeInCash".into(), money(total, &c)]);
     let unexplained = dcash.sub(&total)?;
+    let mut lines = vec![
+        ("NetIncome", ni, false),
+        ("NonCashAdjustments", get("non_cash"), false),
+        ("WorkingCapital", get("operating"), false),
+        ("CashFromOperations", cfo, true),
+        ("CashFromInvesting", get("investing"), false),
+        ("CashFromFinancing", get("financing"), false),
+        ("NetChangeInCash", total, true),
+    ];
     if !unexplained.is_zero() {
-        r.row(vec!["Unexplained".into(), money(unexplained, &c)]);
+        // A break is shown, never plugged (10 §2).
+        lines.push(("Unexplained", unexplained, false));
+    }
+    push_amount_lines(&mut r, lines, &c)?;
+    if !unexplained.is_zero() {
         r.status = Status::Break;
         r.identity_ok = false;
         if strict {
@@ -553,7 +582,7 @@ pub fn cash_flow_direct(l: &Ledger, sc: &Scope, from: usize, to: usize) -> Resul
     }
     let mut groups: BTreeMap<String, Dec> = BTreeMap::new();
     let mut dcash = Dec::ZERO;
-    let mut r = RunResult::new("cash_flow_direct", &["line", "amount"]);
+    let mut r = RunResult::new("cash_flow_direct", &["line", "amount", "subtotal", "format"]);
     for e in l.select(sc.book, sc.entity, from, to, sc.as_recorded, sc.plan) {
         if e.entry_type == EntryType::Close || !e.lines.iter().any(|x| cash.contains(&x.account)) {
             continue;
@@ -578,10 +607,9 @@ pub fn cash_flow_direct(l: &Ledger, sc: &Scope, from: usize, to: usize) -> Resul
         }
     }
     let total = sum(groups.values().copied())?;
-    for (k, v) in &groups {
-        r.row(vec![k.as_str().into(), money(*v, &c)]);
-    }
-    r.row(vec!["NetChangeInCash".into(), money(total, &c)]);
+    let mut lines: Vec<(&str, Dec, bool)> = groups.iter().map(|(k, v)| (k.as_str(), *v, false)).collect();
+    lines.push(("NetChangeInCash", total, true));
+    push_amount_lines(&mut r, lines, &c)?;
     if total != dcash {
         return Err(identity("cash_flow_direct_v1", "direct cash flow = change in cash", &total, &dcash));
     }

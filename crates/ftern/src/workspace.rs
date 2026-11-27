@@ -437,6 +437,14 @@ impl Workspace {
                         ),
                     ));
                 }
+                // Only the classes the cash flow statement places (spec 04 §3). An unknown one,
+                // such as a typo, would otherwise fall outside every cash-flow line.
+                if !cf.is_empty() && !matches!(cf.as_str(), "operating" | "investing" | "financing" | "cash" | "non_cash") {
+                    return Err(Error::new(
+                        Code::Tag,
+                        format!("account {} has cf_class `{cf}`; use operating, investing, financing, cash or non_cash", m.key),
+                    ));
+                }
                 for bk in books.keys() {
                     if !only.is_empty() && &only != bk {
                         continue;
