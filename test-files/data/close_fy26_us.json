@@ -1,0 +1,65 @@
+[
+  {
+    "book": "US.mgmt",
+    "entity": "US",
+    "period": "2026-01",
+    "type": "close",
+    "date": "2026-01-31",
+    "currency": "USD",
+    "description": "FY26 year-end close for US",
+    "lines": [
+      {
+        "account": "4010",
+        "debit": "31050847932.23"
+      },
+      {
+        "account": "4020",
+        "debit": "1845684068.15"
+      },
+      {
+        "account": "4900",
+        "debit": "1056176291.62"
+      },
+      {
+        "account": "5010",
+        "credit": "4347118710.52"
+      },
+      {
+        "account": "5020",
+        "credit": "1513460935.89"
+      },
+      {
+        "account": "6100",
+        "credit": "4605514480.04"
+      },
+      {
+        "account": "6200",
+        "credit": "12063747907.58"
+      },
+      {
+        "account": "6300",
+        "credit": "2498274580.04"
+      },
+      {
+        "account": "6400",
+        "credit": "1020788279.45"
+      },
+      {
+        "account": "6410",
+        "credit": "1500000000.00"
+      },
+      {
+        "account": "7000",
+        "credit": "315000000.00"
+      },
+      {
+        "account": "7500",
+        "credit": "1217760679.69"
+      },
+      {
+        "account": "3100",
+        "credit": "4871042718.79"
+      }
+    ]
+  }
+]

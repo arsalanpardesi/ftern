@@ -1,0 +1,123 @@
+[
+  {
+    "id": "c1",
+    "customer": "ApexBank",
+    "product": "SalesCloud",
+    "valid_from": "2024-02-01",
+    "valid_to": "2025-02-01",
+    "qty": "5000",
+    "price": "1200.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c1_exp",
+    "customer": "ApexBank",
+    "product": "SalesCloud",
+    "valid_from": "2025-02-01",
+    "valid_to": "2026-02-01",
+    "qty": "6200",
+    "price": "1200.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c2",
+    "customer": "GlobalMed",
+    "product": "ServiceCloud",
+    "valid_from": "2024-02-01",
+    "valid_to": "2026-02-01",
+    "qty": "4000",
+    "price": "1140.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c2_add",
+    "customer": "GlobalMed",
+    "product": "PlatformCloud",
+    "valid_from": "2025-06-01",
+    "valid_to": "2026-06-01",
+    "qty": "1500",
+    "price": "1020.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c3",
+    "customer": "RetailCorp",
+    "product": "MarketingCloud",
+    "valid_from": "2024-02-01",
+    "valid_to": "2025-02-01",
+    "qty": "3000",
+    "price": "1440.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c3_con",
+    "customer": "RetailCorp",
+    "product": "MarketingCloud",
+    "valid_from": "2025-02-01",
+    "valid_to": "2026-02-01",
+    "qty": "2400",
+    "price": "1440.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c4",
+    "customer": "LegacyTelco",
+    "product": "SalesCloud",
+    "valid_from": "2024-02-01",
+    "valid_to": "2025-08-01",
+    "qty": "1800",
+    "price": "1200.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c5",
+    "customer": "AeroDynamics",
+    "product": "PlatformCloud",
+    "valid_from": "2025-04-01",
+    "valid_to": "2026-04-01",
+    "qty": "4500",
+    "price": "1020.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c6",
+    "customer": "EuroAuto",
+    "product": "SalesCloud",
+    "valid_from": "2025-05-01",
+    "valid_to": "2026-05-01",
+    "qty": "3200",
+    "price": "1100.00",
+    "currency": "EUR",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c7_old",
+    "customer": "PacificLogistics",
+    "product": "ServiceCloud",
+    "valid_from": "2024-02-01",
+    "valid_to": "2024-11-01",
+    "qty": "1200",
+    "price": "1140.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  },
+  {
+    "id": "c7_new",
+    "customer": "PacificLogistics",
+    "product": "ServiceCloud",
+    "valid_from": "2025-09-01",
+    "valid_to": "2026-09-01",
+    "qty": "1600",
+    "price": "1140.00",
+    "currency": "USD",
+    "billing_frequency": "annual"
+  }
+]

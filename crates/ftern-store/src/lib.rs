@@ -368,6 +368,38 @@ impl Store {
         Ok(())
     }
 
+    /// Current audit head: `(seq, timestamp_us)`. Returns `(0, None)` on an empty log.
+    pub fn audit_head(&self) -> Result<(i64, Option<i64>)> {
+        let rows = self.rows("SELECT seq, epoch_us(\"at\") FROM ftern_audit.event ORDER BY seq DESC LIMIT 1", &[])?;
+        match rows.first() {
+            Some(r) => Ok((r[0].as_i64().unwrap_or(0), r[1].as_i64())),
+            None => Ok((0, None)),
+        }
+    }
+
+    /// True if any `model_apply` or `write_input` event touching one of `(input, version)`
+    /// has landed strictly after `if_seq` (optimistic concurrency, excel_addin_spec §4.2/§5).
+    pub fn has_input_writes_since(&self, if_seq: i64, targets: &[(String, String)]) -> Result<bool> {
+        let model_changed = self.rows(
+            "SELECT 1 FROM ftern_audit.event WHERE action = 'model_apply' AND seq > ? LIMIT 1",
+            &[DV::BigInt(if_seq)],
+        )?;
+        if !model_changed.is_empty() {
+            return Ok(true);
+        }
+        for (input, version) in targets {
+            let hit = self.rows(
+                "SELECT 1 FROM ftern_audit.event e JOIN ftern.input_cell c ON c.batch_id = e.target \
+                 WHERE e.action = 'write_input' AND e.seq > ? AND c.input = ? AND (c.version = ? OR c.version = '*') LIMIT 1",
+                &[DV::BigInt(if_seq), DV::Text(input.clone()), DV::Text(version.clone())],
+            )?;
+            if !hit.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Walk the chain and recompute every hash. Row hashes for journal entries and input
     /// batches are recomputed from the tables.
     pub fn verify(&self) -> Result<usize> {

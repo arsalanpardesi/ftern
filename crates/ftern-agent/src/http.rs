@@ -19,10 +19,14 @@
 //! - Request heads are capped at 16 KiB and bodies at 8 MiB; sockets time out after 30 s.
 //! - One request at a time: writes are serialized (the v1 concurrency story).
 
-use crate::{Agent, mcp};
+use crate::{Agent, addin, mcp};
+use rustls::ServerConfig;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::{Value as J, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const MAX_HEAD: usize = 16 * 1024;
@@ -35,6 +39,28 @@ pub struct HttpConfig {
     pub token: Option<String>,
     /// The server is bound to a loopback address (the Host check applies).
     pub loopback: bool,
+    /// Serve the embedded Excel add-in static bundle at `/addin/*` (excel_addin_spec §3).
+    pub addin: bool,
+}
+
+/// One HTTP response (JSON or embedded static asset).
+#[derive(Clone, Debug)]
+pub struct Response {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+    pub csp: Option<&'static str>,
+}
+
+impl Response {
+    fn json(status: u16, value: &J) -> Response {
+        Response {
+            status,
+            content_type: "application/json",
+            body: value.to_string().into_bytes(),
+            csp: None,
+        }
+    }
 }
 
 /// One parsed request.
@@ -96,41 +122,58 @@ fn loopback_origin(o: &str) -> bool {
     rest.is_some_and(|r| loopback_host(r.split('/').next().unwrap_or("")))
 }
 
-/// Route one request. Pure apart from the agent call, so it is tested without sockets.
-pub fn handle(agent: &mut Agent, cfg: &HttpConfig, req: &Request) -> (u16, J) {
-    if let Some(t) = &cfg.token {
-        let given = req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
-        if !ct_eq(given.as_bytes(), t.as_bytes()) {
-            return (
-                401,
-                json!({"ok": false, "error": {"code": "FTERN_GUARD", "message": "missing or wrong bearer token"}}),
-            );
-        }
-    }
+/// Route one request to a full HTTP response (JSON or static `/addin/*` asset).
+pub fn handle_response(agent: &mut Agent, cfg: &HttpConfig, req: &Request) -> Response {
+    let path = req.path.split('?').next().unwrap_or("");
     if cfg.loopback && !req.header("host").is_some_and(loopback_host) {
-        return (
+        return Response::json(
             403,
-            json!({"ok": false, "error": {"code": "FTERN_GUARD", "message": "the Host header must name a loopback host"}}),
+            &json!({"ok": false, "error": {"code": "FTERN_GUARD", "message": "the Host header must name a loopback host"}}),
         );
     }
     if let Some(o) = req.header("origin")
         && !loopback_origin(o)
     {
-        return (
+        return Response::json(
             403,
-            json!({"ok": false, "error": {"code": "FTERN_GUARD", "message": "cross-origin requests are refused"}}),
+            &json!({"ok": false, "error": {"code": "FTERN_GUARD", "message": "cross-origin requests are refused"}}),
         );
     }
-    let path = req.path.split('?').next().unwrap_or("");
-    match (req.method.as_str(), path) {
+    // Static add-in bundle: GET only, embedded at build time, strict CSP, no extra privilege (§7).
+    // Served before bearer-token check so the browser/Office can load the task pane HTML/JS and
+    // prompt the user for the session token in memory when `--allow-remote` is used.
+    if cfg.addin && (path == "/addin" || path.starts_with("/addin/")) {
+        if req.method != "GET" {
+            return Response::json(405, &json!({"ok": false, "error": {"code": "FTERN_NAME", "message": "method not allowed"}}));
+        }
+        return match addin::get(path) {
+            Some((ct, bytes)) => Response {
+                status: 200,
+                content_type: ct,
+                body: bytes.to_vec(),
+                csp: Some(addin::CSP),
+            },
+            None => Response::json(404, &json!({"ok": false, "error": {"code": "FTERN_NAME", "message": "no such route"}})),
+        };
+    }
+    if let Some(t) = &cfg.token {
+        let given = req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+        if !ct_eq(given.as_bytes(), t.as_bytes()) {
+            return Response::json(
+                401,
+                &json!({"ok": false, "error": {"code": "FTERN_GUARD", "message": "missing or wrong bearer token"}}),
+            );
+        }
+    }
+    let (status, body) = match (req.method.as_str(), path) {
         ("GET", "/health") => (200, json!({"ok": true, "server": "ftern", "read_only": agent.read_only})),
         ("GET", "/tools") => (200, agent.call("tools", &json!({}))),
         ("POST", p) if p == "/mcp" || p.starts_with("/call/") => {
             let ct = req.header("content-type").unwrap_or("").to_ascii_lowercase();
             if !ct.starts_with("application/json") {
-                return (
+                return Response::json(
                     415,
-                    json!({"ok": false, "error": {"code": "FTERN_GUARD", "message": "POST bodies must be Content-Type: application/json"}}),
+                    &json!({"ok": false, "error": {"code": "FTERN_GUARD", "message": "POST bodies must be Content-Type: application/json"}}),
                 );
             }
             let body: J = if req.body.is_empty() {
@@ -139,9 +182,9 @@ pub fn handle(agent: &mut Agent, cfg: &HttpConfig, req: &Request) -> (u16, J) {
                 match serde_json::from_slice(&req.body) {
                     Ok(v) => v,
                     Err(_) => {
-                        return (
+                        return Response::json(
                             400,
-                            json!({"ok": false, "error": {"code": "FTERN_PARSE", "message": "the body is not valid JSON"}}),
+                            &json!({"ok": false, "error": {"code": "FTERN_PARSE", "message": "the body is not valid JSON"}}),
                         );
                     }
                 }
@@ -154,12 +197,12 @@ pub fn handle(agent: &mut Agent, cfg: &HttpConfig, req: &Request) -> (u16, J) {
                     }
                     m => mcp::handle(agent, m).unwrap_or(J::Null),
                 };
-                return (200, reply);
+                return Response::json(200, &reply);
             }
             if !body.is_object() {
-                return (
+                return Response::json(
                     400,
-                    json!({"ok": false, "error": {"code": "FTERN_TYPE", "message": "the body must be a JSON object of verb arguments"}}),
+                    &json!({"ok": false, "error": {"code": "FTERN_TYPE", "message": "the body must be a JSON object of verb arguments"}}),
                 );
             }
             let verb = &p["/call/".len()..];
@@ -169,7 +212,15 @@ pub fn handle(agent: &mut Agent, cfg: &HttpConfig, req: &Request) -> (u16, J) {
         }
         ("GET" | "POST", _) => (404, json!({"ok": false, "error": {"code": "FTERN_NAME", "message": "no such route"}})),
         _ => (405, json!({"ok": false, "error": {"code": "FTERN_NAME", "message": "method not allowed"}})),
-    }
+    };
+    Response::json(status, &body)
+}
+
+/// Route one JSON request. Pure apart from the agent call, so it is tested without sockets.
+pub fn handle(agent: &mut Agent, cfg: &HttpConfig, req: &Request) -> (u16, J) {
+    let resp = handle_response(agent, cfg, req);
+    let body = serde_json::from_slice(&resp.body).unwrap_or(J::Null);
+    (resp.status, body)
 }
 
 /// Read one request from a stream, enforcing the size limits.
@@ -249,29 +300,78 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn respond(stream: &mut TcpStream, status: u16, body: &J) {
-    let text = body.to_string();
+fn write_response(stream: &mut impl Write, resp: &Response) {
+    let csp_line = match resp.csp {
+        Some(c) => format!("Content-Security-Policy: {c}\r\n"),
+        None => String::new(),
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{text}",
-        reason(status),
-        text.len()
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{csp_line}Connection: close\r\n\r\n",
+        resp.status,
+        reason(resp.status),
+        resp.content_type,
+        resp.body.len(),
     );
+    let _ = stream.write_all(&resp.body);
     let _ = stream.flush();
 }
 
-/// Serve until the process is stopped.
+fn serve_one(agent: &mut Agent, stream: &mut (impl Read + Write), cfg: &HttpConfig) {
+    match read_request(stream) {
+        Ok(req) => {
+            let resp = handle_response(agent, cfg, &req);
+            write_response(stream, &resp);
+        }
+        Err((status, msg)) => {
+            let resp = Response::json(status, &json!({"ok": false, "error": {"code": "FTERN_PARSE", "message": msg}}));
+            write_response(stream, &resp);
+        }
+    }
+}
+
+/// Load a PEM certificate chain and private key into a rustls `ServerConfig`
+/// (`FTERN_ADDIN_TLS_CERT` and `FTERN_ADDIN_TLS_KEY`, excel_addin_spec §3).
+pub fn load_tls_config(cert_path: &str, key_path: &str) -> Result<Arc<ServerConfig>, String> {
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
+        .map_err(|e| format!("cannot read TLS certificate {cert_path}: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("invalid PEM certificate in {cert_path}: {e}"))?;
+    if certs.is_empty() {
+        return Err(format!("no certificates found in {cert_path}"));
+    }
+    let key = PrivateKeyDer::from_pem_file(key_path).map_err(|e| format!("cannot read TLS private key {key_path}: {e}"))?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("TLS protocol config error: {e}"))?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| format!("TLS certificate/key mismatch: {e}"))?;
+    Ok(Arc::new(cfg))
+}
+
+/// Serve plain HTTP until the process is stopped.
 pub fn serve(agent: &mut Agent, listener: TcpListener, cfg: &HttpConfig) {
     for conn in listener.incoming() {
         let Ok(mut stream) = conn else { continue };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-        match read_request(&mut stream) {
-            Ok(req) => {
-                let (status, body) = handle(agent, cfg, &req);
-                respond(&mut stream, status, &body);
-            }
-            Err((status, msg)) => respond(&mut stream, status, &json!({"ok": false, "error": {"code": "FTERN_PARSE", "message": msg}})),
-        }
+        serve_one(agent, &mut stream, cfg);
+    }
+}
+
+/// Serve HTTPS (TLS via rustls) until the process is stopped.
+pub fn serve_tls(agent: &mut Agent, listener: TcpListener, cfg: &HttpConfig, tls: Arc<ServerConfig>) {
+    for conn in listener.incoming() {
+        let Ok(mut tcp) = conn else { continue };
+        // Short read timeout so idle browser preconnect sockets cannot stall the loop.
+        let _ = tcp.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
+        let Ok(mut server_conn) = rustls::ServerConnection::new(Arc::clone(&tls)) else {
+            continue;
+        };
+        let mut tls_stream = rustls::Stream::new(&mut server_conn, &mut tcp);
+        serve_one(agent, &mut tls_stream, cfg);
     }
 }

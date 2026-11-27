@@ -1,0 +1,4 @@
+id = "planning.head"
+spec = "0.3"
+description = "head returns current audit sequence number and advances on writes (excel_addin_spec \u00a75)."
+model = "../../../models/basic"

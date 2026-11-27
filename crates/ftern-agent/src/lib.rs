@@ -2,6 +2,7 @@
 //! the CLI and the conformance corpus. Every reply is an envelope: summary first, paged
 //! detail, citations, and structured errors with a fix (spec 16).
 
+pub mod addin;
 pub mod conformance;
 pub mod guard;
 pub mod http;
@@ -48,6 +49,7 @@ pub const VERBS: &[(&str, &str, bool)] = &[
     ),
     ("sql", "One guarded read-only SELECT.", false),
     ("verify", "Recompute the audit chain and row hashes.", false),
+    ("head", "Current audit sequence number, model hash and timestamp.", false),
     ("tools", "This catalog.", false),
 ];
 
@@ -153,6 +155,10 @@ impl Agent {
 
     fn dispatch(&mut self, verb: &str, a: &J) -> Result<J> {
         match verb {
+            "head" => {
+                let (seq, model_hash, at) = self.ws.head()?;
+                Ok(json!({"seq": seq, "model_hash": model_hash, "at": at}))
+            }
             "tools" => Ok(json!({
                 "verbs": VERBS.iter().map(|(n, d, w)| json!({"name": n, "description": d, "writes": w})).collect::<Vec<_>>(),
                 "operators": OPERATORS.iter().map(|(n, id, ex)| json!({"name": n, "identity": id, "example": serde_json::from_str::<J>(ex).unwrap_or(J::Null)})).collect::<Vec<_>>(),
@@ -240,43 +246,103 @@ impl Agent {
             }
             "lineage" => Ok(json!({"rows": self.ws.lineage_of(s(a, "run_id")?, so(a, "key"))?})),
             "write" => {
-                let mode = match so(a, "mode").unwrap_or("set") {
-                    "set" => WriteMode::Set,
-                    "spread" => WriteMode::Spread,
-                    "adjust" => WriteMode::Adjust,
-                    "clear" => WriteMode::Clear,
-                    "breakback" => WriteMode::Breakback,
-                    m => return Err(Error::new(Code::Type, format!("unknown write mode {m}"))),
+                let parse_mode = |m: &str| -> Result<WriteMode> {
+                    match m {
+                        "set" => Ok(WriteMode::Set),
+                        "spread" => Ok(WriteMode::Spread),
+                        "adjust" => Ok(WriteMode::Adjust),
+                        "clear" => Ok(WriteMode::Clear),
+                        "breakback" => Ok(WriteMode::Breakback),
+                        x => Err(Error::new(Code::Type, format!("unknown write mode {x}"))),
+                    }
                 };
-                let by = match so(a, "by").unwrap_or("even") {
-                    "even" => SpreadBy::Even,
-                    "days" => SpreadBy::Days,
-                    "current" => SpreadBy::Current,
-                    x if x.starts_with("version:") => SpreadBy::Version(x[8..].to_string()),
-                    x if x.starts_with("weights:") => SpreadBy::Weights(x[8..].to_string()),
-                    x => return Err(Error::new(Code::Type, format!("unknown spread rule {x}"))),
+                let parse_by = |x: &str| -> Result<SpreadBy> {
+                    match x {
+                        "even" => Ok(SpreadBy::Even),
+                        "days" => Ok(SpreadBy::Days),
+                        "current" => Ok(SpreadBy::Current),
+                        s if s.starts_with("version:") => Ok(SpreadBy::Version(s[8..].to_string())),
+                        s if s.starts_with("weights:") => Ok(SpreadBy::Weights(s[8..].to_string())),
+                        s => Err(Error::new(Code::Type, format!("unknown spread rule {s}"))),
+                    }
                 };
-                let req = WriteReq {
-                    version: s(a, "version")?.into(),
-                    target: s(a, "input").or_else(|_| s(a, "target"))?.into(),
-                    cell: map_ss(a, "cell"),
-                    value: d_opt(a, "value")?,
-                    mode,
-                    by,
-                    via: so(a, "via").map(String::from),
-                    dry_run: b(a, "dry_run"),
-                    preview: a
-                        .get("preview")
-                        .and_then(|v| v.as_array())
-                        .map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                        .unwrap_or_default(),
+                let preview_list = |v: &J| -> Vec<String> {
+                    v.get("preview")
+                        .and_then(|x| x.as_array())
+                        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .unwrap_or_default()
                 };
-                let out = self.ws.write(&req, so(a, "reason"))?;
+                let if_seq = a.get("if_seq").and_then(|v| v.as_i64());
+                let top_dry = b(a, "dry_run");
+                let top_via = so(a, "via").map(String::from);
+                let top_preview = preview_list(a);
+                let reqs: Vec<WriteReq> = if let Some(items) = a.get("cells").and_then(|v| v.as_array()) {
+                    if items.is_empty() {
+                        return Err(Error::new(Code::Type, "`cells` batch must not be empty"));
+                    }
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let version = so(item, "version")
+                            .or_else(|| so(a, "version"))
+                            .ok_or_else(|| Error::new(Code::Type, "argument `version` is required"))?;
+                        let target = so(item, "input")
+                            .or_else(|| so(item, "target"))
+                            .or_else(|| so(a, "input"))
+                            .or_else(|| so(a, "target"))
+                            .ok_or_else(|| Error::new(Code::Type, "argument `input` is required"))?;
+                        let mode = parse_mode(so(item, "mode").or_else(|| so(a, "mode")).unwrap_or("set"))?;
+                        let by = parse_by(so(item, "by").or_else(|| so(a, "by")).unwrap_or("even"))?;
+                        let dry_run = top_dry || b(item, "dry_run");
+                        let via = so(item, "via").map(String::from).or_else(|| top_via.clone());
+                        let mut preview = preview_list(item);
+                        if preview.is_empty() {
+                            preview = top_preview.clone();
+                        }
+                        out.push(WriteReq {
+                            version: version.into(),
+                            target: target.into(),
+                            cell: map_ss(item, "cell"),
+                            value: d_opt(item, "value")?,
+                            mode,
+                            by,
+                            via,
+                            dry_run,
+                            preview,
+                        });
+                    }
+                    out
+                } else {
+                    vec![WriteReq {
+                        version: s(a, "version")?.into(),
+                        target: s(a, "input").or_else(|_| s(a, "target"))?.into(),
+                        cell: map_ss(a, "cell"),
+                        value: d_opt(a, "value")?,
+                        mode: parse_mode(so(a, "mode").unwrap_or("set"))?,
+                        by: parse_by(so(a, "by").unwrap_or("even"))?,
+                        via: top_via,
+                        dry_run: top_dry,
+                        preview: top_preview,
+                    }]
+                };
+                let outs = self.ws.write_many_if_seq(&reqs, so(a, "reason"), if_seq)?;
+                let (seq, _, _) = self.ws.head()?;
                 let e = self.ws.engine()?;
+                let all_changes: Vec<&ftern_engine::CellChange> = outs.iter().flat_map(|o| o.changes.iter()).collect();
+                let committed = outs.iter().any(|o| o.committed);
+                let achieved = outs.last().and_then(|o| o.achieved.as_ref()).map(|v| e.display_val(v));
+                let previews: Vec<J> = outs
+                    .last()
+                    .map(|o| {
+                        o.preview
+                            .iter()
+                            .map(|(n, b, af)| json!({"measure": n, "before": e.display_val(b), "after": e.display_val(af)}))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 Ok(json!({
-                    "summary": {"changed_cells": out.changes.len(), "committed": out.committed, "achieved": out.achieved.as_ref().map(|v| e.display_val(v))},
-                    "changes": out.changes.iter().take(PAGE_ROWS).map(|c| json!({"cell": c.keys.iter().cloned().collect::<BTreeMap<_, _>>(), "old": e.display_val(&c.old), "new": e.display_val(&c.new)})).collect::<Vec<_>>(),
-                    "preview": out.preview.iter().map(|(n, b, af)| json!({"measure": n, "before": e.display_val(b), "after": e.display_val(af)})).collect::<Vec<_>>(),
+                    "summary": {"changed_cells": all_changes.len(), "committed": committed, "achieved": achieved, "seq": seq},
+                    "changes": all_changes.iter().take(PAGE_ROWS).map(|c| json!({"input": c.input, "version": c.version, "cell": c.keys.iter().cloned().collect::<BTreeMap<_, _>>(), "old": e.display_val(&c.old), "new": e.display_val(&c.new)})).collect::<Vec<_>>(),
+                    "preview": previews,
                 }))
             }
             "hold" => Ok(

@@ -1,0 +1,4 @@
+id = "planning.write_conflict"
+spec = "0.3"
+description = "if_seq rejects stale writes on the same input/version with FTERN_CONFLICT (excel_addin_spec \u00a75)."
+model = "../../../models/basic"

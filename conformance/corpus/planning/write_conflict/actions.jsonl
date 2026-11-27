@@ -1,0 +1,3 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100", "if_seq": 1}, "expect": {"ok": true, "summary": {"committed": true, "seq": 2}}}
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "150", "if_seq": 1}, "expect": {"ok": false, "code": "FTERN_CONFLICT"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10", "if_seq": 1}, "expect": {"ok": true, "summary": {"committed": true, "seq": 3}}}

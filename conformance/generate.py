@@ -457,6 +457,32 @@ case("eval.function_library", "Agents define workspace functions after a check; 
     q("query twice(Revenue) as R2 where Time = @2026-01", ["Budget"], ok=False, code="FTERN_NAME"),
 ], model="basic")
 
+# ---------- head, batch write and optimistic concurrency (excel_addin_spec §5) ----------
+case("planning.head", "head returns current audit sequence number and advances on writes (excel_addin_spec §5).", [
+    {"verb": "head", "args": {}, "expect": {"ok": True, "at": [["/seq", 1]]}},
+    write("Budget", "Units", {"Product": "Widget", "Time": "2026-01"}, "100"),
+    {"verb": "head", "args": {}, "expect": {"ok": True, "at": [["/seq", 2]]}},
+], model="basic")
+case("planning.write_batch_atomic", "Batch write commits all or none in one audit event (excel_addin_spec §5).", [
+    {"verb": "write", "args": {"cells": [
+        {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"},
+        {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-02"}, "value": "200"},
+    ]}, "expect": {"ok": True, "summary": {"changed_cells": 2, "committed": True, "seq": 2}}},
+    {"verb": "write", "args": {"cells": [
+        {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "999"},
+        {"version": "Budget", "input": "Units", "cell": {"Product": "NoSuchProduct", "Time": "2026-01"}, "value": "1"},
+    ]}, "expect": {"ok": False, "code": "FTERN_DOMAIN"}},
+    q("query Units where Product = Product.Widget and Time = @2026-01", ["Budget"], ok=True, at=[["/detail/first_page/0/Units", "100 seat"]]),
+], model="basic")
+case("planning.write_conflict", "if_seq rejects stale writes on the same input/version with FTERN_CONFLICT (excel_addin_spec §5).", [
+    {"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100", "if_seq": 1},
+     "expect": {"ok": True, "summary": {"committed": True, "seq": 2}}},
+    {"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "150", "if_seq": 1},
+     "expect": {"ok": False, "code": "FTERN_CONFLICT"}},
+    {"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10", "if_seq": 1},
+     "expect": {"ok": True, "summary": {"committed": True, "seq": 3}}},
+], model="basic")
+
 def main():
     shutil.rmtree(ROOT, ignore_errors=True)
     shutil.rmtree(MODELS, ignore_errors=True)

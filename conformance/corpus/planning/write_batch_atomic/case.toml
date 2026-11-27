@@ -1,0 +1,4 @@
+id = "planning.write_batch_atomic"
+spec = "0.3"
+description = "Batch write commits all or none in one audit event (excel_addin_spec \u00a75)."
+model = "../../../models/basic"

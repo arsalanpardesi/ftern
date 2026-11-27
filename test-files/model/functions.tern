@@ -1,0 +1,8 @@
+# CloudForce SaaS KPI functions (pure, type-checked, currency-generic)
+fn arr(monthly_recurring: money<C>) -> money<C> = monthly_recurring * 12
+fn gross_margin(rev: money<C>, cogs: money<C>) -> number = safe_div(rev - cogs, rev, else: blank)
+fn margin(part: money<C>, whole: money<C>) -> number = safe_div(part, whole, else: blank)
+fn net_revenue_retention(start_arr: money<C>, expansion: money<C>, contraction: money<C>, churn: money<C>) -> number = safe_div(start_arr + expansion - contraction - churn, start_arr, else: blank)
+fn rule_of_40(growth_rate: number, fcf_margin: number) -> number = growth_rate + fcf_margin
+fn cac_payback_months(cac: money<C>, new_mrr: money<C>, gm: number) -> number = safe_div(cac, new_mrr * gm, else: blank)
+fn ltv(arpa_monthly: money<C>, gm: number, monthly_churn: number) -> money<C> = safe_div(arpa_monthly * gm, monthly_churn, else: blank)

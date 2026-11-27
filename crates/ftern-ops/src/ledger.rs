@@ -768,8 +768,29 @@ impl Ledger {
             }
         }
         let mut r = RunResult::new("close_period", &["account", "debit", "credit"]).arg("period", period);
-        let p = &self.cal()?.periods[pi];
-        let ni = self.net_income(book, Some(entity), 0, pi)?;
+        let cal = self.cal()?;
+        let p = &cal.periods[pi];
+        // Compare against unclosed net income for the current fiscal year (after any prior
+        // mid-year close that already rolled P&L into current_year_earnings).
+        let fy_start = cal.periods.iter().position(|x| x.fiscal_year == p.fiscal_year).unwrap_or(0);
+        let mut ni_from = fy_start;
+        for e in &self.entries {
+            if e.book == book
+                && e.entity == entity
+                && e.entry_type == EntryType::Close
+                && let Ok(ei) = self.period_idx(&e.period)
+                && ei >= fy_start
+                && ei <= pi
+                && e.lines.iter().any(|l| l.account == cye)
+            {
+                ni_from = ni_from.max(ei + 1);
+            }
+        }
+        let ni = if ni_from > pi {
+            Dec::ZERO
+        } else {
+            self.net_income(book, Some(entity), ni_from, pi)?
+        };
         if net_credit != ni {
             return Err(identity("close_period_v1", "closing entry net = net income", &net_credit, &ni));
         }

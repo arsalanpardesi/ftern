@@ -395,9 +395,41 @@ pub fn balance_sheet(l: &Ledger, def: &StatementDef, sc: &Scope, at: usize, meas
         };
         let cye_bal = pres.get(&cye.key).copied().unwrap_or(Dec::ZERO);
         let shown = cye_bal.add(&unclosed)?;
-        if shown != ytd {
-            return Err(identity("balance_sheet_v1", "current-year earnings = year-to-date net income", &shown, &ytd)
-                .fix("A prior fiscal year has not been closed: run close_period_v1 for its last period."));
+        // If `at` is fiscal year end and a year-end close entry has already rolled CYE into
+        // retained_earnings in period `at`, include that closed net income in the identity check.
+        let fy_end = cal.periods.get(at + 1).is_none_or(|n| n.fiscal_year != fy);
+        let mut closed_to_re = Dec::ZERO;
+        if fy_end && let Some(re) = l.tagged(sc.book, "retained_earnings").first() {
+            let at_key = &cal.periods[at].key;
+            for e in &l.entries {
+                if e.book != sc.book || e.entry_type != EntryType::Close || e.period != *at_key {
+                    continue;
+                }
+                if let Some(ent) = sc.entity
+                    && e.entity != ent
+                {
+                    continue;
+                }
+                if let Some(rec) = sc.as_recorded
+                    && e.posted_seq > rec
+                {
+                    continue;
+                }
+                if e.lines.iter().any(|ln| ln.account == re.key) {
+                    for ln in &e.lines {
+                        if l.account(sc.book, &ln.account)?.ty.is_is() {
+                            closed_to_re = closed_to_re.add(&ln.debit.sub(&ln.credit)?)?;
+                        }
+                    }
+                }
+            }
+        }
+        let accounted = shown.add(&closed_to_re)?;
+        if accounted != ytd {
+            return Err(
+                identity("balance_sheet_v1", "current-year earnings = year-to-date net income", &accounted, &ytd)
+                    .fix("A prior fiscal year has not been closed: run close_period_v1 for its last period."),
+            );
         }
         r.set("current_year_earnings", money(shown, &c));
     }

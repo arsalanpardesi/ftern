@@ -70,3 +70,8 @@ crates/ftern-py/python/ftern/*.pyd
 *.abi3.so
 *.dylib
 *.wasm
+
+# Local-only documentation, specs, and release guide (excluded from public repo)
+docs/
+spec/
+RELEASE_GUIDE.md

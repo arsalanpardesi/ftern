@@ -1,0 +1,61 @@
+{
+  "direct": {
+    "pool": "45000000.00",
+    "currency": "USD",
+    "targets": {
+      "CloudOps": "8500",
+      "RnD": "18000",
+      "SalesMktg": "23500",
+      "GnA": "6000"
+    }
+  },
+  "stepdown": {
+    "currency": "USD",
+    "services": [
+      {
+        "name": "IT",
+        "cost": "30000000.00",
+        "to": {
+          "Facilities": "10",
+          "RnD": "40",
+          "SalesMktg": "35",
+          "CloudOps": "15"
+        }
+      },
+      {
+        "name": "Facilities",
+        "cost": "18000000.00",
+        "to": {
+          "RnD": "40",
+          "SalesMktg": "40",
+          "CloudOps": "20"
+        }
+      }
+    ]
+  },
+  "reciprocal": {
+    "currency": "USD",
+    "services": [
+      {
+        "name": "IT",
+        "cost": "30000000.00",
+        "to": {
+          "Facilities": "10",
+          "RnD": "40",
+          "SalesMktg": "35",
+          "CloudOps": "15"
+        }
+      },
+      {
+        "name": "Facilities",
+        "cost": "18000000.00",
+        "to": {
+          "IT": "15",
+          "RnD": "35",
+          "SalesMktg": "35",
+          "CloudOps": "15"
+        }
+      }
+    ]
+  }
+}

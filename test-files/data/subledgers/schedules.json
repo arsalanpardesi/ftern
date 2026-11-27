@@ -1,0 +1,49 @@
+{
+  "prepaid": [
+    {
+      "id": "aws_reserved_fy27",
+      "amount": "120000000.00",
+      "currency": "USD",
+      "start": "2026-02-01",
+      "end": "2027-02-01",
+      "expense_account": "5010",
+      "prepaid_account": "1200"
+    }
+  ],
+  "depreciation": [
+    {
+      "id": "gpu_cluster_fy26",
+      "cost": "180000000.00",
+      "salvage": "0.00",
+      "currency": "USD",
+      "start": "2026-02-01",
+      "life_periods": 36,
+      "method": "straight_line",
+      "expense_account": "6400",
+      "accumulated_account": "1510"
+    }
+  ],
+  "accrual_reversing": [
+    {
+      "id": "q4_audit_fee",
+      "amount": "4500000.00",
+      "currency": "USD",
+      "period": "2026-01",
+      "expense_account": "6300",
+      "accrual_account": "2100"
+    }
+  ],
+  "revenue_schedules": [
+    {
+      "id": "ent_apex_fy27",
+      "contract": "APEX-2026-001",
+      "amount": "12000000.00",
+      "currency": "USD",
+      "pattern": "straight_line",
+      "start": "2026-02-01",
+      "end": "2027-02-01",
+      "deferred_account": "2200",
+      "revenue_account": "4010"
+    }
+  ]
+}

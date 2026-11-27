@@ -3,7 +3,7 @@
 
 use ftern::{Workspace, read_model_dir};
 use ftern_agent::Agent;
-use ftern_agent::http::{HttpConfig, Request, check_bind, handle, read_request};
+use ftern_agent::http::{HttpConfig, Request, check_bind, handle, handle_response, read_request};
 use serde_json::{Value as J, json};
 use std::io::{Read, Write};
 
@@ -33,7 +33,11 @@ const WRITE: &str = r#"{"version": "Fcst", "input": "SeatPrice", "cell": {"Produ
 
 #[test]
 fn http_routes_and_read_only() {
-    let cfg = HttpConfig { token: None, loopback: true };
+    let cfg = HttpConfig {
+        token: None,
+        loopback: true,
+        addin: false,
+    };
     let mut a = agent(true);
     let (s, b) = handle(&mut a, &cfg, &req("GET", "/health", &J::Null));
     assert_eq!((s, b["read_only"].clone()), (200, json!(true)));
@@ -84,7 +88,11 @@ fn http_routes_and_read_only() {
 
 #[test]
 fn http_refuses_cross_site_rebinding_and_bad_tokens() {
-    let cfg = HttpConfig { token: None, loopback: true };
+    let cfg = HttpConfig {
+        token: None,
+        loopback: true,
+        addin: false,
+    };
     let mut a = agent(false);
     let w: J = serde_json::from_str(WRITE).unwrap();
     // DNS rebinding: a foreign Host on a loopback bind.
@@ -130,6 +138,7 @@ fn http_refuses_cross_site_rebinding_and_bad_tokens() {
     let tok = HttpConfig {
         token: Some("0123456789abcdef-secret".into()),
         loopback: true,
+        addin: false,
     };
     assert_eq!(handle(&mut a, &tok, &req("GET", "/health", &J::Null)).0, 401);
     assert_eq!(
@@ -199,7 +208,15 @@ fn http_over_a_real_socket() {
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         let mut a = agent(true);
-        ftern_agent::http::serve(&mut a, listener, &HttpConfig { token: None, loopback: true });
+        ftern_agent::http::serve(
+            &mut a,
+            listener,
+            &HttpConfig {
+                token: None,
+                loopback: true,
+                addin: false,
+            },
+        );
     });
     let body = r#"{"query": "query Revenue by Product where Time = @2026-04", "versions": ["Fcst"]}"#;
     let mut s = std::net::TcpStream::connect(addr).unwrap();
@@ -255,4 +272,149 @@ fn as_recorded_queries_are_read_only_views() {
     let mut dry = w.clone();
     dry["dry_run"] = json!(true);
     assert_eq!(va.call("write", &dry)["ok"], true);
+}
+
+#[test]
+fn addin_routes_security_and_csp() {
+    let mut a = agent(true);
+    let off = HttpConfig {
+        token: None,
+        loopback: true,
+        addin: false,
+    };
+    let on = HttpConfig {
+        token: None,
+        loopback: true,
+        addin: true,
+    };
+    // Without --addin, /addin/* is not exposed.
+    assert_eq!(handle_response(&mut a, &off, &req("GET", "/addin/taskpane.html", &J::Null)).status, 404);
+
+    // With --addin, static assets are served by GET with strict CSP.
+    for (path, expected_ct) in [
+        ("/addin/taskpane.html", "text/html"),
+        ("/addin/functions.html", "text/html"),
+        ("/addin/taskpane.css", "text/css"),
+        ("/addin/core.js", "application/javascript"),
+        ("/addin/functions.js", "application/javascript"),
+        ("/addin/taskpane.js", "application/javascript"),
+        ("/addin/functions.json", "application/json"),
+        ("/addin/icon-32.png", "image/png"),
+        ("/addin/icon-80.png", "image/png"),
+    ] {
+        let r = handle_response(&mut a, &on, &req("GET", path, &J::Null));
+        assert_eq!(r.status, 200, "{path}");
+        assert!(r.content_type.starts_with(expected_ct), "{path}: {}", r.content_type);
+        assert_eq!(r.csp, Some(ftern_agent::addin::CSP));
+        assert!(!r.body.is_empty(), "{path}");
+    }
+
+    // Only GET is allowed on /addin/*; traversal and unknown paths are 404.
+    assert_eq!(handle_response(&mut a, &on, &req("POST", "/addin/taskpane.html", &J::Null)).status, 405);
+    assert_eq!(handle_response(&mut a, &on, &req("DELETE", "/addin/taskpane.html", &J::Null)).status, 405);
+    assert_eq!(handle_response(&mut a, &on, &req("GET", "/addin/../Cargo.toml", &J::Null)).status, 404);
+    assert_eq!(handle_response(&mut a, &on, &req("GET", "/addin/unknown.js", &J::Null)).status, 404);
+
+    // Foreign Host / Origin checks still apply to /addin/*.
+    assert_eq!(
+        handle_response(&mut a, &on, &with(req("GET", "/addin/taskpane.html", &J::Null), "host", "evil.example")).status,
+        403
+    );
+    assert_eq!(
+        handle_response(
+            &mut a,
+            &on,
+            &with(req("GET", "/addin/taskpane.html", &J::Null), "origin", "https://evil.example")
+        )
+        .status,
+        403
+    );
+
+    // --read-only still denies writes when --addin is enabled.
+    let w: J = serde_json::from_str(WRITE).unwrap();
+    let (s, b) = handle(&mut a, &on, &req("POST", "/call/write", &w));
+    assert_eq!(s, 422);
+    assert_eq!(b["error"]["code"], "FTERN_GUARD");
+
+    // Static JS bundle never uses innerHTML or eval (excel_addin_spec §7).
+    for (name, _, bytes) in ftern_agent::addin::FILES {
+        if name.ends_with(".js") {
+            let src = std::str::from_utf8(bytes).unwrap();
+            assert!(!src.contains("innerHTML"), "{name} must not use innerHTML");
+            assert!(!src.contains("eval("), "{name} must not call eval");
+        }
+    }
+}
+
+#[test]
+fn head_batch_write_and_optimistic_concurrency() {
+    // `head` works in read-only mode.
+    let mut ro = agent(true);
+    let h_ro = ro.call("head", &json!({}));
+    assert_eq!(h_ro["ok"], true, "{h_ro}");
+    assert!(h_ro["seq"].as_i64().unwrap() >= 1);
+    assert!(h_ro["model_hash"].is_string());
+
+    // Batch write: commits multiple cells as one audit event and records via=excel.
+    let mut a = agent(false);
+    let h0 = a.call("head", &json!({}));
+    let seq0 = h0["seq"].as_i64().unwrap();
+    let batch = json!({
+        "if_seq": seq0,
+        "via": "excel",
+        "reason": "Q1 pricing update",
+        "cells": [
+            {"version": "Fcst", "input": "SeatPrice", "cell": {"Product": "Core"}, "value": "11.50", "mode": "set"},
+            {"version": "Fcst", "input": "SeatPrice", "cell": {"Product": "Pro"}, "value": "22.00", "mode": "set"}
+        ]
+    });
+    let r = a.call("write", &batch);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["summary"]["changed_cells"], 2);
+    assert_eq!(r["summary"]["committed"], true);
+    let seq1 = r["summary"]["seq"].as_i64().unwrap();
+    assert_eq!(seq1, seq0 + 1, "one batch write = one audit event");
+
+    // Stale `if_seq` on the same (input, version) fails with FTERN_CONFLICT.
+    let stale = a.call(
+        "write",
+        &json!({
+            "if_seq": seq0,
+            "version": "Fcst",
+            "input": "SeatPrice",
+            "cell": {"Product": "Core"},
+            "value": "99.00"
+        }),
+    );
+    assert_eq!(stale["ok"], false);
+    assert_eq!(stale["error"]["code"], "FTERN_CONFLICT", "{stale}");
+
+    // Stale `if_seq` on a *different* input (`Capex`) does not conflict.
+    let disjoint = a.call(
+        "write",
+        &json!({
+            "if_seq": seq0,
+            "version": "Fcst",
+            "input": "Capex",
+            "cell": {"Time": "2026-04"},
+            "value": "500.00"
+        }),
+    );
+    assert_eq!(disjoint["ok"], true, "{disjoint}");
+
+    // Batch write all-or-none: second item fails (unknown member), so first item is NOT persisted.
+    let seq2 = disjoint["summary"]["seq"].as_i64().unwrap();
+    let bad_batch = a.call(
+        "write",
+        &json!({
+            "if_seq": seq2,
+            "cells": [
+                {"version": "Fcst", "input": "SeatPrice", "cell": {"Product": "Core"}, "value": "777.00"},
+                {"version": "Fcst", "input": "SeatPrice", "cell": {"Product": "NoSuchProduct"}, "value": "1.00"}
+            ]
+        }),
+    );
+    assert_eq!(bad_batch["ok"], false);
+    let check_core = a.call("query", &json!({"query": "query SeatPrice where Product = \"Core\"", "versions": ["Fcst"]}));
+    assert_eq!(check_core["detail"]["first_page"][0]["SeatPrice"], "11.50 USD/seat");
 }

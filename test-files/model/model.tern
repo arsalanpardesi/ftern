@@ -1,0 +1,183 @@
+# CloudForce Inc. — Enterprise SaaS Three-Statement Model (Salesforce-inspired)
+# 36 months of Actuals (FY24-FY26: 2023-02 through 2026-01) + 12 months Forecast (FY27: 2026-02 through 2027-01).
+# Fiscal year starts in February (matching Salesforce's Feb-Jan fiscal calendar).
+tern 1.0
+model cloudforce
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2023-02-01, end: 2027-02-01, fiscal_year_start: Feb)
+time Time = Fiscal
+unit seat
+unit head
+
+dimension Entity {
+  member US   name "CloudForce US"   { currency: "USD" }
+  member EMEA name "CloudForce EMEA" { currency: "EUR" }
+}
+
+dimension Account {
+  # Assets
+  member "1000" name "Cash"                      { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1050" name "Marketable securities"     { type: asset, cf_class: investing, monetary: true }
+  member "1100" name "Accounts receivable"       { type: asset, cf_class: operating, monetary: true, tags: "ar" }
+  member "1200" name "Prepaid expenses"          { type: asset, cf_class: operating }
+  member "1250" name "Capitalized contract costs" { type: asset, cf_class: operating }
+  member "1500" name "Property and equipment"    { type: asset, cf_class: investing }
+  member "1510" name "Accumulated depreciation"  { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "1600" name "Goodwill and intangibles"  { type: asset, cf_class: investing }
+  member "1610" name "Accumulated amortization"  { type: contra_asset, cf_class: non_cash }
+
+  # Liabilities
+  member "2000" name "Accounts payable"          { type: liability, cf_class: operating, monetary: true, tags: "ap" }
+  member "2100" name "Accrued compensation"      { type: liability, cf_class: operating, monetary: true }
+  member "2200" name "Unearned revenue"          { type: liability, cf_class: operating, monetary: true }
+  member "2500" name "Senior notes payable"      { type: liability, cf_class: financing, monetary: true }
+
+  # Equity
+  member "3000" name "Common stock"              { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"         { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings"     { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "3300" name "Cumulative translation adjustment" { type: equity, cf_class: financing, tags: "cta" }
+
+  # Revenue
+  member "4010" name "Subscription revenue"      { type: revenue }
+  member "4020" name "Services revenue"          { type: revenue }
+  member "4900" name "Interest income"           { type: revenue }
+
+  # Cost of Revenue
+  member "5010" name "Cost of subscription"      { type: expense }
+  member "5020" name "Cost of services"          { type: expense }
+
+  # Operating Expenses
+  member "6100" name "Research and development"  { type: expense }
+  member "6200" name "Sales and marketing"       { type: expense }
+  member "6300" name "General and administrative" { type: expense }
+  member "6400" name "Depreciation expense"      { type: expense, tags: "depreciation" }
+  member "6410" name "Amortization expense"      { type: expense, tags: "depreciation" }
+
+  # Non-operating & Tax
+  member "7000" name "Interest expense"          { type: expense }
+  member "7500" name "Income tax expense"        { type: expense }
+}
+
+dimension Product {
+  members ["SalesCloud", "ServiceCloud", "PlatformCloud", "MarketingCloud"]
+}
+
+dimension Department {
+  members ["CloudOps", "RnD", "SalesMktg", "GnA"]
+}
+
+version Actual   kind actual
+version Budget   kind budget   horizon @FY27 opening Actual
+version Fcst     kind forecast horizon @FY27 actuals_through @2026-01 opening Actual
+version Downside kind scenario parent Fcst
+version Upside   kind scenario parent Fcst
+
+# --- Revenue Drivers (Multi-Cloud Subscription + Professional Services) ---
+input Seats: quantity<seat> over [Product, Time] default 0 seat
+input SeatPrice: money<USD>/seat over [Product, Time] default 0 USD/seat
+measure SubRevenue: money<USD> over [Product, Time] round 2 = Seats * SeatPrice
+
+input ProServRevenue: money<USD> over [Time] default 0 USD
+measure TotalSubRevenue: money<USD> over [Time] = sum(SubRevenue over Product)
+measure TotalRevenue: money<USD> over [Time] = TotalSubRevenue + ProServRevenue
+
+# SaaS Billings & Unearned Revenue (annual upfront billings grow unearned revenue)
+input BillingsGrowthFactor: number over [Time] default 0%
+measure UnearnedRevBuild: money<USD> over [Time] round 2 = TotalSubRevenue * BillingsGrowthFactor
+measure TotalBillings: money<USD> over [Time] = TotalRevenue + UnearnedRevBuild
+
+# Working capital: Collections on billings using DSO calibrated to FY26 ending AR
+input ReceivableDays: number over [Time] default 62
+measure Collections: money<USD> over [Time] = collections_dso(TotalBillings, ReceivableDays, 7649007459.09 USD)
+
+# --- Cost of Revenue & Operating Expenses ---
+input Heads: quantity<head> over [Department, Time] default 0 head
+input MonthlyCost: money<USD>/head over [Department] default 15000 USD/head
+measure DeptPayroll: money<USD> over [Department, Time] round 2 = Heads * MonthlyCost
+measure TotalPayroll: money<USD> over [Time] = sum(DeptPayroll over Department)
+
+input HostingRatio: number over [Time] default 14%
+input ServicesCostRatio: number over [Time] default 82%
+input RdRatio: number over [Time] default 14%
+input SmRatio: number over [Time] default 34%
+input GaRatio: number over [Time] default 7%
+
+measure CostOfSub: money<USD> over [Time] round 2 = TotalSubRevenue * HostingRatio
+measure CostOfServ: money<USD> over [Time] round 2 = ProServRevenue * ServicesCostRatio
+measure RdSpend: money<USD> over [Time] round 2 = TotalRevenue * RdRatio
+measure SmSpend: money<USD> over [Time] round 2 = TotalRevenue * SmRatio
+measure GaSpend: money<USD> over [Time] round 2 = TotalRevenue * GaRatio
+
+# Payables timing on non-payroll vendor costs
+input PayableDays: number over [Time] default 35
+measure VendorCosts: money<USD> over [Time] = CostOfSub + CostOfServ
+measure VendorPayments: money<USD> over [Time] = payments_dpo(VendorCosts, PayableDays, 144554656.26 USD)
+
+# --- Capex, Depreciation & Amortization ---
+input Capex: money<USD> over [Time] default 0 USD
+input PpeBase: money<USD> over [Time] default 0 USD
+input DepRate: number over [Time] default 0%
+measure DepExpense: money<USD> over [Time] round 2 = (PpeBase + cum(Capex)) * DepRate
+input AmortExpense: money<USD> over [Time] default 0 USD
+
+# --- Non-Operating, Interest & Tax ---
+input InterestInc: money<USD> over [Time] default 0 USD
+input InterestExp: money<USD> over [Time] default 0 USD
+input TaxRate: number over [Time] default 20%
+
+measure GrossProfit: money<USD> over [Time] = TotalRevenue - CostOfSub - CostOfServ
+measure OperatingIncome: money<USD> over [Time] = GrossProfit - RdSpend - SmSpend - GaSpend - DepExpense - AmortExpense
+measure PretaxIncome: money<USD> over [Time] = OperatingIncome + InterestInc - InterestExp
+measure TaxExpense: money<USD> over [Time] round 2 = PretaxIncome * TaxRate
+measure NetIncome: money<USD> over [Time] = PretaxIncome - TaxExpense
+measure FreeCashFlow: money<USD> over [Time] = Collections - VendorPayments - RdSpend - SmSpend - GaSpend - InterestExp + InterestInc - TaxExpense - Capex
+
+# --- Metrics & Checks ---
+metric GrossMarginPct = gross_margin(TotalRevenue, CostOfSub + CostOfServ)
+metric OperatingMarginPct = margin(OperatingIncome, TotalRevenue)
+metric FcfMarginPct = margin(FreeCashFlow, TotalRevenue)
+metric RevenuePerHead: money<USD>/head = TotalRevenue / sum(Heads over Department)
+metric ImpliedARR: money<USD> = arr(TotalSubRevenue)
+
+check SeatsNonNegative: Seats >= 0 seat
+check PricesPositive: SeatPrice >= 0 USD/seat
+
+# --- Three-Statement Plan Posting Rules ---
+post SubRevenue       dr AccountsReceivable       cr SubscriptionRevenue     dims [Product]
+post ProServRevenue   dr AccountsReceivable       cr ServicesRevenue
+post UnearnedRevBuild dr AccountsReceivable       cr UnearnedRevenue
+post Collections      dr Cash                     cr AccountsReceivable
+post CostOfSub        dr CostOfSubscription       cr AccountsPayable
+post CostOfServ       dr CostOfServices           cr AccountsPayable
+post VendorPayments   dr AccountsPayable          cr Cash
+post RdSpend          dr ResearchAndDevelopment   cr Cash
+post SmSpend          dr SalesAndMarketing        cr Cash
+post GaSpend          dr GeneralAndAdministrative cr Cash
+post Capex            dr PropertyAndEquipment     cr Cash
+post DepExpense       dr DepreciationExpense      cr AccumulatedDepreciation
+post AmortExpense     dr AmortizationExpense      cr AccumulatedAmortization
+post InterestInc      dr Cash                     cr InterestIncome
+post InterestExp      dr InterestExpense          cr Cash
+post TaxExpense       dr IncomeTaxExpense         cr Cash
+
+statement IncomeStatement kind income {
+  line SubscriptionRevenue = accounts(keys: ["4010"])
+  line ServicesRevenue = accounts(keys: ["4020"])
+  subtotal TotalRevenue = SubscriptionRevenue + ServicesRevenue
+  line CostOfRevenue = accounts(keys: ["5010", "5020"])
+  subtotal GrossProfit = TotalRevenue - CostOfRevenue
+  line ResearchAndDevelopment = accounts(keys: ["6100"])
+  line SalesAndMarketing = accounts(keys: ["6200"])
+  line GeneralAndAdministrative = accounts(keys: ["6300"])
+  line DepreciationAndAmortization = accounts(keys: ["6400", "6410"])
+  subtotal OperatingIncome = GrossProfit - ResearchAndDevelopment - SalesAndMarketing - GeneralAndAdministrative - DepreciationAndAmortization
+  line InterestIncome = accounts(keys: ["4900"])
+  line InterestExpense = accounts(keys: ["7000"])
+  subtotal PretaxIncome = OperatingIncome + InterestIncome - InterestExpense
+  line IncomeTax = accounts(keys: ["7500"])
+  subtotal NetIncome = PretaxIncome - IncomeTax
+  metric GrossMargin = GrossProfit / TotalRevenue format percent
+  metric OperatingMargin = OperatingIncome / TotalRevenue format percent
+}

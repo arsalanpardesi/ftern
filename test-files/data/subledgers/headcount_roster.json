@@ -1,0 +1,45 @@
+[
+  {
+    "id": "E001",
+    "department": "RnD",
+    "start": "2023-02-01",
+    "annual_salary": "240000.00"
+  },
+  {
+    "id": "E002",
+    "department": "RnD",
+    "start": "2024-05-01",
+    "annual_salary": "210000.00"
+  },
+  {
+    "id": "E003",
+    "department": "RnD",
+    "start": "2026-04-01",
+    "annual_salary": "225000.00"
+  },
+  {
+    "id": "E004",
+    "department": "SalesMktg",
+    "start": "2023-02-01",
+    "end": "2026-09-30",
+    "annual_salary": "195000.00"
+  },
+  {
+    "id": "E005",
+    "department": "SalesMktg",
+    "start": "2026-03-01",
+    "annual_salary": "185000.00"
+  },
+  {
+    "id": "E006",
+    "department": "CloudOps",
+    "start": "2023-06-01",
+    "annual_salary": "175000.00"
+  },
+  {
+    "id": "E007",
+    "department": "GnA",
+    "start": "2023-02-01",
+    "annual_salary": "180000.00"
+  }
+]

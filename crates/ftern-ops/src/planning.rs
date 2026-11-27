@@ -273,6 +273,7 @@ pub fn pvm_core(m: &[(String, Dec, Dec, Dec, Dec)], ccy: &str) -> Result<RunResu
     let (mut vol, mut rate, mut cross) = (Dec::ZERO, Dec::ZERO, Dec::ZERO);
     let v0t = sum(m.iter().map(|x| x.1))?;
     let v1t = sum(m.iter().map(|x| x.2))?;
+    let vol_growth = if v0t.is_zero() { Dec::ZERO } else { v1t.sub(&v0t)?.div(&v0t)? };
     let mut t0 = Dec::ZERO;
     let mut t1 = Dec::ZERO;
     let (mut mix, mut pure) = (Dec::ZERO, Dec::ZERO);
@@ -282,13 +283,13 @@ pub fn pvm_core(m: &[(String, Dec, Dec, Dec, Dec)], ccy: &str) -> Result<RunResu
         let vo = dv.mul(r0)?;
         let ra = v0.mul(&dr)?;
         let cr = dv.mul(&dr)?;
-        // mix_i = (V1·s1_i − V1·s0_i) × R0_i ; pure_i = (V1 − V0)·s0_i × R0_i
+        // pure_i = (V1 − V0)·s0_i × R0_i = (V0_i × R0_i) × ((V1 − V0) / V0)
+        // mix_i  = (V1·s1_i − V1·s0_i) × R0_i = vo_i − pure_i (algebraic identity, exact)
         let (mi, pu) = if v0t.is_zero() {
             (Dec::ZERO, vo)
         } else {
-            let s0 = v0.div(&v0t)?;
-            let mi = v1.sub(&v1t.mul(&s0)?)?.mul(r0)?;
-            let pu = v1t.sub(&v0t)?.mul(&s0)?.mul(r0)?;
+            let pu = v0.mul(r0)?.mul(&vol_growth)?;
+            let mi = vo.sub(&pu)?;
             (mi, pu)
         };
         vol = vol.add(&vo)?;

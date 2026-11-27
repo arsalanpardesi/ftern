@@ -1,0 +1,65 @@
+[
+  {
+    "book": "EMEA.mgmt",
+    "entity": "EMEA",
+    "period": "2026-01",
+    "type": "close",
+    "date": "2026-01-31",
+    "currency": "EUR",
+    "description": "FY26 year-end close for EMEA",
+    "lines": [
+      {
+        "account": "4010",
+        "debit": "8694237421.02"
+      },
+      {
+        "account": "4020",
+        "debit": "516791539.08"
+      },
+      {
+        "account": "4900",
+        "debit": "295729361.65"
+      },
+      {
+        "account": "5010",
+        "credit": "1217193238.95"
+      },
+      {
+        "account": "5020",
+        "credit": "423769062.04"
+      },
+      {
+        "account": "6100",
+        "credit": "1289544054.42"
+      },
+      {
+        "account": "6200",
+        "credit": "3377849414.10"
+      },
+      {
+        "account": "6300",
+        "credit": "699516882.39"
+      },
+      {
+        "account": "6400",
+        "credit": "285820718.25"
+      },
+      {
+        "account": "6410",
+        "credit": "420000000.00"
+      },
+      {
+        "account": "7000",
+        "credit": "88200000.00"
+      },
+      {
+        "account": "7500",
+        "credit": "340972990.31"
+      },
+      {
+        "account": "3100",
+        "credit": "1363891961.29"
+      }
+    ]
+  }
+]

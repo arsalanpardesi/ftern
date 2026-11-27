@@ -1,0 +1,14 @@
+{
+  "id": "SENIOR_NOTES_2030",
+  "principal": "7500000000.00",
+  "rate": "0.042",
+  "day_count": "30/360",
+  "amortization": "bullet",
+  "draws": [],
+  "repayments": [
+    {
+      "period": "2026-07",
+      "amount": "500000000.00"
+    }
+  ]
+}

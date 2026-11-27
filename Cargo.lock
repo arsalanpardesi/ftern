@@ -705,6 +705,8 @@ dependencies = [
  "ftern-ops",
  "ftern-store",
  "ftern-types",
+ "rustls",
+ "rustls-pki-types",
  "serde_json",
  "sqlparser",
  "toml",

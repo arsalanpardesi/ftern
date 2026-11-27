@@ -1,0 +1,395 @@
+// Core client, decimal-boundary conversion, formula-injection guard,
+// custom-function batcher, and pending writeback queue (spec/excel_addin_spec.md).
+
+export interface FternError {
+  code: string;
+  message: string;
+  fix?: string | null;
+  cells?: string[];
+}
+
+export interface FternEnvelope {
+  ok: boolean;
+  verb?: string;
+  error?: FternError;
+  [key: string]: unknown;
+}
+
+export interface HeadInfo {
+  seq: number;
+  model_hash: string | null;
+  at: string | null;
+}
+
+export interface PendingEdit {
+  version: string;
+  input: string;
+  cell: Record<string, string>;
+  value?: string;
+  mode: "set" | "spread" | "adjust" | "clear" | "breakback";
+  by?: string;
+}
+
+export interface GridDefinition {
+  id: string;
+  sheet: string;
+  anchor: string;
+  query: string;
+  versions: string[];
+  as_recorded?: string;
+  kind: "grid" | "table";
+  last_seq?: number;
+  last_model_hash?: string | null;
+  last_refresh?: string;
+}
+
+/**
+ * Convert an Excel-typed value at the boundary (spec 03 §1, excel_addin_spec §4.2).
+ * Numbers use Number.prototype.toString (ECMAScript shortest round-trip) and are
+ * always sent as decimal strings, never as JSON numbers.
+ */
+export function numberToDecimalString(v: number | string): string {
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) {
+      throw new Error("Non-finite number cannot be written to ftern");
+    }
+    return v.toString();
+  }
+  return v.trim();
+}
+
+/**
+ * Parse a display value from ftern (e.g. "1234.56 USD" or "0.2345") for Excel.
+ * Returns a JS number ONLY when the decimal has at most 15 significant digits so
+ * Excel's IEEE-754 double round-trips without precision loss (spec 14 §8, §4.3).
+ * Longer amounts are returned as exact text.
+ */
+export function formatValueForExcel(raw: unknown): number | string {
+  if (raw === null || raw === undefined || raw === "") return "";
+  const s = String(raw).trim();
+  const numPart = s.split(/\s+/)[0];
+  if (!/^-?\d+(\.\d+)?$/.test(numPart)) {
+    return s;
+  }
+  const digits = numPart.replace(/^-/, "").replace(".", "").replace(/^0+/, "").replace(/0+$/, "");
+  if (digits.length <= 15) {
+    return Number(numPart);
+  }
+  return numPart;
+}
+
+/**
+ * Guard against Excel formula injection (excel_addin_spec §7):
+ * Label cells are formatted as text ('@') before writing, and any string starting
+ * with formula-trigger characters is kept strictly as text.
+ */
+export function isFormulaTrigger(text: string): boolean {
+  return /^[=+\-@\t\r]/.test(text);
+}
+
+/**
+ * Parse "Dim1=Key1, Dim2=Key2" into a coordinate map.
+ */
+export function parseCoords(spec: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of spec.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) {
+      throw new Error(`Invalid coordinate "${trimmed}"; expected Dim=Member`);
+    }
+    out[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+  }
+  return out;
+}
+
+/**
+ * Same-origin HTTP/HTTPS client for `ftern serve --addin`.
+ * Bearer token (for `--allow-remote`) is kept in memory only and never persisted.
+ */
+export class FternClient {
+  private token: string | null = null;
+  private fetchImpl: typeof fetch;
+  private baseUrl: string;
+
+  constructor(baseUrl = "", fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
+    this.baseUrl = baseUrl.replace(/\/$/, "");
+    this.fetchImpl = fetchImpl;
+  }
+
+  setToken(token: string | null): void {
+    this.token = token && token.trim() ? token.trim() : null;
+  }
+
+  async call(verb: string, args: Record<string, unknown> = {}): Promise<FternEnvelope> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (this.token) {
+      headers["Authorization"] = `Bearer ${this.token}`;
+    }
+    const resp = await this.fetchImpl(`${this.baseUrl}/call/${encodeURIComponent(verb)}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(args),
+    });
+    const data = (await resp.json()) as FternEnvelope;
+    return data;
+  }
+
+  async head(): Promise<HeadInfo> {
+    const r = await this.call("head", {});
+    if (!r.ok) throw new Error(r.error?.message ?? "head failed");
+    return {
+      seq: Number(r.seq ?? 0),
+      model_hash: (r.model_hash as string | null) ?? null,
+      at: (r.at as string | null) ?? null,
+    };
+  }
+
+  async tools(): Promise<FternEnvelope> {
+    return this.call("tools", {});
+  }
+
+  async orient(): Promise<FternEnvelope> {
+    return this.call("orient", {});
+  }
+
+  async query(queryText: string, versions: string[] = [], asRecorded?: string): Promise<FternEnvelope> {
+    const args: Record<string, unknown> = { query: queryText, versions, page_rows: 100000 };
+    if (asRecorded && asRecorded.trim()) {
+      args.as_recorded = asRecorded.trim();
+    }
+    return this.call("query", args);
+  }
+
+  async explain(measure: string, version: string, cell: Record<string, string>, depth = 2): Promise<FternEnvelope> {
+    return this.call("explain", { measure, version, cell, depth });
+  }
+}
+
+/**
+ * Batches FTERN.VALUE / FTERN.QUERY calls per recalculation tick and caches by audit seq.
+ */
+export class QueryBatcher {
+  private cacheSeq = -1;
+  private cache = new Map<string, Promise<FternEnvelope>>();
+
+  constructor(private client: FternClient) {}
+
+  invalidateIfSeqChanged(seq: number): boolean {
+    if (seq !== this.cacheSeq) {
+      this.cacheSeq = seq;
+      this.cache.clear();
+      return true;
+    }
+    return false;
+  }
+
+  currentSeq(): number {
+    return this.cacheSeq;
+  }
+
+  cachedQuery(queryText: string, versions: string[]): Promise<FternEnvelope> {
+    const key = JSON.stringify([queryText, versions]);
+    let p = this.cache.get(key);
+    if (!p) {
+      p = this.client.query(queryText, versions);
+      this.cache.set(key, p);
+    }
+    return p;
+  }
+}
+
+/**
+ * Holds staged planning edits until Preview (dry_run) or Commit (with if_seq).
+ */
+export class PendingEditQueue {
+  private edits: PendingEdit[] = [];
+
+  add(edit: PendingEdit): void {
+    this.edits.push(edit);
+  }
+
+  list(): PendingEdit[] {
+    return [...this.edits];
+  }
+
+  clear(): void {
+    this.edits = [];
+  }
+
+  size(): number {
+    return this.edits.length;
+  }
+
+  async preview(client: FternClient, reason?: string): Promise<FternEnvelope> {
+    if (this.edits.length === 0) {
+      return { ok: false, error: { code: "FTERN_TYPE", message: "No pending edits to preview" } };
+    }
+    return client.call("write", {
+      cells: this.edits,
+      dry_run: true,
+      via: "excel",
+      ...(reason ? { reason } : {}),
+    });
+  }
+
+  async commit(client: FternClient, ifSeq: number, reason?: string): Promise<FternEnvelope> {
+    if (this.edits.length === 0) {
+      return { ok: false, error: { code: "FTERN_TYPE", message: "No pending edits to commit" } };
+    }
+    const r = await client.call("write", {
+      cells: this.edits,
+      dry_run: false,
+      if_seq: ifSeq,
+      via: "excel",
+      ...(reason ? { reason } : {}),
+    });
+    if (r.ok) {
+      this.edits = [];
+    }
+    return r;
+  }
+}
+
+export interface PivotSpec {
+  measures: string[];
+  rowAxis: string;      // "Measures" | dimension/level name (e.g. "Product", "Time")
+  colAxis: string;      // dimension/level name (e.g. "Time.fiscal_quarter", "Time", "Product", "Version")
+  versions: string[];
+  timeFilter?: string;  // e.g. "@FY27", "@FY27.Q1", or ""
+}
+
+/**
+ * Build a valid Tern query from a visual PivotSpec (no user-typed query required).
+ */
+export function buildPivotQuery(spec: PivotSpec): string {
+  if (spec.measures.length === 0) {
+    throw new Error("Select at least one measure or input.");
+  }
+  const byDims: string[] = [];
+  for (const ax of [spec.rowAxis, spec.colAxis]) {
+    if (ax && ax !== "Measures" && ax !== "Version" && !byDims.includes(ax)) {
+      byDims.push(ax);
+    }
+  }
+  const byClause = byDims.length ? ` by ${byDims.join(", ")}` : "";
+  const whereClause = spec.timeFilter && spec.timeFilter.trim()
+    ? ` where Time in ${spec.timeFilter.trim()}`
+    : "";
+  return `query ${spec.measures.join(", ")}${byClause}${whereClause}`;
+}
+
+export interface PivotedMatrix {
+  headers: string[];
+  rows: Array<Array<number | string>>;
+  rowKinds: Array<"normal" | "subtotal" | "percent">;
+  keyRows: Array<[string, string, string, string]>;
+}
+
+/**
+ * Pivot flat ftern query rows into a human-readable financial matrix:
+ * - Default (rowAxis="Measures", colAxis="Time.fiscal_quarter"):
+ *   Dates/Periods across TOP columns, Measures/Line items down LEFT rows.
+ * - Cross-tab (rowAxis="Product", colAxis="Time.fiscal_quarter"):
+ *   Products down LEFT rows, Periods across TOP columns.
+ */
+export function pivotQueryToMatrix(
+  spec: PivotSpec,
+  rows: Array<Record<string, unknown>>,
+  sheetName = "Sheet1",
+  startRow = 3
+): PivotedMatrix {
+  const rowKinds: Array<"normal" | "subtotal" | "percent"> = [];
+  const keyRows: Array<[string, string, string, string]> = [];
+
+  // Case 1: Measures as Rows, Period/Dim/Version as Columns (classic financial layout)
+  if (spec.rowAxis === "Measures") {
+    const colKey = spec.colAxis === "Version" ? "version" : spec.colAxis;
+    const colLabels: string[] = [];
+    const seenCols = new Set<string>();
+    const multiVer = spec.versions.length > 1 && spec.colAxis !== "Version";
+
+    const colIdOf = (r: Record<string, unknown>): string => {
+      const base = colKey ? String(r[colKey] ?? r.version ?? "Total") : String(r.version ?? "Total");
+      return multiVer ? `${base} (${String(r.version ?? "")})` : base;
+    };
+
+    for (const r of rows) {
+      const cid = colIdOf(r);
+      if (!seenCols.has(cid)) {
+        seenCols.add(cid);
+        colLabels.push(cid);
+      }
+    }
+    const headers = ["Line Item", ...colLabels];
+    const lookup = new Map<string, Record<string, unknown>>();
+    for (const r of rows) {
+      lookup.set(colIdOf(r), r);
+    }
+
+    const matrixRows: Array<Array<number | string>> = [];
+    for (let mIdx = 0; mIdx < spec.measures.length; mIdx++) {
+      const m = spec.measures[mIdx];
+      const outRow: Array<number | string> = [m];
+      for (let cIdx = 0; cIdx < colLabels.length; cIdx++) {
+        const rec = lookup.get(colLabels[cIdx]);
+        const v = rec ? formatValueForExcel(rec[m]) : "";
+        outRow.push(v);
+        if (rec && typeof v === "number") {
+          keyRows.push([
+            `${sheetName}!R${startRow + 1 + mIdx}C${cIdx + 2}`,
+            m,
+            String(rec.version ?? spec.versions[0] ?? ""),
+            JSON.stringify(rec),
+          ]);
+        }
+      }
+      matrixRows.push(outRow);
+      const isPct = m.endsWith("Pct") || m.endsWith("Rate") || m.endsWith("Margin");
+      const isSub = /^(Total|GrossProfit|OperatingIncome|PretaxIncome|NetIncome|FreeCashFlow|EBITDA)/.test(m);
+      rowKinds.push(isPct ? "percent" : isSub ? "subtotal" : "normal");
+    }
+    return { headers, rows: matrixRows, rowKinds, keyRows };
+  }
+
+  // Case 2: Dimension as Rows (e.g. Product), Dimension/Time/Version as Columns
+  const rowField = spec.rowAxis;
+  const colField = spec.colAxis === "Version" ? "version" : spec.colAxis;
+  const measure = spec.measures[0];
+  const rowLabels: string[] = [];
+  const colLabels: string[] = [];
+  const grid = new Map<string, Record<string, unknown>>();
+
+  for (const r of rows) {
+    const rl = String(r[rowField] ?? "");
+    const cl = colField === "Measures" ? measure : String(r[colField] ?? r.version ?? "Total");
+    if (!rowLabels.includes(rl)) rowLabels.push(rl);
+    if (!colLabels.includes(cl)) colLabels.push(cl);
+    grid.set(`${rl}\0${cl}`, r);
+  }
+
+  const headers = [rowField, ...colLabels];
+  const matrixRows: Array<Array<number | string>> = [];
+  for (let rIdx = 0; rIdx < rowLabels.length; rIdx++) {
+    const rl = rowLabels[rIdx];
+    const outRow: Array<number | string> = [rl];
+    for (let cIdx = 0; cIdx < colLabels.length; cIdx++) {
+      const rec = grid.get(`${rl}\0${colLabels[cIdx]}`);
+      const v = rec ? formatValueForExcel(rec[measure]) : "";
+      outRow.push(v);
+      if (rec && typeof v === "number") {
+        keyRows.push([
+          `${sheetName}!R${startRow + 1 + rIdx}C${cIdx + 2}`,
+          measure,
+          String(rec.version ?? spec.versions[0] ?? ""),
+          JSON.stringify(rec),
+        ]);
+      }
+    }
+    matrixRows.push(outRow);
+    rowKinds.push("normal");
+  }
+  return { headers, rows: matrixRows, rowKinds, keyRows };
+}
+

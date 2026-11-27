@@ -552,3 +552,64 @@ fn lineage_reproduces_outputs() {
     }
     assert!(lineage_reproduces(&r.lineage, &outs, &d("0.01")));
 }
+
+#[test]
+fn close_period_multi_year_tb() {
+    let mut l = ledger();
+    // Load 2 fiscal years: FY25 (2025-12) and FY26 (2026-01). load_trial_balance auto-closes FY25
+    // into retained earnings at the FY26 boundary; close_period_v1 at 2026-01 must match FY26 NI.
+    let rows = vec![
+        ("2025-12".into(), "1000".into(), d("1500.00")),
+        ("2025-12".into(), "3000".into(), d("-1000.00")),
+        ("2025-12".into(), "4000".into(), d("-800.00")),
+        ("2025-12".into(), "5000".into(), d("300.00")),
+        // FY26: RE now includes FY25 NI (-500), plus FY26 NI (-400 = -600 rev + 200 exp)
+        ("2026-01".into(), "1000".into(), d("1900.00")),
+        ("2026-01".into(), "3000".into(), d("-1000.00")),
+        ("2026-01".into(), "3100".into(), d("-500.00")),
+        ("2026-01".into(), "4000".into(), d("-600.00")),
+        ("2026-01".into(), "5000".into(), d("200.00")),
+    ];
+    l.load_trial_balance("us_mgmt", &rows, "t", None).unwrap();
+    let c = l.close_period("us_mgmt", "US", "2026-01").unwrap();
+    assert!(c.identity_ok);
+    assert_eq!(c.summary["net_income"], money(d("400.00"), "USD"));
+    // Posting a year-end close for FY25 (2025-12) must still allow balance_sheet_v1 on 2025-12.
+    let mut l2 = ledger();
+    let fy1 = vec![
+        ("2025-12".into(), "1000".into(), d("1500.00")),
+        ("2025-12".into(), "3000".into(), d("-1000.00")),
+        ("2025-12".into(), "4000".into(), d("-800.00")),
+        ("2025-12".into(), "5000".into(), d("300.00")),
+    ];
+    l2.load_trial_balance("us_mgmt", &fy1, "t", None).unwrap();
+    let c1 = l2.close_period("us_mgmt", "US", "2025-12").unwrap();
+    l2.post_journals(c1.proposed, "t").unwrap();
+    let sc = statements::Scope {
+        book: "us_mgmt",
+        entity: Some("US"),
+        as_recorded: None,
+        plan: None,
+    };
+    let bs = statements::balance_sheet(&l2, &statements::StatementDef::default_balance(), &sc, 11, &mut |_| Ok(None)).unwrap();
+    assert!(bs.identity_ok);
+}
+
+#[test]
+fn pvm_large_volume_exact_mix_split() {
+    let r = planning::pvm_core(
+        &[
+            ("SalesCloud".into(), d("116892389"), d("117342389"), d("101.03"), d("104.03")),
+            ("ServiceCloud".into(), d("112169581"), d("112619581"), d("95.97"), d("98.97")),
+            ("PlatformCloud".into(), d("89304178"), d("89754178"), d("85.88"), d("88.88")),
+            ("MarketingCloud".into(), d("37300419"), d("37750419"), d("121.22"), d("124.22")),
+        ],
+        "USD",
+    )
+    .unwrap();
+    assert!(r.identity_ok);
+    let SVal::Money(vol, _) = r.summary["volume"] else { panic!() };
+    let SVal::Money(mix, _) = r.summary["mix"] else { panic!() };
+    let SVal::Money(pure, _) = r.summary["pure_volume"] else { panic!() };
+    assert_eq!(mix.add(&pure).unwrap(), vol);
+}

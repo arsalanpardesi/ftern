@@ -208,6 +208,10 @@ enum Cmd {
         /// Allow a non-loopback bind. Needs a token in FTERN_SERVE_TOKEN.
         #[arg(long)]
         allow_remote: bool,
+        /// Serve the embedded Excel add-in bundle at `/addin/*` over HTTPS (requires
+        /// FTERN_ADDIN_TLS_CERT and FTERN_ADDIN_TLS_KEY; see addin/README.md).
+        #[arg(long)]
+        addin: bool,
     },
     /// Language server over stdio (diagnostics, hover, definition, completion).
     Lsp,
@@ -777,22 +781,50 @@ fn main() -> ExitCode {
                 ftern_agent::mcp::serve_stdio(&mut a);
                 true
             }
-            Cmd::Serve { http, read_only, allow_remote } => {
+            Cmd::Serve {
+                http,
+                read_only,
+                allow_remote,
+                addin,
+            } => {
                 let addr: std::net::SocketAddr = http.parse().map_err(|_| format!("--http needs host:port, not {http}"))?;
                 let token = std::env::var("FTERN_SERVE_TOKEN").ok().filter(|t| !t.is_empty());
                 let loopback = ftern_agent::http::check_bind(&addr, *allow_remote, token.as_deref())?;
+                let tls = if *addin {
+                    let cert = std::env::var("FTERN_ADDIN_TLS_CERT")
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                        .ok_or("Excel requires HTTPS for --addin: set FTERN_ADDIN_TLS_CERT and FTERN_ADDIN_TLS_KEY (see addin/README.md)")?;
+                    let key = std::env::var("FTERN_ADDIN_TLS_KEY")
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                        .ok_or("Excel requires HTTPS for --addin: set FTERN_ADDIN_TLS_CERT and FTERN_ADDIN_TLS_KEY (see addin/README.md)")?;
+                    Some(ftern_agent::http::load_tls_config(&cert, &key)?)
+                } else {
+                    None
+                };
                 let mut a = open(&cli)?;
                 a.read_only = a.read_only || *read_only;
                 let listener = std::net::TcpListener::bind(addr).map_err(|e| format!("cannot bind {addr}: {e}"))?;
                 let bound = listener.local_addr().map_err(|e| e.to_string())?;
+                let scheme = if tls.is_some() { "https" } else { "http" };
                 eprintln!(
-                    "ftern serving {} on http://{bound} ({}{})",
+                    "ftern serving {} on {scheme}://{bound} ({}{}{})",
                     cli.ws,
                     if a.read_only { "read-only" } else { "read-write" },
-                    if token.is_some() { ", token required" } else { "" }
+                    if token.is_some() { ", token required" } else { "" },
+                    if *addin { ", add-in at /addin/taskpane.html" } else { "" }
                 );
-                let cfg = ftern_agent::http::HttpConfig { token, loopback };
-                ftern_agent::http::serve(&mut a, listener, &cfg);
+                let cfg = ftern_agent::http::HttpConfig {
+                    token,
+                    loopback,
+                    addin: *addin,
+                };
+                if let Some(tls_cfg) = tls {
+                    ftern_agent::http::serve_tls(&mut a, listener, &cfg, tls_cfg);
+                } else {
+                    ftern_agent::http::serve(&mut a, listener, &cfg);
+                }
                 true
             }
             Cmd::Lsp => return Ok(lsp::serve_stdio() == 0),

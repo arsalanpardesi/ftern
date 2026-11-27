@@ -798,6 +798,12 @@ impl Workspace {
 
     // ---------- writes ----------
 
+    /// Current audit head for polling and optimistic concurrency (`head` verb, excel_addin_spec §5).
+    pub fn head(&self) -> Result<(i64, Option<String>, Option<String>)> {
+        let (seq, at) = self.store.audit_head()?;
+        Ok((seq, self.model_hash.clone(), at.map(ftern_types::format_timestamp_us)))
+    }
+
     pub fn write(&mut self, req: &WriteReq, reason: Option<&str>) -> Result<WriteOutcome> {
         let mut outs = self.write_many(std::slice::from_ref(req), reason)?;
         Ok(outs.remove(0))
@@ -806,8 +812,27 @@ impl Workspace {
     /// Several writes as one batch: every one is validated in memory first, then they are
     /// persisted together in one transaction with one audit event, or not at all.
     pub fn write_many(&mut self, reqs: &[WriteReq], reason: Option<&str>) -> Result<Vec<WriteOutcome>> {
+        self.write_many_if_seq(reqs, reason, None)
+    }
+
+    /// Batch write with optional optimistic concurrency check (`if_seq`). Refuses with
+    /// `FTERN_CONFLICT` if a write touching any of the same `(input, version)` pairs (or a model
+    /// change) has landed after `if_seq`.
+    pub fn write_many_if_seq(&mut self, reqs: &[WriteReq], reason: Option<&str>, if_seq: Option<i64>) -> Result<Vec<WriteOutcome>> {
         if reqs.iter().any(|r| !r.dry_run) {
             self.writable()?;
+            if let Some(expected) = if_seq {
+                let mut targets: Vec<(String, String)> = reqs.iter().filter(|r| !r.dry_run).map(|r| (r.target.clone(), r.version.clone())).collect();
+                targets.sort();
+                targets.dedup();
+                if self.store.has_input_writes_since(expected, &targets)? {
+                    let (cur_seq, _) = self.store.audit_head()?;
+                    return Err(
+                        Error::new(Code::Conflict, format!("workspace changed since audit seq {expected} (current seq {cur_seq})"))
+                            .fix("Refresh the grid from the workspace, then replay your edits."),
+                    );
+                }
+            }
         }
         let mut outs = vec![];
         for req in reqs {
@@ -836,11 +861,17 @@ impl Workspace {
         let actor = self.actor.clone();
         let e = self.engine()?;
         let shared_of = |input: &str| matches!(e.model.nodes.get(input).map(|n| &n.kind), Some(ftern_lang::NodeKind::Input(d)) if d.shared);
-        type Row = (String, String, String, Val, bool, BTreeMap<String, String>);
+        type Row = (String, String, String, Val, bool, BTreeMap<String, String>, Option<String>);
         let rows: Vec<Row> = changes
             .iter()
             .map(|(r, ch)| {
                 let mode = format!("{:?}", r.mode).to_lowercase();
+                let cell_reason = match (r.via.as_deref(), reason) {
+                    (Some(v), Some(rs)) => Some(format!("[via={v}] {rs}")),
+                    (Some(v), None) => Some(format!("[via={v}]")),
+                    (None, Some(rs)) => Some(rs.to_string()),
+                    (None, None) => None,
+                };
                 (
                     ch.input.clone(),
                     ch.version.clone(),
@@ -848,12 +879,13 @@ impl Workspace {
                     ch.new.clone(),
                     shared_of(&ch.input),
                     ch.keys.iter().cloned().collect(),
+                    cell_reason,
                 )
             })
             .collect();
         let res = self.store.tx(|s| {
             let mut cells: Vec<Vec<DV>> = Vec::with_capacity(rows.len());
-            for (input, version, mode, new, shared, keys) in &rows {
+            for (input, version, mode, new, shared, keys, cell_reason) in &rows {
                 let coords = canon(&json!(keys));
                 let seq = s.next_seq()?;
                 let (c, scv, t, blank) = match new {
@@ -876,7 +908,7 @@ impl Workspace {
                     txt(mode),
                     txt(&actor),
                     DV::Timestamp(duckdb::types::TimeUnit::Microsecond, at),
-                    match reason {
+                    match cell_reason {
                         Some(r) => txt(r),
                         None => DV::Null,
                     },
