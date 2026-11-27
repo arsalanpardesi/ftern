@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-2563EB.svg?style=flat-square" alt="License: Apache-2.0" /></a>
-  <img src="https://img.shields.io/badge/Rust-1.100%2B-0F172A.svg?style=flat-square&logo=rust" alt="Rust 1.100+" />
-  <img src="https://img.shields.io/badge/Money-Exact_Decimal-10B981.svg?style=flat-square" alt="Exact Decimal" />
-  <img src="https://img.shields.io/badge/Conformance-47%2F47_passing-10B981.svg?style=flat-square" alt="Conformance 47/47" />
-  <img src="https://img.shields.io/badge/Surfaces-CLI_%C2%B7_MCP_%C2%B7_HTTP_%C2%B7_Excel-2563EB.svg?style=flat-square" alt="CLI, MCP, HTTP, Excel" />
-  <img src="https://img.shields.io/badge/Bindings-Python_%C2%B7_Node_%C2%B7_WASM-0F172A.svg?style=flat-square" alt="Python, Node, WASM" />
+  <a href="LICENSE"><img src="assets/badges/license.svg" alt="License: Apache-2.0" /></a>
+  <img src="assets/badges/rust.svg" alt="Rust 1.100+" />
+  <img src="assets/badges/money.svg" alt="Money: Exact Decimal" />
+  <img src="assets/badges/conformance.svg" alt="Conformance: 47/47 passing" />
+  <img src="assets/badges/surfaces.svg" alt="Surfaces: CLI, MCP, HTTP, Excel" />
+  <img src="assets/badges/bindings.svg" alt="Bindings: Python, Node, WASM" />
 </p>
 
 ---

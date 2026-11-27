@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="216" height="20" role="img" aria-label="Bindings: Python · Node · WASM">
+  <title>Bindings: Python · Node · WASM</title>
+  <rect width="66" height="20" fill="#334155"/>
+  <rect x="66" width="150" height="20" fill="#0F172A"/>
+  <g fill="#FFFFFF" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+    <text x="33" y="14">Bindings</text>
+    <text x="141" y="14">Python · Node · WASM</text>
+  </g>
+</svg>
