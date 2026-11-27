@@ -1,0 +1,35 @@
+{
+  "functions": [
+    {
+      "id": "VALUE",
+      "name": "VALUE",
+      "description": "Return one ftern cell value (number if <= 15 significant digits, otherwise exact text).",
+      "parameters": [
+        { "name": "measure", "description": "Measure or input name", "type": "string" },
+        { "name": "version", "description": "Version name (e.g. Fcst, Budget)", "type": "string" },
+        { "name": "coord1", "description": "Optional coordinate as Dim=Member", "type": "string", "optional": true },
+        { "name": "coord2", "description": "Optional coordinate as Dim=Member", "type": "string", "optional": true },
+        { "name": "coord3", "description": "Optional coordinate as Dim=Member", "type": "string", "optional": true },
+        { "name": "coord4", "description": "Optional coordinate as Dim=Member", "type": "string", "optional": true }
+      ],
+      "result": { "type": "any" }
+    },
+    {
+      "id": "QUERY",
+      "name": "QUERY",
+      "description": "Run a Tern query and spill a dynamic array with headers.",
+      "parameters": [
+        { "name": "tern_query", "description": "Tern query text", "type": "string" },
+        { "name": "version", "description": "Optional version name", "type": "string", "optional": true }
+      ],
+      "result": { "dimensionality": "matrix", "type": "any" }
+    },
+    {
+      "id": "STAMP",
+      "name": "STAMP",
+      "description": "Return the workspace model hash and current audit sequence number.",
+      "parameters": [],
+      "result": { "type": "string" }
+    }
+  ]
+}
