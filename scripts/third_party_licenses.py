@@ -38,7 +38,7 @@ OVERRIDES = {
     "napi-sys": "crates/napi-rs/LICENSE",
 }
 # The libduckdb-sys version whose bundle licenses/duckdb-third-party/ was fetched for.
-DUCKDB_BUNDLE = {"libduckdb-sys": "1.20000.1"}
+DUCKDB_BUNDLE = {"libduckdb-sys": "1.20000.2"}
 
 
 def fail(msg):
