@@ -33,7 +33,7 @@ duckdb = { version = "=1.20000.1", features = ["bundled", "vscalar", "vscalar-ar
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.1"
 hex = "0.4.3"
-sqlparser = { version = "0.63.0", features = ["visitor"] }
+sqlparser = { version = "0.64.0", features = ["visitor"] }
 clap = { version = "4.6.7", features = ["derive"] }
 num-bigint = "0.5.1"
 num-integer = "0.1.47"
