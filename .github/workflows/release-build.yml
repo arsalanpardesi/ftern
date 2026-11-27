@@ -1,0 +1,105 @@
+name: release-build
+
+# Builds the release artifacts on every platform and attaches them to a draft GitHub Release.
+# It publishes nothing to crates.io or PyPI: those uploads are done by hand.
+#
+# Run it by hand on a tag: Actions -> release-build -> Run workflow -> "Use workflow from":
+# the tag (e.g. v0.1.0). The tag must equal "v" + [workspace.package].version.
+#
+# It runs only on a public repository. On a private one, GitHub bills macOS minutes at 10x
+# and Windows at 2x, so a single run would use about half of the free plan's monthly
+# minutes. Every job is skipped while the repository is private.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.100.0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  draft:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Create the draft release
+        run: |
+          if [ "${GITHUB_REF_TYPE}" != "tag" ] || ! [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "run this workflow on a release tag such as v0.1.0, not ${GITHUB_REF}" >&2; exit 1
+          fi
+          if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft --verify-tag \
+              --title "ftern ${GITHUB_REF_NAME}" --notes "Draft: artifacts built by the release-build workflow."
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The sdist is platform-independent: built once, here.
+          - { os: macos-latest, target: aarch64-apple-darwin, py: python3, once: "--sdist" }
+          - { os: macos-latest, target: x86_64-apple-darwin, py: python3, once: "" }
+          # Ubuntu 22.04 (glibc 2.35) is the oldest runner: the Linux wheels and binaries need glibc 2.35+.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, py: python3, once: "" }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, py: python3, once: "" }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, py: python, once: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Checked out with git directly: no third-party action runs in this workflow.
+      - name: Check out the tag
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${auth}"
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch -q origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Toolchain
+        run: |
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal
+          rustup default "${RUST_TOOLCHAIN}"
+          rustup target add "${TARGET}"
+        env:
+          TARGET: ${{ matrix.target }}
+      - name: The tag matches the version
+        run: |
+          v="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          if [ "v${v}" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${v}" >&2; exit 1
+          fi
+      - name: Pinned maturin
+        run: ${PY} scripts/install_tools.py --release-only
+        env:
+          PY: ${{ matrix.py }}
+      - name: Build
+        run: ${PY} scripts/package_release.py check python cli --target "${TARGET}" ${ONCE}
+        env:
+          PY: ${{ matrix.py }}
+          TARGET: ${{ matrix.target }}
+          ONCE: ${{ matrix.once }}
+      - name: Attach to the draft release
+        run: |
+          # The add-in manifest is the same on every platform: one job attaches it.
+          files=$(find dist -type f ! -name manifest.xml | sort)
+          if [ "${TARGET}" = "aarch64-apple-darwin" ]; then files="${files} $(find dist -name manifest.xml)"; fi
+          gh release upload "${GITHUB_REF_NAME}" ${files} --repo "${GITHUB_REPOSITORY}" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}

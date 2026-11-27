@@ -1,0 +1,39 @@
+# ASC 606 Revenue Recognition Model (Multi-Element Enterprise Software)
+tern 1.0
+model asc606_revrec
+uses pack fpa_v1
+
+calendar Cal = monthly(start: 2025-01-01, end: 2027-02-01, fiscal_year_start: Jan)
+time Time = Cal
+
+dimension Entity {
+  member US name "NovaCloud US" { currency: "USD" }
+}
+
+dimension Account {
+  # Assets
+  member "1000" name "Cash"                    { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1100" name "Accounts receivable"     { type: asset, cf_class: operating, monetary: true, tags: "ar" }
+
+  # Liabilities
+  member "2000" name "Accounts payable"        { type: liability, cf_class: operating, monetary: true, tags: "ap" }
+  member "2200" name "Deferred revenue - SaaS" { type: liability, cf_class: operating, monetary: true }
+  member "2210" name "Deferred revenue - Serv" { type: liability, cf_class: operating, monetary: true }
+
+  # Equity
+  member "3000" name "Common stock"            { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"       { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings"   { type: equity, cf_class: financing, tags: "current_year_earnings" }
+
+  # Revenue (ASC 606 disaggregation)
+  member "4010" name "Subscription revenue"    { type: revenue }
+  member "4020" name "On-prem license revenue" { type: revenue }
+  member "4030" name "Implementation revenue"  { type: revenue }
+  member "4040" name "Premium support revenue" { type: revenue }
+
+  # Expenses
+  member "5010" name "Cloud hosting cost"      { type: expense }
+  member "6100" name "Operating expenses"      { type: expense }
+}
+
+version Actual kind actual

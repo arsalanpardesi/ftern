@@ -1,0 +1,68 @@
+# Healthcare provider: visits by service x payer mix x reimbursement rate, bad debt,
+# clinical staffing and supplies, claims receivable days.
+tern 1.0
+model healthcare
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2026-01-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit visit
+unit fte
+
+dimension Entity { member US name "Valley Health" { currency: "USD" } }
+
+dimension Account {
+  member "1000" name "Cash"                  { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1100" name "Patient receivables"   { type: asset, cf_class: operating, monetary: true, tags: "ar" }
+  member "3000" name "Fund balance"          { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"     { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings" { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "4000" name "Net patient revenue"   { type: revenue }
+  member "4100" name "Implicit price concessions" { type: contra_revenue }
+  member "5000" name "Clinical salaries"     { type: expense }
+  member "5100" name "Medical supplies"      { type: expense }
+}
+
+dimension Service { members ["Outpatient", "Inpatient", "Imaging"] }
+dimension Payer   { members ["Commercial", "Medicare", "Medicaid", "SelfPay"] }
+
+version Actual kind actual
+version Budget kind budget   horizon @FY26 opening Actual
+version Fcst   kind forecast horizon @FY26 actuals_through @2026-03 opening Actual
+
+input Visits: quantity<visit> over [Service, Time] default 4000 visit
+input PayerMix: number over [Payer] default 25%
+input Reimbursement: money<USD>/visit over [Service, Payer] default 180 USD/visit
+input Concession: number over [Payer] default 3%
+input ClinicalFte: quantity<fte> over [Service, Time] default 40 fte
+input CostPerFte: money<USD>/fte over [Service] default 9500 USD/fte
+input SuppliesPerVisit: money<USD>/visit over [Service] default 22 USD/visit
+
+# Payer mix splits visits by an intensive share; the split keeps the total.
+measure PayerVisits: quantity<visit> over [Service, Payer, Time] = Visits * PayerMix
+measure GrossRevenue: money<USD> over [Service, Payer, Time] = PayerVisits * Reimbursement
+measure Concessions: money<USD> over [Service, Payer, Time] round 2 = GrossRevenue * Concession
+measure NetCollectible: money<USD> over [Time] = sum(GrossRevenue - Concessions over Service, Payer)
+measure Collections: money<USD> over [Time] = collections_dso(NetCollectible, 50, 0 USD)
+measure Staffing: money<USD> over [Service, Time] = ClinicalFte * CostPerFte
+measure Supplies: money<USD> over [Service, Time] = Visits * SuppliesPerVisit
+
+metric NetRevenuePerVisit = revenue_per_visit(sum(GrossRevenue - Concessions over Service, Payer), sum(Visits over Service))
+metric MedicareShare = payer_share(sum(GrossRevenue[Payer: Payer."Medicare"] over Service), sum(GrossRevenue over Service, Payer))
+metric VisitsPerFte = productivity(sum(Visits over Service), sum(ClinicalFte over Service))
+# The payer mix of visits must account for every visit.
+check MixCoversVisits: sum(PayerVisits over Payer) = Visits
+
+post GrossRevenue dr PatientReceivables       cr NetPatientRevenue  dims [Service, Payer]
+post Concessions  dr ImplicitPriceConcessions cr PatientReceivables dims [Service, Payer]
+post Collections  dr Cash                     cr PatientReceivables
+post Staffing     dr ClinicalSalaries         cr Cash               dims [Service]
+post Supplies     dr MedicalSupplies          cr Cash               dims [Service]
+
+statement IncomeStatement kind income {
+  line Revenue = accounts(type: [revenue, contra_revenue])
+  line Salaries = accounts(keys: ["5000"])
+  line SuppliesCost = accounts(keys: ["5100"])
+  subtotal NetIncome = Revenue - Salaries - SuppliesCost
+  metric OperatingMargin = NetIncome / Revenue format percent
+}

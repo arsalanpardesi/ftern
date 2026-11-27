@@ -1,12 +1,16 @@
 [package]
 name = "ftern-types"
-description = "ftern values: exact decimal, money, units, rounding, calendars, day counts (spec 03, 04 §2)."
+description = "Exact decimal money, units, rounding, calendars and day counts for the ftern finance engine."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords = ["finance","decimal","money","fpa","accounting"]
+categories = ["finance","mathematics"]
 
 [dependencies]
 num-bigint.workspace = true

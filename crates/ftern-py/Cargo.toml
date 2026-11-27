@@ -1,12 +1,12 @@
 [package]
 name = "ftern-py"
-description = "Python bindings for ftern (spec 14 §2), built with maturin."
+description = "Python bindings for ftern, built with maturin. Published to PyPI as `ftern`, not to crates.io."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = false
 
 [lib]
 name = "_ftern"

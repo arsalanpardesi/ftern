@@ -1,0 +1,386 @@
+[
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-01-01",
+    "valid_to": "2024-02-01",
+    "price": "1.0850"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-01-01",
+    "valid_to": "2024-02-01",
+    "price": "1.2650"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-02-01",
+    "valid_to": "2024-03-01",
+    "price": "1.0870"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-02-01",
+    "valid_to": "2024-03-01",
+    "price": "1.2670"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-03-01",
+    "valid_to": "2024-04-01",
+    "price": "1.0890"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-03-01",
+    "valid_to": "2024-04-01",
+    "price": "1.2690"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-04-01",
+    "valid_to": "2024-05-01",
+    "price": "1.0910"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-04-01",
+    "valid_to": "2024-05-01",
+    "price": "1.2710"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-05-01",
+    "valid_to": "2024-06-01",
+    "price": "1.0930"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-05-01",
+    "valid_to": "2024-06-01",
+    "price": "1.2730"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-06-01",
+    "valid_to": "2024-07-01",
+    "price": "1.0950"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-06-01",
+    "valid_to": "2024-07-01",
+    "price": "1.2750"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-07-01",
+    "valid_to": "2024-08-01",
+    "price": "1.0970"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-07-01",
+    "valid_to": "2024-08-01",
+    "price": "1.2770"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-08-01",
+    "valid_to": "2024-09-01",
+    "price": "1.0990"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-08-01",
+    "valid_to": "2024-09-01",
+    "price": "1.2790"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-09-01",
+    "valid_to": "2024-10-01",
+    "price": "1.1010"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-09-01",
+    "valid_to": "2024-10-01",
+    "price": "1.2810"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-10-01",
+    "valid_to": "2024-11-01",
+    "price": "1.1030"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-10-01",
+    "valid_to": "2024-11-01",
+    "price": "1.2830"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-11-01",
+    "valid_to": "2024-12-01",
+    "price": "1.1050"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-11-01",
+    "valid_to": "2024-12-01",
+    "price": "1.2850"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-12-01",
+    "valid_to": "2025-01-01",
+    "price": "1.1070"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2024-12-01",
+    "valid_to": "2025-01-01",
+    "price": "1.2870"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-01-01",
+    "valid_to": "2025-02-01",
+    "price": "1.1090"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-01-01",
+    "valid_to": "2025-02-01",
+    "price": "1.2890"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-02-01",
+    "valid_to": "2025-03-01",
+    "price": "1.1110"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-02-01",
+    "valid_to": "2025-03-01",
+    "price": "1.2910"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-03-01",
+    "valid_to": "2025-04-01",
+    "price": "1.1130"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-03-01",
+    "valid_to": "2025-04-01",
+    "price": "1.2930"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-04-01",
+    "valid_to": "2025-05-01",
+    "price": "1.1150"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-04-01",
+    "valid_to": "2025-05-01",
+    "price": "1.2950"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-05-01",
+    "valid_to": "2025-06-01",
+    "price": "1.1170"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-05-01",
+    "valid_to": "2025-06-01",
+    "price": "1.2970"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-06-01",
+    "valid_to": "2025-07-01",
+    "price": "1.1190"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-06-01",
+    "valid_to": "2025-07-01",
+    "price": "1.2990"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-07-01",
+    "valid_to": "2025-08-01",
+    "price": "1.1210"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-07-01",
+    "valid_to": "2025-08-01",
+    "price": "1.3010"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-08-01",
+    "valid_to": "2025-09-01",
+    "price": "1.1230"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-08-01",
+    "valid_to": "2025-09-01",
+    "price": "1.3030"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-09-01",
+    "valid_to": "2025-10-01",
+    "price": "1.1250"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-09-01",
+    "valid_to": "2025-10-01",
+    "price": "1.3050"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-10-01",
+    "valid_to": "2025-11-01",
+    "price": "1.1270"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-10-01",
+    "valid_to": "2025-11-01",
+    "price": "1.3070"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-11-01",
+    "valid_to": "2025-12-01",
+    "price": "1.1290"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-11-01",
+    "valid_to": "2025-12-01",
+    "price": "1.3090"
+  },
+  {
+    "base": "EUR",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-12-01",
+    "valid_to": "2026-01-01",
+    "price": "1.1310"
+  },
+  {
+    "base": "GBP",
+    "quote": "USD",
+    "type": "closing",
+    "valid_from": "2025-12-01",
+    "valid_to": "2026-01-01",
+    "price": "1.3110"
+  }
+]

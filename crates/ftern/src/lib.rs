@@ -1,4 +1,4 @@
-//! ftern: an open finance engine for FP&A (spec in `spec/`). This crate is the public facade:
+//! ftern: an open finance engine for FP&A. This crate is the public facade:
 //! [`Workspace`] opens a `.ftern` file, loads a Tern model, writes inputs, posts journals,
 //! runs operators and answers queries.
 

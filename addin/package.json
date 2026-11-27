@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Thin Office.js task pane and custom functions for ftern (spec/excel_addin_spec.md).",
+  "description": "Thin Office.js task pane and custom functions for ftern.",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test test.mjs"

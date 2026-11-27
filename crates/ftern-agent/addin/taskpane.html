@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>ftern — Exact FP&amp;A</title>
+  <link rel="stylesheet" href="./taskpane.css"/>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <script type="module" src="./functions.js"></script>
+  <script type="module" src="./taskpane.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-wrap">
+      <img src="./icon-32.png" class="logo-img" alt="ftern"/>
+      <div>
+        <div class="brand">ftern</div>
+        <div id="meta-sub" class="sub mono">Connecting…</div>
+      </div>
+    </div>
+    <div id="status-badge" class="badge">Connecting…</div>
+  </header>
+
+  <section id="auth-section" class="card hidden">
+    <div class="card-title">Remote Bearer Token</div>
+    <div class="inline-row">
+      <input id="token-input" type="password" placeholder="FTERN_SERVE_TOKEN (memory only)"/>
+      <button id="token-apply" type="button" class="primary">Connect</button>
+    </div>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab active" data-tab="statements">Statements</button>
+    <button type="button" class="tab" data-tab="pivot">Pivot</button>
+    <button type="button" class="tab" data-tab="plan">Plan</button>
+    <button type="button" class="tab" data-tab="inspect">Inspect</button>
+  </nav>
+
+  <section id="error-box" class="banner error hidden"></section>
+  <section id="ok-box" class="banner ok hidden"></section>
+
+  <!-- TAB 1: THREE STATEMENTS -->
+  <main id="tab-statements" class="tab-panel">
+    <div class="card">
+      <div class="card-title">Three-Statement Reports</div>
+      <p class="hint">Insert audited, identity-verified historical actuals and forecast statements with dates across columns and line items as rows.</p>
+      <div class="two-col">
+        <div>
+          <label for="stmt-book">Book</label>
+          <select id="stmt-book"></select>
+        </div>
+        <div>
+          <label for="stmt-version">Forecast Version</label>
+          <select id="stmt-version"></select>
+        </div>
+      </div>
+      <label for="stmt-horizon">Period Columns</label>
+      <select id="stmt-horizon">
+        <option value="4yr">FY24A · FY25A · FY26A · FY27 Forecast (4-Year)</option>
+        <option value="fy27_qtr">FY27 Quarterly (Q1 · Q2 · Q3 · Q4 · Full Year)</option>
+      </select>
+    </div>
+
+    <div class="stmt-list">
+      <button id="btn-stmt-is" type="button" class="stmt-card">
+        <div class="stmt-name">Income Statement (P&amp;L)</div>
+        <div class="stmt-desc">Revenue, Gross Profit, OpEx, Operating Income, Net Income &amp; Margins</div>
+      </button>
+      <button id="btn-stmt-bs" type="button" class="stmt-card">
+        <div class="stmt-name">Balance Sheet</div>
+        <div class="stmt-desc">Assets, Liabilities &amp; Equity (Assets = Liabilities + Equity verified)</div>
+      </button>
+      <button id="btn-stmt-cf" type="button" class="stmt-card">
+        <div class="stmt-name">Cash Flow Statement (Indirect)</div>
+        <div class="stmt-desc">Operating, Investing &amp; Financing cash flows (strict cash tie-out)</div>
+      </button>
+    </div>
+  </main>
+
+  <!-- TAB 2: VISUAL PIVOT BUILDER -->
+  <main id="tab-pivot" class="tab-panel hidden">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Fields (Measures &amp; Inputs)</div>
+        <div class="chip-row">
+          <button type="button" class="chip" data-preset="pnl">P&amp;L</button>
+          <button type="button" class="chip" data-preset="cloud">By Cloud</button>
+          <button type="button" class="chip" data-preset="kpi">KPIs</button>
+          <button type="button" class="chip" data-preset="clear">Clear</button>
+        </div>
+      </div>
+      <input id="field-search" type="search" placeholder="Filter measures, metrics, inputs…"/>
+      <div id="field-list" class="field-list"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Pivot Layout</div>
+      <div class="two-col">
+        <div>
+          <label for="pivot-rows">Rows</label>
+          <select id="pivot-rows"></select>
+        </div>
+        <div>
+          <label for="pivot-cols">Columns</label>
+          <select id="pivot-cols"></select>
+        </div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label for="pivot-version">Version</label>
+          <select id="pivot-version"></select>
+        </div>
+        <div>
+          <label for="pivot-compare">Compare To</label>
+          <select id="pivot-compare"></select>
+        </div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label for="pivot-time">Period Filter</label>
+          <select id="pivot-time">
+            <option value="@FY27">FY27 (@FY27)</option>
+            <option value="@FY27.Q1">FY27 Q1</option>
+            <option value="@FY27.Q2">FY27 Q2</option>
+            <option value="@FY27.Q3">FY27 Q3</option>
+            <option value="@FY27.Q4">FY27 Q4</option>
+            <option value="">All Periods</option>
+          </select>
+        </div>
+        <div>
+          <label for="pivot-as-recorded">as_recorded (optional)</label>
+          <input id="pivot-as-recorded" type="text" placeholder="Live"/>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-insert-pivot" type="button" class="primary grow">Insert Pivot Grid</button>
+        <button id="btn-insert-table" type="button">Flat Excel Table</button>
+      </div>
+      <p id="pivot-note" class="hint hidden">Flat Excel Tables let you attach native Excel PivotTables (Excel float sums). ftern Pivot Grids keep exact decimal totals.</p>
+    </div>
+  </main>
+
+  <!-- TAB 3: PLANNING WRITEBACK -->
+  <main id="tab-plan" class="tab-panel hidden">
+    <div class="card">
+      <div class="card-title">Planning Writeback</div>
+      <div id="readonly-banner" class="banner warn hidden">Server is read-only. Planning writes are disabled.</div>
+      <div id="conflict-banner" class="banner error hidden">
+        <span id="conflict-text">Workspace changed since last refresh (FTERN_CONFLICT).</span>
+        <button id="btn-conflict-replay" type="button">Refresh &amp; Replay</button>
+      </div>
+      <div class="two-col">
+        <div>
+          <label for="write-version">Version</label>
+          <select id="write-version"></select>
+        </div>
+        <div>
+          <label for="write-input">Input</label>
+          <select id="write-input"></select>
+        </div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label for="write-mode">Mode</label>
+          <select id="write-mode">
+            <option value="set">set</option>
+            <option value="spread">spread</option>
+            <option value="adjust">adjust</option>
+            <option value="clear">clear</option>
+          </select>
+        </div>
+        <div>
+          <label for="write-value">Value (exact decimal)</label>
+          <input id="write-value" type="text" placeholder="250000000"/>
+        </div>
+      </div>
+      <label for="write-cell">Cell Coordinates (Dim=Member, comma-separated)</label>
+      <input id="write-cell" type="text" placeholder="Time=@FY27.Q4"/>
+      <label for="write-reason">Audit Reason</label>
+      <input id="write-reason" type="text" placeholder="Q4 AI infrastructure update"/>
+      <div class="actions">
+        <button id="btn-stage-edit" type="button">Stage Edit</button>
+        <button id="btn-preview-batch" type="button">Preview</button>
+        <button id="btn-commit-batch" type="button" class="primary">Commit</button>
+        <button id="btn-clear-batch" type="button">Clear</button>
+      </div>
+      <div id="pending-summary" class="mono small">0 pending edit(s)</div>
+      <pre id="write-output" class="output"></pre>
+    </div>
+  </main>
+
+  <!-- TAB 4: INSPECT, EXPLAIN & PACKS -->
+  <main id="tab-inspect" class="tab-panel hidden">
+    <div class="card">
+      <div class="card-title">Cell Lineage &amp; Drill-Down</div>
+      <p class="hint">Select any value cell in an ftern grid to inspect its exact formula tree or drill down by period.</p>
+      <div class="actions">
+        <button id="btn-explain" type="button" class="primary">Explain Active Cell</button>
+        <button id="btn-drill" type="button">Drill Down</button>
+      </div>
+      <pre id="explain-output" class="output"></pre>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Board Pack Refresh</div>
+      <p class="hint">Re-query every saved ftern grid in order and stamp provenance into <span class="mono">_ftern_pack_stamp</span>.</p>
+      <div class="actions">
+        <button id="btn-refresh-all" type="button" class="primary">Refresh All &amp; Stamp Pack</button>
+      </div>
+    </div>
+
+    <details class="card">
+      <summary class="card-title clickable">Advanced Tern Query</summary>
+      <textarea id="adv-query" rows="3" placeholder="query SubRevenue by Product where Time in @FY27"></textarea>
+      <div class="actions">
+        <button id="btn-adv-run" type="button">Insert Query Result</button>
+      </div>
+    </details>
+  </main>
+</body>
+</html>

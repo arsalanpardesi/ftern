@@ -1,0 +1,5 @@
+# Healthcare KPIs (pure functions, spec 05 §4.9).
+fn revenue_per_visit(revenue: money<C>, visits: quantity<visit>) -> money<C>/visit = safe_div(revenue, visits, else: blank)
+fn payer_share(part: money<C>, total: money<C>) -> number = safe_div(part, total, else: blank)
+fn productivity(visits: quantity<visit>, staff: quantity<fte>) -> quantity<visit/fte> = safe_div(visits, staff, else: blank)
+fn collection_rate(collected: money<C>, charged: money<C>) -> number = safe_div(collected, charged, else: blank)

@@ -1,6 +1,7 @@
 {
   "name": "ftern",
-  "description": "An exact finance engine for FP&A (Node binding).",
+  "private": true,
+  "description": "An exact finance engine for FP&A (Node binding). Not published to npm yet: build it locally.",
   "license": "Apache-2.0",
   "main": "index.js",
   "files": ["index.js", "ftern.node"],

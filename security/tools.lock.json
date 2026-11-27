@@ -11,5 +11,6 @@
     }
   },
   "cargo-deny": { "version": "0.20.2" },
-  "cargo-cyclonedx": { "version": "0.5.10" }
+  "cargo-cyclonedx": { "version": "0.5.10" },
+  "maturin": { "version": "1.16.0", "comment": "Builds the Python wheels and sdist (scripts/package_release.py). Installed only with --release. 1.16.0 published 2026-10-29, past the seven-day cooldown." }
 }

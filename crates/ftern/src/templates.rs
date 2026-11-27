@@ -11,64 +11,64 @@ pub const TEMPLATES: &[(&str, &str, TemplateFiles)] = &[
         "saas",
         "Subscription software: seats x price, payroll, capex, ARR KPIs",
         &[
-            ("model.tern", include_str!("../../../examples/saas/model.tern")),
-            ("functions.tern", include_str!("../../../examples/saas/functions.tern")),
+            ("model.tern", include_str!("../templates/saas/model.tern")),
+            ("functions.tern", include_str!("../templates/saas/functions.tern")),
         ],
     ),
     (
         "retail",
         "Stores x sales per store by category, margin, inventory days, wages and rent",
         &[
-            ("model.tern", include_str!("../../../examples/retail/model.tern")),
-            ("functions.tern", include_str!("../../../examples/retail/functions.tern")),
+            ("model.tern", include_str!("../templates/retail/model.tern")),
+            ("functions.tern", include_str!("../templates/retail/functions.tern")),
         ],
     ),
     (
         "manufacturing",
         "Volume x price, bill of materials, labor hours, overhead absorption, capacity",
         &[
-            ("model.tern", include_str!("../../../examples/manufacturing/model.tern")),
-            ("functions.tern", include_str!("../../../examples/manufacturing/functions.tern")),
+            ("model.tern", include_str!("../templates/manufacturing/model.tern")),
+            ("functions.tern", include_str!("../templates/manufacturing/functions.tern")),
         ],
     ),
     (
         "services",
         "Professional services: headcount x utilization x bill rate, bonuses, receivable days",
         &[
-            ("model.tern", include_str!("../../../examples/services/model.tern")),
-            ("functions.tern", include_str!("../../../examples/services/functions.tern")),
+            ("model.tern", include_str!("../templates/services/model.tern")),
+            ("functions.tern", include_str!("../templates/services/functions.tern")),
         ],
     ),
     (
         "real_estate",
         "Area x occupancy x rent, property costs, NOI, mortgage interest, cap-rate value",
         &[
-            ("model.tern", include_str!("../../../examples/real_estate/model.tern")),
-            ("functions.tern", include_str!("../../../examples/real_estate/functions.tern")),
+            ("model.tern", include_str!("../templates/real_estate/model.tern")),
+            ("functions.tern", include_str!("../templates/real_estate/functions.tern")),
         ],
     ),
     (
         "lending",
         "A loan book roll-forward, yields, cost of funds, provisions, net interest margin",
         &[
-            ("model.tern", include_str!("../../../examples/lending/model.tern")),
-            ("functions.tern", include_str!("../../../examples/lending/functions.tern")),
+            ("model.tern", include_str!("../templates/lending/model.tern")),
+            ("functions.tern", include_str!("../templates/lending/functions.tern")),
         ],
     ),
     (
         "healthcare",
         "Visits x payer mix x reimbursement, price concessions, staffing, claims days",
         &[
-            ("model.tern", include_str!("../../../examples/healthcare/model.tern")),
-            ("functions.tern", include_str!("../../../examples/healthcare/functions.tern")),
+            ("model.tern", include_str!("../templates/healthcare/model.tern")),
+            ("functions.tern", include_str!("../templates/healthcare/functions.tern")),
         ],
     ),
     (
         "energy",
         "Power generation: MW x capacity factor x hours x price, O&M, depreciation",
         &[
-            ("model.tern", include_str!("../../../examples/energy/model.tern")),
-            ("functions.tern", include_str!("../../../examples/energy/functions.tern")),
+            ("model.tern", include_str!("../templates/energy/model.tern")),
+            ("functions.tern", include_str!("../templates/energy/functions.tern")),
         ],
     ),
 ];

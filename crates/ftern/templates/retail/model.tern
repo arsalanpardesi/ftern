@@ -1,0 +1,85 @@
+# Retail: stores x sales per store by category, gross margin, inventory days, wages, rent.
+tern 1.0
+model retail
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2026-01-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit store
+unit sqft
+
+dimension Entity { member US name "Retail Co" { currency: "USD" } }
+
+dimension Account {
+  member "1000" name "Cash"                     { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1200" name "Merchandise inventory"    { type: asset, cf_class: operating, tags: "inventory" }
+  member "1500" name "Store fixtures"           { type: asset, cf_class: investing }
+  member "1510" name "Accumulated depreciation" { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "2000" name "Accounts payable"         { type: liability, cf_class: operating, monetary: true, tags: "ap" }
+  member "3000" name "Share capital"            { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"        { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings"    { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "4000" name "Net sales"                { type: revenue }
+  member "5000" name "Cost of sales"            { type: expense }
+  member "5100" name "Store wages"              { type: expense }
+  member "5200" name "Occupancy"                { type: expense }
+  member "5300" name "Depreciation"             { type: expense, tags: "depreciation" }
+}
+
+dimension Region { members ["North", "South"] }
+dimension Category { members ["Apparel", "Home", "Grocery"] }
+
+version Actual kind actual
+version Budget kind budget   horizon @FY26 opening Actual
+version Fcst   kind forecast horizon @FY26 actuals_through @2026-03 opening Actual
+
+# Sales: store count by region x monthly sales per store by category
+input Stores: quantity<store> over [Region, Time] default 20 store
+input SalesPerStore: money<USD>/store over [Region, Category, Time] default 60000 USD/store
+input Margin: number over [Category] default 38%
+measure Sales: money<USD> over [Region, Category, Time] = Stores * SalesPerStore
+measure Cogs: money<USD> over [Region, Category, Time] = Sales * (1 - Margin)
+measure TotalCogs: money<USD> over [Time] = sum(Cogs over Region, Category)
+
+# Inventory is held for 60 days of cost; suppliers are paid in 30 days (spec 10 §5)
+input InventoryDays: number over [Time] default 60
+measure Purchases: money<USD> over [Time] = inventory_dio(TotalCogs, InventoryDays, 0 USD)
+measure InventoryBalance = inventory_dio(TotalCogs, InventoryDays, 0 USD, output: closing)
+measure SupplierPayments: money<USD> over [Time] = payments_dpo(Purchases, 30, 0 USD)
+
+# Store costs
+input WagesPerStore: money<USD>/store over [Region, Time] default 30000 USD/store
+input AreaPerStore: quantity<sqft/store> over [Region] default 12000 sqft/store
+input RentPerSqft: money<USD>/sqft over [Region, Time] default 2.10 USD/sqft
+measure Wages: money<USD> over [Region, Time] = Stores * WagesPerStore
+measure Area: quantity<sqft> over [Region, Time] stock = Stores * AreaPerStore
+measure Rent: money<USD> over [Region, Time] = Area * RentPerSqft
+
+# Store fit-outs, depreciated over five years
+input Capex: money<USD> over [Time] default 0 USD
+measure DepExpense: money<USD> over [Time] round 2 = cum(Capex) / 60
+
+metric GrossMarginPct = gross_margin(sum(Sales over Region, Category), sum(Cogs over Region, Category))
+metric SalesPerSqft = sales_density(sum(Sales over Region, Category), sum(Area over Region))
+metric InventoryTurns = inventory_turns(sum(TotalCogs over Time), InventoryBalance)
+check MarginSane: Margin < 100%
+
+post Sales            dr Cash                 cr NetSales             dims [Region, Category]
+post Cogs             dr CostOfSales          cr MerchandiseInventory dims [Region, Category]
+post Purchases        dr MerchandiseInventory cr AccountsPayable
+post SupplierPayments dr AccountsPayable      cr Cash
+post Wages            dr StoreWages           cr Cash                 dims [Region]
+post Rent             dr Occupancy            cr Cash                 dims [Region]
+post Capex            dr StoreFixtures        cr Cash
+post DepExpense       dr Depreciation         cr AccumulatedDepreciation
+
+statement IncomeStatement kind income {
+  line Sales = accounts(type: [revenue, contra_revenue])
+  line CostOfSales = accounts(keys: ["5000"])
+  subtotal GrossProfit = Sales - CostOfSales
+  line StoreCosts = accounts(keys: ["5100", "5200"])
+  subtotal EBITDA = GrossProfit - StoreCosts
+  line DandA = accounts(tag: [depreciation])
+  subtotal NetIncome = EBITDA - DandA
+  metric GrossMargin = GrossProfit / Sales format percent
+}

@@ -8,8 +8,13 @@ holds an organization's actuals, plans and ledger. This file covers:
 
 ## Reporting a vulnerability
 
-Write to **security@ (address to be set before the first public release)**.
-Please do not open a public issue.
+Report it privately on GitHub. Choose one:
+- **Report a vulnerability** on this repository's
+  [Security tab](https://github.com/arsalanpardesi/ftern/security/advisories/new).
+  This opens a private advisory that only the maintainer can see.
+- Contact the maintainer, [arsalanpardesi on GitHub](https://github.com/arsalanpardesi).
+
+Please do not open a public issue, discussion or pull request about it.
 
 Say what you found, how to reproduce it, and what it lets someone do.
 
@@ -47,7 +52,7 @@ Say what you found, how to reproduce it, and what it lets someone do.
   limit.
 - **Bound parameters** for every value in SQL. The gate counts `format!`
   inside SQL calls.
-- **Compiled SQL** (SQL pushdown, `spec/sql_pushdown_spec.md` §8): the engine
+- **Compiled SQL** (SQL pushdown): the engine
   compiles eligible nodes to DuckDB statements from the compiled model only.
   Names are quoted by one function, values are member indices, integer literals
   or bound versions. Statements run only as a `CompiledSql` or `TableName`,
@@ -74,8 +79,8 @@ The last review of new surfaces is
 ## Supply chain
 
 - `scripts/security_scan.py` is run locally before every push. GitHub Actions
-  is turned off for now and will be turned back on when the repo matures.
-  Until then, nothing enforces these checks automatically. Before pushing, run:
+  runs the same gate and the tests once a week (`ci.yml`), not on every push.
+  So a push is checked only when someone runs the gate. Before pushing, run:
 
   ```
   python3 scripts/install_tools.py   # once
@@ -95,11 +100,3 @@ The last review of new surfaces is
 - Dependencies come from crates.io only and are locked with checksums.
 - Pinned tools are installed by `scripts/install_tools.py` and verified by
   sha256.
-
-## Not in place yet
-
-- Automated CI and scheduled security scans. Checks are local for now, so a
-  new advisory is caught only when someone runs the gate.
-- A security contact address and named `CODEOWNERS`.
-- Signed releases and SLSA provenance (spec 02 §6). These arrive with the
-  first published packages.

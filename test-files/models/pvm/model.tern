@@ -1,0 +1,30 @@
+# Multi-Product, Multi-Channel Price-Volume-Mix (PVM) Analysis Model
+tern 1.0
+model commercial_pvm
+uses pack fpa_v1
+
+calendar Cal = monthly(start: 2025-01-01, end: 2026-01-01, fiscal_year_start: Jan)
+time Time = Cal
+unit pkg
+
+dimension Product {
+  members ["EnterpriseSuite", "ProTier", "StarterTier", "AnalyticsAddon", "AIAddon", "SupportPlan"]
+}
+
+dimension Channel {
+  members ["Direct", "Partner", "SelfServe"]
+}
+
+version Actual kind actual
+version Budget kind budget horizon @FY25
+version Promo  kind scenario parent Budget
+
+input Units: quantity<pkg> over [Product, Channel, Time] default 0 pkg
+input UnitPrice: money<USD>/pkg over [Product, Channel, Time] default 0 USD/pkg
+
+measure Revenue: money<USD> over [Product, Channel, Time] round 2 = Units * UnitPrice
+measure ProductRevenue: money<USD> over [Product, Time] = sum(Revenue over Channel)
+measure ChannelRevenue: money<USD> over [Channel, Time] = sum(Revenue over Product)
+measure TotalRevenue: money<USD> over [Time] = sum(ProductRevenue over Product)
+measure TotalUnits: quantity<pkg> over [Time] = sum(sum(Units over Channel) over Product)
+metric BlendedASP: money<USD>/pkg = safe_div(TotalRevenue, TotalUnits, else: blank)

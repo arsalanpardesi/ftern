@@ -1,0 +1,25 @@
+# SaaS ARR & Cohort Retention Model (Multi-Currency B2B SaaS)
+tern 1.0
+model saas_arr_analytics
+uses pack fpa_v1
+
+calendar Cal = monthly(start: 2024-01-01, end: 2026-01-01, fiscal_year_start: Jan)
+time Time = Cal
+
+dimension Entity {
+  member US name "Meridian US"   { currency: "USD" }
+  member EU name "Meridian EU"   { currency: "EUR" }
+  member UK name "Meridian UK"   { currency: "GBP" }
+}
+
+dimension Account {
+  member "1000" name "Cash"                    { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "2200" name "Deferred revenue"        { type: liability, cf_class: operating, monetary: true }
+  member "3100" name "Retained earnings"       { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings"   { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "4010" name "Recurring subscription"  { type: revenue }
+  member "4020" name "Usage overage revenue"   { type: revenue, tags: "usage_variable" }
+  member "4030" name "Services & setup"        { type: revenue, tags: "revenue_nonrecurring" }
+}
+
+version Actual kind actual

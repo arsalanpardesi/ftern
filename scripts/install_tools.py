@@ -4,8 +4,10 @@
   gitleaks        downloaded from its release page, sha256 verified against security/tools.lock.json
   cargo-deny      built from crates.io with --locked at the pinned version (Cargo verifies registry checksums)
   cargo-cyclonedx same, only with --sbom
+  maturin         same, only with --release (builds the Python wheels; scripts/package_release.py)
 
-Usage: python3 scripts/install_tools.py [--sbom]
+Usage: python3 scripts/install_tools.py [--sbom] [--release] [--release-only]
+  --release-only installs maturin alone (a release build machine needs no gate tools).
 """
 import hashlib
 import io
@@ -54,7 +56,7 @@ def install_gitleaks():
 
 def install_cargo_tool(name):
     version = LOCK[name]["version"]
-    dest = os.path.join(TOOLS, "bin", name)
+    dest = os.path.join(TOOLS, "bin", name + (".exe" if os.name == "nt" else ""))
     marker = dest + ".version"
     if os.path.exists(dest) and os.path.exists(marker) and open(marker).read() == version:
         return
@@ -64,7 +66,10 @@ def install_cargo_tool(name):
 
 
 if __name__ == "__main__":
-    install_gitleaks()
-    install_cargo_tool("cargo-deny")
-    if "--sbom" in sys.argv:
-        install_cargo_tool("cargo-cyclonedx")
+    if "--release-only" not in sys.argv:
+        install_gitleaks()
+        install_cargo_tool("cargo-deny")
+        if "--sbom" in sys.argv:
+            install_cargo_tool("cargo-cyclonedx")
+    if "--release" in sys.argv or "--release-only" in sys.argv:
+        install_cargo_tool("maturin")

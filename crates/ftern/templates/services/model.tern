@@ -1,0 +1,69 @@
+# Professional services: headcount by level x available hours x utilization x bill rate,
+# salary cost, receivables days.
+tern 1.0
+model services
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2026-01-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit head
+unit hr
+
+dimension Entity { member US name "Advisory LLP" { currency: "USD" } }
+
+dimension Account {
+  member "1000" name "Cash"                  { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1100" name "Client receivables"    { type: asset, cf_class: operating, monetary: true, tags: "ar" }
+  member "2100" name "Accrued bonuses"       { type: liability, cf_class: operating, monetary: true }
+  member "3000" name "Partner capital"       { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"     { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings" { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "4000" name "Fee revenue"           { type: revenue }
+  member "5000" name "Salaries"              { type: expense }
+  member "5100" name "Bonus expense"         { type: expense }
+  member "5200" name "Office costs"          { type: expense }
+}
+
+dimension Level { members ["Partner", "Manager", "Consultant"] }
+dimension Practice { members ["Advisory", "Tax", "Technology"] }
+
+version Actual kind actual
+version Budget kind budget   horizon @FY26 opening Actual
+version Fcst   kind forecast horizon @FY26 actuals_through @2026-03 opening Actual
+
+input Heads: quantity<head> over [Level, Practice, Time] default 6 head
+input HoursPerHead: quantity<hr/head> over [Time] default 150 hr/head
+input Utilization: number over [Level] default 70%
+input BillRate: money<USD>/hr over [Level, Practice] default 220 USD/hr
+input MonthlySalary: money<USD>/head over [Level] default 11000 USD/head
+input BonusPct: number over [Level] default 15%
+input OfficeCost: money<USD> over [Time] default 120000.00 USD
+
+measure AvailableHours: quantity<hr> over [Level, Practice, Time] = Heads * HoursPerHead
+measure BillableHours: quantity<hr> over [Level, Practice, Time] = AvailableHours * Utilization
+measure Fees: money<USD> over [Level, Practice, Time] = BillableHours * BillRate
+measure Payroll: money<USD> over [Level, Practice, Time] = Heads * MonthlySalary
+measure Bonus: money<USD> over [Level, Practice, Time] = Payroll * BonusPct
+measure Collections: money<USD> over [Time] = collections_dso(sum(Fees over Level, Practice), 60, 0 USD)
+# Bonuses are accrued monthly and paid in December.
+measure BonusPaid: money<USD> over [Time] = if Time.index = 11 then ytd(sum(Bonus over Level, Practice)) else 0 USD
+
+metric RealizedRate = effective_rate(sum(Fees over Level, Practice), sum(BillableHours over Level, Practice))
+metric RevenuePerHead = revenue_per_head(sum(Fees over Level, Practice), sum(Heads over Level, Practice))
+metric Leverage = staff_leverage(sum(Heads over Level, Practice), sum(Heads[Level: Level."Partner"] over Practice))
+
+post Fees        dr ClientReceivables cr FeeRevenue       dims [Level, Practice]
+post Collections dr Cash              cr ClientReceivables
+post Payroll     dr Salaries          cr Cash             dims [Level, Practice]
+post Bonus       dr BonusExpense      cr AccruedBonuses   dims [Level, Practice]
+post BonusPaid   dr AccruedBonuses    cr Cash
+post OfficeCost  dr OfficeCosts       cr Cash
+
+statement IncomeStatement kind income {
+  line Revenue = accounts(type: [revenue, contra_revenue])
+  line PeopleCost = accounts(keys: ["5000", "5100"])
+  subtotal Contribution = Revenue - PeopleCost
+  line Overheads = accounts(keys: ["5200"])
+  subtotal NetIncome = Contribution - Overheads
+  metric ContributionMargin = Contribution / Revenue format percent
+}

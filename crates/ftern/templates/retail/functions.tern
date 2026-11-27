@@ -1,0 +1,5 @@
+# Retail KPIs. Pure functions: they see only their parameters (spec 05 §4.9).
+fn gross_margin(sales: money<C>, cogs: money<C>) -> number = safe_div(sales - cogs, sales, else: blank)
+fn sales_density(sales: money<C>, area: quantity<sqft>) -> money<C>/sqft = safe_div(sales, area, else: blank)
+fn inventory_turns(cogs: money<C>, inventory: money<C>) -> number = safe_div(cogs, inventory, else: blank)
+fn same_store_growth(now: money<C>, year_ago: money<C>) -> number = percent_change(now, year_ago)

@@ -33,7 +33,17 @@
 
 ---
 
+## Install
+
+```sh
+cargo install ftern-cli      # the `ftern` CLI (or download a binary from GitHub Releases)
+pip install ftern            # Python
+cargo add ftern              # Rust library
+```
+
 ## Quick Start
+
+From a clone of this repository:
 
 ```sh
 cargo build --release -p ftern-cli

@@ -1,12 +1,12 @@
 [package]
 name = "ftern-wasm"
-description = "ftern in the browser (spec 14 §3): the language and the in-memory engine as WebAssembly."
+description = "ftern in the browser: the language and the in-memory engine as WebAssembly. Not yet published."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]

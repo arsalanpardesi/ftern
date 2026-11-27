@@ -430,7 +430,7 @@ ftern("fn", "define", "-e", "fn cash_conversion_cycle(dso: number, dio: number, 
       "--description", "Days of cash tied up in working capital")
 ftern("fn", "test", f"cash_conversion_cycle({drivers['ReceivableDays']}, {drivers['InventoryDays']}, {drivers['PayableDays']})")
 ftern("fn", "define", "-e", "fn peek(x: money<C>) -> money<C> = x + Sales", check=False)   # refused: reads a measure
-ftern("fn", "list");   # built-ins: `ftern stdlib`, or spec/stdlib.md
+ftern("fn", "list");   # built-ins: `ftern stdlib` (or `ftern stdlib --markdown`)
 """)
 
 md(r"""
@@ -513,7 +513,7 @@ try:
     import ftern as ft      # the Python binding: cd crates/ftern-py && maturin develop
 except ImportError:
     ft = None
-    print("Python binding not installed; skipping (see docs/bindings.md)")
+    print("Python binding not installed; skipping (pip install ftern)")
 if ft:
     py = ft.open(WORK / WS, read_only=True)
     r = py.query("query Sales, NetIncome by Time.fiscal_quarter where Time in @FY27", versions=["Budget", "Downside"])

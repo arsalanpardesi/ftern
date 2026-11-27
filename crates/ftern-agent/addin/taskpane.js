@@ -1,0 +1,711 @@
+// Compiled from addin/src/taskpane.ts (zero runtime npm dependencies).
+// Security: DOM writes use textContent only; '@' text format on labels.
+import {
+  PendingEditQueue,
+  buildPivotQuery,
+  formatValueForExcel,
+  numberToDecimalString,
+  parseCoords,
+  pivotQueryToMatrix,
+} from "./core.js";
+import { getSharedBatcher, getSharedClient } from "./functions.js";
+
+const client = getSharedClient();
+const batcher = getSharedBatcher();
+const queue = new PendingEditQueue();
+
+let currentSeq = 0;
+let currentHash = null;
+let currentModel = "ftern";
+let serverReadOnly = true;
+let pollTimer = null;
+let allNodes = [];
+const selectedFields = new Set();
+const POLL_MS = 5000;
+
+function el(id) {
+  return document.getElementById(id);
+}
+
+function setText(id, text) {
+  el(id).textContent = text;
+}
+
+function showBanner(kind, msg) {
+  const errBox = el("error-box");
+  const okBox = el("ok-box");
+  if (kind === "error") {
+    okBox.classList.add("hidden");
+    errBox.classList.toggle("hidden", !msg);
+    errBox.textContent = msg ?? "";
+  } else {
+    errBox.classList.add("hidden");
+    okBox.classList.toggle("hidden", !msg);
+    okBox.textContent = msg ?? "";
+  }
+}
+
+function showError(msg) {
+  showBanner("error", msg);
+}
+
+function showOk(msg) {
+  showBanner("ok", msg);
+}
+
+function populateSelect(id, items) {
+  const sel = el(id);
+  const prev = sel.value;
+  sel.replaceChildren();
+  for (const item of items) {
+    const opt = document.createElement("option");
+    opt.value = item.value;
+    opt.textContent = item.label;
+    sel.appendChild(opt);
+  }
+  if (prev && items.some((i) => i.value === prev)) {
+    sel.value = prev;
+  }
+}
+
+function renderExplainTree(node, indent = 0) {
+  const pad = "  ".repeat(indent);
+  const formula = node.formula ? ` = ${node.formula}` : "";
+  const doc = node.source_document_id ? ` [doc:${node.source_document_id}]` : "";
+  let out = `${pad}${node.node}: ${node.value}${formula}${doc}\n`;
+  for (const ch of node.children ?? []) {
+    out += renderExplainTree(ch, indent + 1);
+  }
+  return out;
+}
+
+function renderFieldList(filter = "") {
+  const container = el("field-list");
+  container.replaceChildren();
+  const q = filter.trim().toLowerCase();
+  for (const node of allNodes) {
+    if (q && !node.name.toLowerCase().includes(q) && !node.kind.toLowerCase().includes(q)) {
+      continue;
+    }
+    const row = document.createElement("label");
+    row.className = "field-item";
+
+    const left = document.createElement("span");
+    left.className = "field-left";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = selectedFields.has(node.name);
+    cb.addEventListener("change", () => {
+      if (cb.checked) selectedFields.add(node.name);
+      else selectedFields.delete(node.name);
+    });
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "field-name";
+    nameSpan.textContent = node.name;
+
+    left.appendChild(cb);
+    left.appendChild(nameSpan);
+
+    const pill = document.createElement("span");
+    pill.className = `pill ${node.kind}`;
+    pill.textContent = `${node.kind} ${node.over}`;
+
+    row.appendChild(left);
+    row.appendChild(pill);
+    container.appendChild(row);
+  }
+}
+
+async function loadSavedGrids() {
+  if (typeof globalThis.Office === "undefined" || !globalThis.Office.context?.document?.settings) return [];
+  const raw = globalThis.Office.context.document.settings.get("ftern_grids");
+  return Array.isArray(raw) ? raw : [];
+}
+
+async function saveGrids(grids) {
+  if (typeof globalThis.Office === "undefined" || !globalThis.Office.context?.document?.settings) return;
+  globalThis.Office.context.document.settings.set("ftern_grids", grids);
+  await new Promise((resolve) => globalThis.Office.context.document.settings.saveAsync(() => resolve()));
+}
+
+async function writeMatrixToSheet(opts) {
+  if (typeof globalThis.Excel === "undefined") {
+    showOk(`${opts.title}: ${opts.rows.length} row(s) x ${opts.headers.length} col(s)`);
+    return;
+  }
+  await globalThis.Excel.run(async (ctx) => {
+    const sheet = ctx.workbook.worksheets.getActiveWorksheet();
+    sheet.load("name");
+    await ctx.sync();
+
+    const used = sheet.getUsedRangeOrNullObject();
+    await ctx.sync();
+    if (!used.isNullObject) {
+      used.clear();
+    }
+
+    const titleCell = sheet.getRange("A1");
+    titleCell.numberFormat = [["@"]];
+    titleCell.values = [[opts.title]];
+    titleCell.format.font.bold = true;
+    titleCell.format.font.size = 13;
+    titleCell.format.font.color = "#0f172a";
+
+    const numCols = opts.headers.length;
+    if (numCols > 0) {
+      const headerRange = sheet.getRangeByIndexes(2, 0, 1, numCols);
+      headerRange.numberFormat = [opts.headers.map(() => "@")];
+      headerRange.values = [opts.headers];
+      headerRange.format.fill.color = "#0f172a";
+      headerRange.format.font.color = "#ffffff";
+      headerRange.format.font.bold = true;
+      headerRange.format.font.size = 10;
+    }
+
+    if (opts.rows.length > 0 && numCols > 0) {
+      const dataRange = sheet.getRangeByIndexes(3, 0, opts.rows.length, numCols);
+      const fmts = opts.rows.map((r, rIdx) => {
+        const kind = opts.rowKinds[rIdx] ?? "normal";
+        return r.map((v, cIdx) => {
+          if (cIdx === 0 || typeof v === "string") return "@";
+          return kind === "percent" ? "0.0%" : "#,##0;(#,##0);\"-\"";
+        });
+      });
+      dataRange.numberFormat = fmts;
+      dataRange.values = opts.rows;
+      dataRange.format.font.size = 10;
+
+      for (let rIdx = 0; rIdx < opts.rows.length; rIdx++) {
+        if (opts.rowKinds[rIdx] === "subtotal") {
+          const sr = sheet.getRangeByIndexes(3 + rIdx, 0, 1, numCols);
+          sr.format.font.bold = true;
+          sr.format.fill.color = "#f1f5f9";
+        }
+      }
+
+      if (opts.asTable) {
+        sheet.tables.add(sheet.getRangeByIndexes(2, 0, opts.rows.length + 1, numCols), true);
+      }
+    }
+
+    const footRowIdx = 3 + opts.rows.length + 1;
+    const footCell = sheet.getRangeByIndexes(footRowIdx, 0, 1, 1);
+    footCell.numberFormat = [["@"]];
+    footCell.values = [[opts.footnote]];
+    footCell.format.font.italic = true;
+    footCell.format.font.size = 9;
+    footCell.format.font.color = "#64748b";
+
+    if (numCols > 0) {
+      sheet.getRangeByIndexes(2, 0, opts.rows.length + 1, numCols).format.autofitColumns();
+    }
+
+    if (opts.keyRows && opts.keyRows.length > 0) {
+      let keysSheet = ctx.workbook.worksheets.getItemOrNullObject("_ftern_keys");
+      await ctx.sync();
+      if (keysSheet.isNullObject) {
+        keysSheet = ctx.workbook.worksheets.add("_ftern_keys");
+        keysSheet.visibility = globalThis.Excel.SheetVisibility.veryHidden;
+      }
+      const kUsed = keysSheet.getUsedRangeOrNullObject();
+      await ctx.sync();
+      if (!kUsed.isNullObject) kUsed.clear();
+      const kr = keysSheet.getRangeByIndexes(0, 0, opts.keyRows.length, 4);
+      kr.numberFormat = opts.keyRows.map(() => ["@", "@", "@", "@"]);
+      kr.values = opts.keyRows;
+    }
+
+    await ctx.sync();
+  });
+}
+
+async function insertStatement(kind) {
+  showError(null);
+  const book = el("stmt-book").value;
+  const version = el("stmt-version").value;
+  const horizon = el("stmt-horizon").value;
+
+  const op = kind === "is" ? "income_statement_v1" : kind === "bs" ? "balance_sheet_v1" : "cash_flow_indirect_v1";
+  const labelMap = { is: "Income Statement (P&L)", bs: "Balance Sheet", cf: "Cash Flow Statement (Indirect)" };
+  showOk(`Building ${labelMap[kind]}…`);
+
+  const periods = horizon === "fy27_qtr"
+    ? [
+        { label: "FY27 Q1", from: "2026-02", to: "2026-04", at: "2026-04", ver: version },
+        { label: "FY27 Q2", from: "2026-05", to: "2026-07", at: "2026-07", ver: version },
+        { label: "FY27 Q3", from: "2026-08", to: "2026-10", at: "2026-10", ver: version },
+        { label: "FY27 Q4", from: "2026-11", to: "2027-01", at: "2027-01", ver: version },
+        ...(kind === "bs" ? [] : [{ label: `FY27 ${version}`, from: "2026-02", to: "2027-01", at: "2027-01", ver: version }]),
+      ]
+    : [
+        { label: "FY24 Actual", from: "2023-02", to: "2024-01", at: "2024-01", ver: null },
+        { label: "FY25 Actual", from: "2024-02", to: "2025-01", at: "2025-01", ver: null },
+        { label: "FY26 Actual", from: "2025-02", to: "2026-01", at: "2026-01", ver: null },
+        { label: `FY27 ${version}`, from: "2026-02", to: "2027-01", at: "2027-01", ver: version },
+      ];
+
+  const colResults = [];
+  for (const p of periods) {
+    const args = kind === "bs"
+      ? { book, period: p.at }
+      : { book, from: p.from, to: p.to, ...(kind === "cf" ? { strict: true } : {}) };
+    if (p.ver) args.version = p.ver;
+    const res = await client.call("run", { operator: op, args });
+    if (!res.ok) {
+      showError(`${res.error?.code ?? "FTERN_ERROR"}: ${res.error?.message ?? "statement failed"}`);
+      return;
+    }
+    const summary = res.summary ?? {};
+    const detail = res.detail ?? {};
+    colResults.push({
+      label: p.label,
+      rows: detail.first_page ?? [],
+      runId: String(summary.run_id ?? ""),
+      ok: Boolean(summary.identity_ok),
+    });
+  }
+
+  const lineOrder = [];
+  const subtotalSet = new Set();
+  const colMaps = colResults.map((c) => {
+    const m = new Map();
+    for (const r of c.rows) {
+      const name = String(r[0]);
+      const val = formatValueForExcel(r[1]);
+      if (!lineOrder.includes(name)) lineOrder.push(name);
+      if (r[2] === true || /^(Total|GrossProfit|OperatingIncome|PretaxIncome|NetIncome|NetChange|Assets|Liabilities|Equity)/i.test(name)) {
+        subtotalSet.add(name);
+      }
+      m.set(name, val);
+    }
+    return m;
+  });
+
+  const headers = ["Line Item", ...colResults.map((c) => c.label)];
+  const matrixRows = [];
+  const rowKinds = [];
+  for (const line of lineOrder) {
+    matrixRows.push([line, ...colMaps.map((m) => m.get(line) ?? "")]);
+    const isPct = /Margin|Rate|Pct/i.test(line);
+    rowKinds.push(isPct ? "percent" : subtotalSet.has(line) ? "subtotal" : "normal");
+  }
+
+  const head = await client.head();
+  currentSeq = head.seq;
+  const allOk = colResults.every((c) => c.ok);
+  const runs = colResults.map((c) => c.runId).filter(Boolean).join(", ");
+  const footnote = `ftern · ${currentModel} · ${book} · ${version} · seq ${head.seq} · identity_ok=${allOk} · runs ${runs}`;
+
+  try {
+    await writeMatrixToSheet({
+      title: `${currentModel} — ${labelMap[kind]} (${book})`,
+      headers,
+      rows: matrixRows,
+      rowKinds,
+      footnote,
+    });
+    showOk(`Inserted ${labelMap[kind]} (${colResults.length} periods, identity_ok=${allOk})`);
+  } catch (err) {
+    showError(`Excel write error: ${String(err)}`);
+  }
+}
+
+async function insertPivotGrid(asTable, customQuery) {
+  showError(null);
+  const version = el("pivot-version").value;
+  const compare = el("pivot-compare").value;
+  const versions = [version, ...(compare ? [compare] : [])].filter(Boolean);
+  const asRec = el("pivot-as-recorded").value.trim() || undefined;
+  const rowAxis = el("pivot-rows").value;
+  const colAxis = el("pivot-cols").value;
+  const timeFilter = el("pivot-time").value;
+
+  const measures = Array.from(selectedFields);
+  let queryText = customQuery?.trim() ?? "";
+  let spec = null;
+  if (!queryText) {
+    if (measures.length === 0) {
+      showError("Select at least one measure or input in Fields (or click a preset like P&L).");
+      return;
+    }
+    spec = { measures, rowAxis, colAxis, versions, timeFilter };
+    queryText = buildPivotQuery(spec);
+  }
+
+  showOk("Querying ftern…");
+  const res = await client.query(queryText, versions, asRec);
+  if (!res.ok) {
+    showError(`${res.error?.code ?? "FTERN_ERROR"}: ${res.error?.message ?? "query failed"}${res.error?.fix ? " — " + res.error.fix : ""}`);
+    return;
+  }
+
+  const detail = res.detail ?? {};
+  const rows = detail.first_page ?? [];
+  const head = await client.head();
+  currentSeq = head.seq;
+  currentHash = head.model_hash;
+
+  const footnote = `ftern · ${currentModel} · ${versions.join(" vs ")} · seq ${head.seq} · ${asRec ? `as_recorded ${asRec}` : new Date().toISOString().slice(0, 10)}`;
+
+  try {
+    if (spec && !asTable) {
+      const m = pivotQueryToMatrix(spec, rows, "Active", 3);
+      await writeMatrixToSheet({
+        title: `${currentModel} — ${versions.join(" vs ")} (${spec.colAxis})`,
+        headers: m.headers,
+        rows: m.rows,
+        rowKinds: m.rowKinds,
+        footnote,
+        keyRows: m.keyRows,
+        asTable: false,
+      });
+      showOk(`Inserted Pivot Grid (${m.rows.length} rows x ${m.headers.length - 1} cols, seq ${head.seq})`);
+    } else {
+      const cols = detail.columns ?? (rows[0] ? Object.keys(rows[0]) : []);
+      const flatRows = rows.map((r) => cols.map((c) => formatValueForExcel(r[c])));
+      await writeMatrixToSheet({
+        title: `${currentModel} — ${versions.join(" vs ")}`,
+        headers: cols,
+        rows: flatRows,
+        rowKinds: flatRows.map(() => "normal"),
+        footnote,
+        asTable,
+      });
+      showOk(`Inserted ${asTable ? "Excel Table" : "Query Grid"} (${flatRows.length} rows, seq ${head.seq})`);
+    }
+
+    const grids = await loadSavedGrids();
+    const def = {
+      id: asTable ? "table-1" : "pivot-1",
+      sheet: "Active",
+      anchor: "A1",
+      query: queryText,
+      versions,
+      as_recorded: asRec,
+      kind: asTable ? "table" : "grid",
+      last_seq: head.seq,
+      last_model_hash: head.model_hash,
+      last_refresh: new Date().toISOString(),
+    };
+    const idx = grids.findIndex((g) => g.id === def.id);
+    if (idx >= 0) grids[idx] = def;
+    else grids.push(def);
+    await saveGrids(grids);
+  } catch (err) {
+    showError(`Excel write error: ${String(err)}`);
+  }
+}
+
+function applyPreset(preset) {
+  selectedFields.clear();
+  const names = new Set(allNodes.map((n) => n.name));
+  const pick = (list) => list.filter((n) => names.has(n)).forEach((n) => selectedFields.add(n));
+  if (preset === "pnl") {
+    pick([
+      "TotalSubRevenue", "ProServRevenue", "TotalRevenue",
+      "CostOfSub", "CostOfServ", "GrossProfit",
+      "RdSpend", "SmSpend", "GaSpend", "DepExpense", "AmortExpense",
+      "OperatingIncome", "InterestInc", "InterestExp", "PretaxIncome",
+      "TaxExpense", "NetIncome", "FreeCashFlow",
+    ]);
+    el("pivot-rows").value = "Measures";
+    el("pivot-cols").value = "Time.fiscal_quarter";
+  } else if (preset === "cloud") {
+    pick(["SubRevenue"]);
+    if (names.has("SubRevenue")) {
+      el("pivot-rows").value = "Product";
+      el("pivot-cols").value = "Time.fiscal_quarter";
+    }
+  } else if (preset === "kpi") {
+    pick(["GrossMarginPct", "OperatingMarginPct", "FcfMarginPct", "RevenuePerHead", "ImpliedARR"]);
+    el("pivot-rows").value = "Measures";
+    el("pivot-cols").value = "Time.fiscal_quarter";
+  }
+  renderFieldList(el("field-search").value);
+}
+
+async function refreshStatus() {
+  try {
+    const tools = await client.tools();
+    if (!tools.ok) {
+      if (tools.error?.code === "FTERN_GUARD") el("auth-section").classList.remove("hidden");
+      showError(tools.error?.message ?? "Unable to reach ftern server");
+      return;
+    }
+    const orient = await client.orient();
+    const head = await client.head();
+    el("auth-section").classList.add("hidden");
+
+    const healthResp = await fetch("/health");
+    const health = healthResp.ok ? await healthResp.json() : { read_only: false };
+    serverReadOnly = Boolean(health.read_only);
+
+    currentSeq = head.seq;
+    currentHash = head.model_hash;
+    currentModel = String(orient.model ?? "ftern");
+    batcher.invalidateIfSeqChanged(head.seq);
+
+    setText("meta-sub", `${currentModel} · seq ${head.seq} · ${(head.model_hash ?? "").slice(0, 8)}`);
+    const badge = el("status-badge");
+    badge.textContent = serverReadOnly ? "Read-Only" : "Connected";
+    badge.className = serverReadOnly ? "badge ro" : "badge ok";
+    el("readonly-banner").classList.toggle("hidden", !serverReadOnly);
+    el("btn-commit-batch").disabled = serverReadOnly;
+
+    const books = (orient.books ?? ["mgmt"]).map((b) => ({ value: b, label: b }));
+    populateSelect("stmt-book", books);
+    if (books.some((b) => b.value === "US.mgmt")) el("stmt-book").value = "US.mgmt";
+
+    const versionsRaw = orient.versions ?? [];
+    const verOpts = versionsRaw.map((v) => {
+      const name = typeof v === "string" ? v : v.name;
+      const locked = typeof v === "object" && v.locked;
+      return { value: name, label: locked ? `${name} (locked)` : name };
+    });
+    const fcstOpts = verOpts.filter((v) => v.value !== "Actual");
+    populateSelect("stmt-version", fcstOpts.length ? fcstOpts : verOpts);
+    populateSelect("pivot-version", verOpts);
+    populateSelect("pivot-compare", [{ value: "", label: "None" }, ...verOpts]);
+    populateSelect("write-version", verOpts);
+    for (const id of ["stmt-version", "pivot-version", "write-version"]) {
+      if (verOpts.some((v) => v.value === "Fcst")) el(id).value = "Fcst";
+    }
+
+    allNodes = orient.nodes ?? [];
+    const inputOpts = allNodes.filter((n) => n.kind === "input").map((n) => ({ value: n.name, label: `${n.name} ${n.over}` }));
+    populateSelect("write-input", inputOpts);
+
+    const dims = orient.dimensions ?? [];
+    const axisOpts = [
+      { value: "Measures", label: "Measures (Line Items)" },
+      { value: "Time.fiscal_quarter", label: "Time · Fiscal Quarter" },
+      { value: "Time", label: "Time · Monthly" },
+      { value: "Time.fiscal_year", label: "Time · Fiscal Year" },
+    ];
+    for (const d of dims) {
+      if (!d.time && d.name !== "Account" && d.name !== "Entity") {
+        axisOpts.push({ value: d.name, label: d.name });
+      }
+    }
+    axisOpts.push({ value: "Version", label: "Version" });
+    populateSelect("pivot-rows", axisOpts);
+    populateSelect("pivot-cols", axisOpts);
+    el("pivot-rows").value = "Measures";
+    el("pivot-cols").value = "Time.fiscal_quarter";
+
+    if (selectedFields.size === 0) applyPreset("pnl");
+    else renderFieldList(el("field-search").value);
+  } catch (err) {
+    const badge = el("status-badge");
+    badge.textContent = "Disconnected";
+    badge.className = "badge err";
+    showError(String(err));
+  }
+}
+
+function startPolling() {
+  if (pollTimer !== null) window.clearInterval(pollTimer);
+  pollTimer = window.setInterval(async () => {
+    try {
+      const h = await client.head();
+      if (batcher.invalidateIfSeqChanged(h.seq)) {
+        currentSeq = h.seq;
+        currentHash = h.model_hash;
+        setText("meta-sub", `${currentModel} · seq ${h.seq} · ${(h.model_hash ?? "").slice(0, 8)}`);
+      }
+    } catch {
+      // retry next tick
+    }
+  }, POLL_MS);
+}
+
+async function lookupActiveCellKey() {
+  if (typeof globalThis.Excel === "undefined") return null;
+  try {
+    return await globalThis.Excel.run(async (ctx) => {
+      const sheet = ctx.workbook.worksheets.getActiveWorksheet();
+      const active = ctx.workbook.getSelectedRange();
+      sheet.load("name");
+      active.load(["rowIndex", "columnIndex"]);
+      const keysSheet = ctx.workbook.worksheets.getItemOrNullObject("_ftern_keys");
+      await ctx.sync();
+      if (keysSheet.isNullObject) return null;
+      const used = keysSheet.getUsedRangeOrNullObject();
+      await ctx.sync();
+      if (used.isNullObject) return null;
+      used.load("values");
+      await ctx.sync();
+      const targetAddr = `${sheet.name}!R${active.rowIndex + 1}C${active.columnIndex + 1}`;
+      for (const row of used.values) {
+        if (row[0] === targetAddr || row[0].endsWith(`!R${active.rowIndex + 1}C${active.columnIndex + 1}`)) {
+          const parsed = JSON.parse(row[3] || "{}");
+          const cell = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (k !== "version" && k !== row[1] && !String(v).includes(" ")) {
+              cell[k.split(".")[0]] = String(v);
+            }
+          }
+          return { measure: row[1], version: row[2], cell };
+        }
+      }
+      return null;
+    });
+  } catch {
+    return null;
+  }
+}
+
+function wireEvents() {
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tab;
+      document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${target}`));
+    });
+  });
+
+  el("token-apply").addEventListener("click", () => {
+    client.setToken(el("token-input").value);
+    el("token-input").value = "";
+    void refreshStatus();
+  });
+
+  el("btn-stmt-is").addEventListener("click", () => { void insertStatement("is"); });
+  el("btn-stmt-bs").addEventListener("click", () => { void insertStatement("bs"); });
+  el("btn-stmt-cf").addEventListener("click", () => { void insertStatement("cf"); });
+
+  el("field-search").addEventListener("input", () => {
+    renderFieldList(el("field-search").value);
+  });
+  document.querySelectorAll(".chip[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => applyPreset(btn.dataset.preset));
+  });
+  el("btn-insert-pivot").addEventListener("click", () => {
+    el("pivot-note").classList.add("hidden");
+    void insertPivotGrid(false);
+  });
+  el("btn-insert-table").addEventListener("click", () => {
+    el("pivot-note").classList.remove("hidden");
+    void insertPivotGrid(true);
+  });
+
+  const updatePendingUi = () => setText("pending-summary", `${queue.size()} pending edit(s)`);
+  el("btn-stage-edit").addEventListener("click", () => {
+    try {
+      const version = el("write-version").value;
+      const input = el("write-input").value;
+      const mode = el("write-mode").value;
+      const cell = parseCoords(el("write-cell").value);
+      const rawVal = el("write-value").value;
+      const edit = { version, input, cell, mode };
+      if (mode !== "clear") edit.value = numberToDecimalString(rawVal);
+      queue.add(edit);
+      updatePendingUi();
+      showError(null);
+    } catch (err) {
+      showError(String(err));
+    }
+  });
+  el("btn-preview-batch").addEventListener("click", async () => {
+    const reason = el("write-reason").value.trim() || undefined;
+    const r = await queue.preview(client, reason);
+    setText("write-output", JSON.stringify(r, null, 2));
+  });
+  const doCommit = async () => {
+    const reason = el("write-reason").value.trim() || undefined;
+    const r = await queue.commit(client, currentSeq, reason);
+    if (!r.ok && r.error?.code === "FTERN_CONFLICT") {
+      el("conflict-banner").classList.remove("hidden");
+      setText("conflict-text", `${r.error.message}. Refresh to replay edits.`);
+    } else {
+      el("conflict-banner").classList.add("hidden");
+      if (r.ok) {
+        updatePendingUi();
+        await refreshStatus();
+      }
+    }
+    setText("write-output", JSON.stringify(r, null, 2));
+  };
+  el("btn-commit-batch").addEventListener("click", () => { void doCommit(); });
+  el("btn-conflict-replay").addEventListener("click", async () => {
+    await refreshStatus();
+    el("conflict-banner").classList.add("hidden");
+    await doCommit();
+  });
+  el("btn-clear-batch").addEventListener("click", () => {
+    queue.clear();
+    updatePendingUi();
+    el("conflict-banner").classList.add("hidden");
+    setText("write-output", "");
+  });
+
+  el("btn-explain").addEventListener("click", async () => {
+    try {
+      const activeKey = await lookupActiveCellKey();
+      const version = activeKey?.version || el("write-version").value;
+      const measure = activeKey?.measure || el("write-input").value;
+      const cell = activeKey?.cell && Object.keys(activeKey.cell).length > 0
+        ? activeKey.cell
+        : parseCoords(el("write-cell").value);
+      const r = await client.explain(measure, version, cell, 2);
+      setText("explain-output", r.ok ? renderExplainTree(r.tree) : `${r.error?.code}: ${r.error?.message}`);
+    } catch (err) {
+      setText("explain-output", String(err));
+    }
+  });
+  el("btn-drill").addEventListener("click", async () => {
+    const activeKey = await lookupActiveCellKey();
+    if (!activeKey) {
+      showError("Select a value cell inside an ftern Pivot Grid to drill down.");
+      return;
+    }
+    selectedFields.clear();
+    selectedFields.add(activeKey.measure);
+    el("pivot-rows").value = "Measures";
+    el("pivot-cols").value = "Time";
+    await insertPivotGrid(false);
+  });
+  el("btn-refresh-all").addEventListener("click", async () => {
+    const grids = await loadSavedGrids();
+    if (typeof globalThis.Excel !== "undefined" && grids.length > 0) {
+      await globalThis.Excel.run(async (ctx) => {
+        let stampSheet = ctx.workbook.worksheets.getItemOrNullObject("_ftern_pack_stamp");
+        await ctx.sync();
+        if (stampSheet.isNullObject) stampSheet = ctx.workbook.worksheets.add("_ftern_pack_stamp");
+        const rows = [
+          ["Grid ID", "Kind", "Version(s)", "as_recorded", "Model Hash", "Audit Seq", "Refreshed"],
+          ...grids.map((g) => [g.id, g.kind, g.versions.join(","), g.as_recorded ?? "live", g.last_model_hash ?? "", String(g.last_seq ?? ""), g.last_refresh ?? ""]),
+        ];
+        const r = stampSheet.getRangeByIndexes(0, 0, rows.length, 7);
+        r.numberFormat = rows.map(() => ["@", "@", "@", "@", "@", "@", "@"]);
+        r.values = rows;
+        await ctx.sync();
+      });
+    }
+    showOk(`Stamped ${grids.length} saved grid(s) in _ftern_pack_stamp`);
+    await refreshStatus();
+  });
+  el("btn-adv-run").addEventListener("click", () => {
+    const q = el("adv-query").value;
+    void insertPivotGrid(false, q);
+  });
+}
+
+let booted = false;
+function boot() {
+  if (booted) return;
+  booted = true;
+  wireEvents();
+  void refreshStatus();
+  startPolling();
+}
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+}
+if (typeof globalThis.Office !== "undefined" && globalThis.Office.onReady) {
+  globalThis.Office.onReady(() => boot());
+}

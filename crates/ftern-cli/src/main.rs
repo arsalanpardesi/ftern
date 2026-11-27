@@ -234,7 +234,7 @@ enum Cmd {
     },
     /// The built-in function reference (spec 05 §8).
     Stdlib {
-        /// Print spec/stdlib.md.
+        /// Print the reference as Markdown.
         #[arg(long)]
         markdown: bool,
     },

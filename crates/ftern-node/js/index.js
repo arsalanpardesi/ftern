@@ -1,5 +1,5 @@
 'use strict';
-// ftern for Node (spec 14 §3). Amounts are `Money` / `Quantity` objects holding the exact
+// ftern for Node. Amounts are `Money` / `Quantity` objects holding the exact
 // decimal as a string (with `coef` and `scale` for exact arithmetic via BigInt); a JS number
 // never carries money. Every method returns a promise.
 const path = require('path');

@@ -1,5 +1,5 @@
 // Core client, decimal-boundary conversion, formula-injection guard,
-// custom-function batcher, and pending writeback queue (spec/excel_addin_spec.md).
+// custom-function batcher, and pending writeback queue.
 
 export interface FternError {
   code: string;

@@ -1,15 +1,16 @@
 name: ci
 
-# Pull requests, plus pushes to main. A branch with an open PR runs once, not twice.
+# Once a week, and by hand. Not on every push or pull request: the free plan's Actions minutes
+# are limited, and every run compiles DuckDB. Run the same checks locally before pushing
+# (SECURITY.md, "Supply chain").
 on:
-  push:
-    branches: [main]
-  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
 
-# A newer commit on a PR replaces its running check. Runs on main always finish.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -19,7 +20,8 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  # One job, so lint, tests and the security gate share one compile of DuckDB.
+  # One job, so lint, tests and the security gate (advisories, licences, secrets, cooldown)
+  # share one compile of DuckDB.
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -51,7 +53,3 @@ jobs:
         run: python3 scripts/install_tools.py --sbom
       - name: Security gate
         run: python3 scripts/security_scan.py --sbom
-      # The slowest step: it recompiles DuckDB with release settings, so only main pays for it.
-      - name: Release build
-        if: github.event_name == 'push'
-        run: cargo build --locked --release --workspace

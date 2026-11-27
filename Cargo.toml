@@ -21,7 +21,11 @@ edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/arsalanpardesi/ftern"
-publish = false
+readme = "README.md"
+authors = ["Arsalan Pardesi"]
+# The library and CLI crates publish to crates.io. The bindings set `publish = false` in their
+# own manifests: they ship as Python wheels (PyPI) and Node packages (npm). Build them with scripts/package_release.py.
+publish = true
 
 [workspace.dependencies]
 # Pinned, vetted versions (spec 02 §8); every lock change passes the security gate.
@@ -48,14 +52,14 @@ napi-build = "=2.6.0"
 # Browser build (spec 14 §3).
 wasm-bindgen = "=0.2.130"
 
-ftern-types = { path = "crates/ftern-types" }
-ftern-lang = { path = "crates/ftern-lang" }
-ftern-engine = { path = "crates/ftern-engine" }
-ftern-ops = { path = "crates/ftern-ops" }
-ftern-store = { path = "crates/ftern-store" }
-ftern = { path = "crates/ftern" }
-ftern-agent = { path = "crates/ftern-agent" }
-ftern-xlsx = { path = "crates/ftern-xlsx" }
+ftern-types = { path = "crates/ftern-types", version = "=0.1.0" }
+ftern-lang = { path = "crates/ftern-lang", version = "=0.1.0" }
+ftern-engine = { path = "crates/ftern-engine", version = "=0.1.0" }
+ftern-ops = { path = "crates/ftern-ops", version = "=0.1.0" }
+ftern-store = { path = "crates/ftern-store", version = "=0.1.0" }
+ftern = { path = "crates/ftern", version = "=0.1.0" }
+ftern-agent = { path = "crates/ftern-agent", version = "=0.1.0" }
+ftern-xlsx = { path = "crates/ftern-xlsx", version = "=0.1.0" }
 
 [profile.dev]
 opt-level = 1

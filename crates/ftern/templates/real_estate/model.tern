@@ -1,0 +1,74 @@
+# Real estate: rentable area x occupancy x rent, property operating costs, NOI, mortgage
+# interest, valuation at a cap rate.
+tern 1.0
+model real_estate
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2026-01-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit sqft
+
+dimension Entity { member US name "Property Trust" { currency: "USD" } }
+
+dimension Account {
+  member "1000" name "Cash"                     { type: asset, cf_class: cash, monetary: true, tags: "cash" }
+  member "1100" name "Tenant receivables"       { type: asset, cf_class: operating, monetary: true, tags: "ar" }
+  member "1500" name "Investment property"      { type: asset, cf_class: investing }
+  member "1510" name "Accumulated depreciation" { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "2500" name "Mortgage loan"            { type: liability, cf_class: financing, monetary: true }
+  member "3000" name "Unitholder capital"       { type: equity, cf_class: financing }
+  member "3100" name "Retained earnings"        { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "3200" name "Current year earnings"    { type: equity, cf_class: financing, tags: "current_year_earnings" }
+  member "4000" name "Rental revenue"           { type: revenue }
+  member "5000" name "Property expenses"        { type: expense }
+  member "5100" name "Mortgage interest"        { type: expense }
+  member "5200" name "Building depreciation"    { type: expense, tags: "depreciation" }
+}
+
+dimension Property {
+  member Tower name "Harbor Tower" { use: "office" }
+  member Plaza name "Market Plaza" { use: "retail" }
+  member Docks name "North Docks"  { use: "industrial" }
+  attribute use: text
+}
+
+version Actual kind actual
+version Budget kind budget   horizon @FY26 opening Actual
+version Fcst   kind forecast horizon @FY26 actuals_through @2026-03 opening Actual
+
+input Area: quantity<sqft> over [Property] default 150000 sqft
+input Occupancy: number over [Property, Time] default 92%
+input RentPerSqft: money<USD>/sqft over [Property, Time] default 3.20 USD/sqft
+input OpexPerSqft: money<USD>/sqft over [Property, Time] default 0.95 USD/sqft
+input MortgageBalance: money<USD> over [Time] default 60000000.00 USD
+input MortgageRate: number over [Time] default 6.25%
+input Improvements: money<USD> over [Time] default 0 USD
+input CapRate: number over [Property] default 6.5%
+
+measure RentalIncome: money<USD> over [Property, Time] = Area * Occupancy * RentPerSqft
+measure PropertyOpex: money<USD> over [Property, Time] = Area * OpexPerSqft
+measure NOI: money<USD> over [Property, Time] = RentalIncome - PropertyOpex
+measure Interest: money<USD> over [Time] round 2 = accrue(MortgageBalance, MortgageRate, ACT/365)
+measure RentCollected: money<USD> over [Time] = collections_dso(sum(RentalIncome over Property), 10, 0 USD)
+measure Depn: money<USD> over [Time] round 2 = cum(Improvements) / 300
+
+metric PortfolioValue = value_at_cap_rate(sum(NOI over Property, Time) * 12 / count(NOI over Time), 6.5%)
+metric NoiMargin = noi_margin(sum(NOI over Property), sum(RentalIncome over Property))
+metric DebtServiceCover = dscr(sum(NOI over Property), Interest)
+
+post RentalIncome  dr TenantReceivables     cr RentalRevenue     dims [Property]
+post RentCollected dr Cash                  cr TenantReceivables
+post PropertyOpex  dr PropertyExpenses      cr Cash              dims [Property]
+post Interest      dr MortgageInterest      cr Cash
+post Improvements  dr InvestmentProperty    cr Cash
+post Depn          dr BuildingDepreciation  cr AccumulatedDepreciation
+
+statement IncomeStatement kind income {
+  line Revenue = accounts(type: [revenue, contra_revenue])
+  line PropertyCosts = accounts(keys: ["5000"])
+  subtotal NetOperatingIncome = Revenue - PropertyCosts
+  line Finance = accounts(keys: ["5100"])
+  line DandA = accounts(tag: [depreciation])
+  subtotal NetIncome = NetOperatingIncome - Finance - DandA
+  metric NoiMarginPct = NetOperatingIncome / Revenue format percent
+}

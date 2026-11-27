@@ -1,12 +1,16 @@
 [package]
 name = "ftern-engine"
-description = "Model data, native evaluator, versions, writeback and queries (spec 06)."
+description = "The ftern model engine: evaluation, versions and scenarios, writeback, queries and explain."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords = ["finance","fpa","planning","forecasting","modeling"]
+categories = ["finance"]
 
 [dependencies]
 ftern-types.workspace = true

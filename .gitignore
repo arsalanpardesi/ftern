@@ -69,6 +69,8 @@ crates/ftern-node/js/ftern.node
 crates/ftern-py/python/ftern/*.so
 crates/ftern-py/python/ftern/*.pyd
 *.abi3.so
+# Generated per target at packaging time (scripts/third_party_licenses.py).
+crates/ftern-py/python/ftern/THIRD_PARTY_LICENSES.txt
 *.dylib
 *.wasm
 

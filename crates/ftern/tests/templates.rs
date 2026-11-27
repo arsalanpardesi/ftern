@@ -51,3 +51,19 @@ fn every_sector_template_ties() {
         }
     }
 }
+
+/// The crate embeds mirrors of `examples/<sector>/` (crates.io packages only the crate's own
+/// directory). In the repository, each mirror must match its canonical file.
+#[test]
+fn embedded_templates_match_examples() {
+    let examples = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    if !std::path::Path::new(&examples).is_dir() {
+        return; // built from a published crate: there is no examples/ to compare against
+    }
+    for (name, _, files) in ftern::templates::TEMPLATES {
+        for (file, embedded) in *files {
+            let canonical = std::fs::read_to_string(format!("{examples}/{name}/{file}")).unwrap();
+            assert_eq!(&canonical, embedded, "examples/{name}/{file} changed: run python3 scripts/sync_embedded.py");
+        }
+    }
+}

@@ -1,12 +1,12 @@
 [package]
 name = "ftern-node"
-description = "Node bindings for ftern (spec 14 §3), via napi."
+description = "Node bindings for ftern, via napi. Not published yet (neither npm nor crates.io)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = false
 
 [lib]
 crate-type = ["cdylib"]

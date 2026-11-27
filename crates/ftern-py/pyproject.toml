@@ -5,13 +5,37 @@ build-backend = "maturin"
 [project]
 name = "ftern"
 description = "An exact finance engine for FP&A: dimensional driver models, ledger, three statements, FX and consolidation."
+readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Arsalan Pardesi" }]
 requires-python = ">=3.9"
+# The version comes from Cargo.toml ([workspace.package].version).
 dynamic = ["version"]
 dependencies = []
+keywords = ["finance", "fpa", "accounting", "planning", "forecasting", "ledger", "decimal", "duckdb"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Rust",
+    "Topic :: Office/Business :: Financial",
+    "Topic :: Office/Business :: Financial :: Accounting",
+]
 
 [project.optional-dependencies]
 pandas = ["pandas>=2"]
+
+[project.urls]
+Homepage = "https://github.com/arsalanpardesi/ftern"
+Repository = "https://github.com/arsalanpardesi/ftern"
+Issues = "https://github.com/arsalanpardesi/ftern/issues"
+Security = "https://github.com/arsalanpardesi/ftern/blob/main/SECURITY.md"
 
 [tool.maturin]
 python-source = "python"

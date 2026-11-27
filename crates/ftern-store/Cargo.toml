@@ -1,12 +1,16 @@
 [package]
 name = "ftern-store"
-description = "DuckDB workspace: canonical schema, append-only writers, audit chain (spec 07)."
+description = "The ftern workspace store on DuckDB: canonical schema, append-only writers and a hash-chained audit log."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords = ["finance","duckdb","audit","ledger","fpa"]
+categories = ["finance","database"]
 
 [dependencies]
 ftern-types.workspace = true

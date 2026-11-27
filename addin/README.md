@@ -1,6 +1,6 @@
 # ftern Excel Add-in
 
-Thin Office.js task pane + custom functions served directly from `ftern serve --addin` over same-origin HTTPS (see [spec/excel_addin_spec.md](../spec/excel_addin_spec.md)).
+Thin Office.js task pane + custom functions served directly from `ftern serve --addin` over same-origin HTTPS.
 
 ## Quick Start (Local Loopback HTTPS)
 

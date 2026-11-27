@@ -1,0 +1,40 @@
+schedule_id,contract_id,customer,billed_period,obligation,pattern,start,end,recognize_on,ssp,contract_price,bundle_discount_pct,allocated_price,deferred_account,revenue_account
+NC-2025-001_saas,NC-2025-001,Vanguard Logistics,2025-01,Cloud Platform Subscription (12m),straight_line,2025-01-01,2026-01-01,,540000.00,648000.00,10.00,486000.00,2200,4010
+NC-2025-001_lic,NC-2025-001,Vanguard Logistics,2025-01,On-Prem Data Connector License,point_in_time,2025-01-01,,2025-01-15,90000.00,648000.00,10.00,81000.00,2200,4020
+NC-2025-001_impl,NC-2025-001,Vanguard Logistics,2025-01,Enterprise Onboarding (3m),straight_line,2025-01-01,2025-04-01,,90000.00,648000.00,10.00,81000.00,2210,4030
+NC-2025-002_saas,NC-2025-002,Helios BioLabs,2025-01,Cloud Platform Subscription (24m),straight_line,2025-01-15,2027-01-15,,960000.00,1120000.00,12.50,840000.00,2200,4010
+NC-2025-002_supp,NC-2025-002,Helios BioLabs,2025-01,24x7 Validated Support (24m),straight_line,2025-01-15,2027-01-15,,192000.00,1120000.00,12.50,168000.00,2200,4040
+NC-2025-002_impl,NC-2025-002,Helios BioLabs,2025-01,GxP Implementation (4m),straight_line,2025-01-15,2025-05-15,,128000.00,1120000.00,12.50,112000.00,2210,4030
+NC-2025-003_saas,NC-2025-003,Summit Financial,2025-02,Analytics Cloud (12m),straight_line,2025-02-01,2026-02-01,,360000.00,425000.00,15.00,306000.00,2200,4010
+NC-2025-003_lic,NC-2025-003,Summit Financial,2025-02,FIX Gateway On-Prem License,point_in_time,2025-02-01,,2025-02-10,75000.00,425000.00,15.00,63750.00,2200,4020
+NC-2025-003_supp,NC-2025-003,Summit Financial,2025-02,Premier Support (12m),straight_line,2025-02-01,2026-02-01,,65000.00,425000.00,15.00,55250.00,2200,4040
+NC-2025-004_saas,NC-2025-004,Pacific Retail Group,2025-02,Commerce Cloud (12m),straight_line,2025-02-15,2026-02-15,,270000.00,288000.00,10.00,243000.00,2200,4010
+NC-2025-004_impl,NC-2025-004,Pacific Retail Group,2025-02,POS Connector Setup (2m),straight_line,2025-02-15,2025-04-15,,50000.00,288000.00,10.00,45000.00,2210,4030
+NC-2025-005_saas,NC-2025-005,Atlas Manufacturing,2025-03,IoT Telemetry Cloud (12m),straight_line,2025-03-01,2026-03-01,,420000.00,510000.00,15.00,357000.00,2200,4010
+NC-2025-005_lic,NC-2025-005,Atlas Manufacturing,2025-03,Edge Agent License,point_in_time,2025-03-01,,2025-03-20,110000.00,510000.00,15.00,93500.00,2200,4020
+NC-2025-005_impl,NC-2025-005,Atlas Manufacturing,2025-03,Plant Rollout Services (3m),straight_line,2025-03-01,2025-06-01,,70000.00,510000.00,15.00,59500.00,2210,4030
+NC-2025-006_saas,NC-2025-006,Meridian Health,2025-03,HIPAA Cloud Suite (18m),straight_line,2025-03-10,2026-09-10,,750000.00,840000.00,16.00,630000.00,2200,4010
+NC-2025-006_supp,NC-2025-006,Meridian Health,2025-03,Dedicated TAM Support (18m),straight_line,2025-03-10,2026-09-10,,150000.00,840000.00,16.00,126000.00,2200,4040
+NC-2025-006_impl,NC-2025-006,Meridian Health,2025-03,EHR Integration (3m),straight_line,2025-03-10,2025-06-10,,100000.00,840000.00,16.00,84000.00,2210,4030
+NC-2025-007_saas,NC-2025-007,Cobalt Energy,2025-04,Grid Analytics Cloud (12m),straight_line,2025-04-01,2026-04-01,,330000.00,390000.00,9.30,299302.33,2200,4010
+NC-2025-007_lic,NC-2025-007,Cobalt Energy,2025-04,SCADA Bridge License,point_in_time,2025-04-01,,2025-04-05,100000.00,390000.00,9.30,90697.67,2200,4020
+NC-2025-008_saas_add,NC-2025-008,Vanguard Logistics (Upsell),2025-05,AI Forecasting Add-on (8m co-term),straight_line,2025-05-01,2026-01-01,,160000.00,180000.00,10.00,144000.00,2200,4010
+NC-2025-008_impl_add,NC-2025-008,Vanguard Logistics (Upsell),2025-05,Model Calibration (2m),straight_line,2025-05-01,2025-07-01,,40000.00,180000.00,10.00,36000.00,2210,4030
+NC-2025-009_saas,NC-2025-009,Northstar Telecom,2025-06,Core Platform Subscription (12m),straight_line,2025-06-01,2026-06-01,,780000.00,950000.00,10.38,699056.60,2200,4010
+NC-2025-009_lic,NC-2025-009,Northstar Telecom,2025-06,On-Prem Billing Connector,point_in_time,2025-06-01,,2025-06-18,150000.00,950000.00,10.38,134433.96,2200,4020
+NC-2025-009_supp,NC-2025-009,Northstar Telecom,2025-06,24x7 Telco Support (12m),straight_line,2025-06-01,2026-06-01,,130000.00,950000.00,10.38,116509.44,2200,4040
+NC-2025-010_saas,NC-2025-010,Redwood Capital,2025-07,Portfolio Cloud (12m),straight_line,2025-07-01,2026-07-01,,280000.00,312000.00,8.24,256941.18,2200,4010
+NC-2025-010_impl,NC-2025-010,Redwood Capital,2025-07,Data Migration (2m),straight_line,2025-07-01,2025-09-01,,60000.00,312000.00,8.24,55058.82,2210,4030
+NC-2025-011_saas,NC-2025-011,Orion Aerospace,2025-08,GovCloud Subscription (12m),straight_line,2025-08-15,2026-08-15,,600000.00,720000.00,10.00,540000.00,2200,4010
+NC-2025-011_lic,NC-2025-011,Orion Aerospace,2025-08,Air-Gapped Key Server License,point_in_time,2025-08-15,,2025-08-25,120000.00,720000.00,10.00,108000.00,2200,4020
+NC-2025-011_supp,NC-2025-011,Orion Aerospace,2025-08,Cleared Support (12m),straight_line,2025-08-15,2026-08-15,,80000.00,720000.00,10.00,72000.00,2200,4040
+NC-2025-012_saas,NC-2025-012,Cascade Foods,2025-09,Supply Chain Cloud (12m),straight_line,2025-09-01,2026-09-01,,225000.00,240000.00,11.11,200000.00,2200,4010
+NC-2025-012_impl,NC-2025-012,Cascade Foods,2025-09,ERP Integration (3m),straight_line,2025-09-01,2025-12-01,,45000.00,240000.00,11.11,40000.00,2210,4030
+NC-2025-013_saas,NC-2025-013,Apex Insurance,2025-10,Actuarial Cloud (12m),straight_line,2025-10-01,2026-10-01,,480000.00,580000.00,12.12,421818.18,2200,4010
+NC-2025-013_lic,NC-2025-013,Apex Insurance,2025-10,On-Prem Policy Engine,point_in_time,2025-10-01,,2025-10-12,120000.00,580000.00,12.12,105454.55,2200,4020
+NC-2025-013_supp,NC-2025-013,Apex Insurance,2025-10,Premier Support (12m),straight_line,2025-10-01,2026-10-01,,60000.00,580000.00,12.12,52727.27,2200,4040
+NC-2025-014_saas,NC-2025-014,Stratos Media,2025-11,Audience Cloud (12m),straight_line,2025-11-01,2026-11-01,,340000.00,360000.00,10.00,306000.00,2200,4010
+NC-2025-014_impl,NC-2025-014,Stratos Media,2025-11,CDP Onboarding (2m),straight_line,2025-11-01,2026-01-01,,60000.00,360000.00,10.00,54000.00,2210,4030
+NC-2025-015_saas,NC-2025-015,Vertex Automotive,2025-12,Connected Fleet Cloud (12m),straight_line,2025-12-01,2026-12-01,,550000.00,690000.00,11.54,486538.46,2200,4010
+NC-2025-015_lic,NC-2025-015,Vertex Automotive,2025-12,CAN-Bus Telemetry License,point_in_time,2025-12-01,,2025-12-15,140000.00,690000.00,11.54,123846.15,2200,4020
+NC-2025-015_supp,NC-2025-015,Vertex Automotive,2025-12,24x7 Fleet Support (12m),straight_line,2025-12-01,2026-12-01,,90000.00,690000.00,11.54,79615.39,2200,4040
