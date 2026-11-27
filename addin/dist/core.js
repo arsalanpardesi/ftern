@@ -1,5 +1,41 @@
 // Core client, decimal-boundary conversion, formula-injection guard,
 // custom-function batcher, and pending writeback queue.
+/** The saved-grid id for a sheet: one grid per sheet, so a new insert replaces the old one. */
+export function gridId(kind, sheet) {
+    return `${kind}:${sheet}`;
+}
+/**
+ * Keys map value cells to coordinates (`[sheet!RrCc, measure, version, coords]`). Rows built
+ * before the sheet name is known are rebased onto the real sheet name.
+ */
+export function rebaseKeyRows(rows, sheet) {
+    return rows.map((r) => [`${sheet}!${r[0].replace(/^.*!/, "")}`, r[1], r[2], r[3]]);
+}
+/** Replace one sheet's keys and keep every other sheet's, so Explain never reads another grid's key. */
+export function mergeKeyRows(existing, sheet, fresh) {
+    const keep = existing.filter((r) => r.length >= 4 && r[0] && !String(r[0]).startsWith(`${sheet}!`));
+    return [...keep, ...fresh];
+}
+/**
+ * Pivot presets chosen from the model itself (not from one model's measure names):
+ * - "pnl": every money measure over Time, measures down the rows, fiscal quarters across;
+ * - "breakdown": the first money measure with a dimension besides Time, by that dimension;
+ * - "kpi": every metric (ratios and per-unit values), measures down the rows.
+ */
+export function presetFields(preset, nodes) {
+    const dimsOf = (n) => n.over.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()).filter(Boolean);
+    const money = nodes.filter((n) => n.kind === "measure" && /^money/.test(n.type) && dimsOf(n).includes("Time"));
+    if (preset === "pnl")
+        return { fields: money.map((n) => n.name), rowAxis: "Measures", colAxis: "Time.fiscal_quarter" };
+    if (preset === "breakdown") {
+        const m = money.find((n) => dimsOf(n).some((d) => d !== "Time"));
+        const dim = m ? dimsOf(m).find((d) => d !== "Time") : "Measures";
+        return { fields: m ? [m.name] : [], rowAxis: dim, colAxis: "Time.fiscal_quarter" };
+    }
+    if (preset === "kpi")
+        return { fields: nodes.filter((n) => n.kind === "metric").map((n) => n.name), rowAxis: "Measures", colAxis: "Time.fiscal_year" };
+    return { fields: [], rowAxis: "Measures", colAxis: "Time.fiscal_quarter" };
+}
 /**
  * Convert an Excel-typed value at the boundary (spec 03 §1, excel_addin_spec §4.2).
  * Numbers use Number.prototype.toString (ECMAScript shortest round-trip) and are
@@ -32,16 +68,29 @@ export function formatValueForExcel(raw) {
     if (digits.length <= 15) {
         return Number(numPart);
     }
-    // An amount (with a currency or unit) past 15 significant digits stays exact text. A
-    // unitless ratio (a margin, a rate) is not money: when only its fraction runs past 15
-    // digits (division gives 18 places), show the nearest number so its number format
-    // applies (excel_addin_spec §4.2). Large unitless integers stay exact text.
-    const unitless = s.slice(numPart.length).trim() === "";
+    // An amount (money or a quantity) past 15 significant digits stays exact text. A ratio is
+    // not an amount: a unitless one (a margin) or a per-unit one (USD/head, USD/seat: its unit
+    // has a "/"). When only its fraction runs past 15 digits (division gives 18 places), show
+    // the nearest number so its number format applies (excel_addin_spec §4.2). Large integers
+    // stay exact text.
+    const unit = s.slice(numPart.length).trim();
+    const ratio = unit === "" || unit.includes("/");
     const intDigits = numPart.replace(/^-/, "").split(".")[0].replace(/^0+/, "").length;
-    if (unitless && intDigits <= 15) {
+    if (ratio && intDigits <= 15) {
         return Number(numPart);
     }
     return numPart;
+}
+/**
+ * The columns of a query result as a table. ftern lists dimensions and expressions; each row
+ * also carries its version. When the rows span more than one version (a comparison), the
+ * version is a column too, or rows of different versions could not be told apart.
+ */
+export function queryColumns(detail) {
+    const rows = detail.first_page ?? [];
+    const cols = detail.columns ?? (rows[0] ? Object.keys(rows[0]) : []);
+    const versions = new Set(rows.map((r) => r.version));
+    return versions.size > 1 && !cols.includes("version") ? ["version", ...cols] : cols;
 }
 /**
  * The layout of one statement row `[line, amount, subtotal, format]`, taken from what ftern

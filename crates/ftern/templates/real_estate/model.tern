@@ -52,7 +52,7 @@ measure Interest: money<USD> over [Time] round 2 = accrue(MortgageBalance, Mortg
 measure RentCollected: money<USD> over [Time] = collections_dso(sum(RentalIncome over Property), 10, 0 USD)
 measure Depn: money<USD> over [Time] round 2 = cum(Improvements) / 300
 
-metric PortfolioValue = value_at_cap_rate(sum(NOI over Property, Time) * 12 / count(NOI over Time), 6.5%)
+metric PortfolioValue = round(value_at_cap_rate(sum(NOI over Property, Time) * 12 / count(NOI over Time), 6.5%), 2)
 metric NoiMargin = noi_margin(sum(NOI over Property), sum(RentalIncome over Property))
 metric DebtServiceCover = dscr(sum(NOI over Property), Interest)
 

@@ -11,12 +11,18 @@ import {
   LineKind,
   PendingEditQueue,
   PivotSpec,
+  StatementSpec,
   buildPivotQuery,
   formatValueForExcel,
+  gridId,
+  mergeKeyRows,
   numberToDecimalString,
   parseCoords,
   parseFiscalPeriods,
   pivotQueryToMatrix,
+  presetFields,
+  queryColumns,
+  rebaseKeyRows,
   statementColumns,
   statementLineKind,
 } from "./core.js";
@@ -171,15 +177,20 @@ async function writeMatrixToSheet(opts: {
   footnote: string;
   keyRows?: Array<[string, string, string, string]>;
   asTable?: boolean;
-}): Promise<void> {
+  /** Write to this sheet (a refresh); default: the active sheet. */
+  sheetName?: string;
+}): Promise<string> {
   if (typeof Excel === "undefined") {
     showOk(`${opts.title}: ${opts.rows.length} row(s) x ${opts.headers.length} col(s)`);
-    return;
+    return "";
   }
-  await Excel.run(async (ctx: any) => {
-    const sheet = ctx.workbook.worksheets.getActiveWorksheet();
+  return await Excel.run(async (ctx: any) => {
+    const sheet = opts.sheetName
+      ? ctx.workbook.worksheets.getItem(opts.sheetName)
+      : ctx.workbook.worksheets.getActiveWorksheet();
     sheet.load("name");
     await ctx.sync();
+    const sheetName: string = sheet.name;
 
     // Clear previous content on the active sheet cleanly
     const used = sheet.getUsedRangeOrNullObject();
@@ -250,31 +261,48 @@ async function writeMatrixToSheet(opts: {
       sheet.getRangeByIndexes(2, 0, opts.rows.length + 1, numCols).format.autofitColumns();
     }
 
-    // Store cell coordinates in hidden _ftern_keys sheet
-    if (opts.keyRows && opts.keyRows.length > 0) {
-      let keysSheet = ctx.workbook.worksheets.getItemOrNullObject("_ftern_keys");
+    // The hidden _ftern_keys sheet maps value cells to coordinates, for every grid in the
+    // workbook: this sheet's keys are replaced, other sheets' keys are kept.
+    let keysSheet = ctx.workbook.worksheets.getItemOrNullObject("_ftern_keys");
+    await ctx.sync();
+    if (keysSheet.isNullObject) {
+      keysSheet = ctx.workbook.worksheets.add("_ftern_keys");
+      keysSheet.visibility = Excel.SheetVisibility.veryHidden;
+    }
+    const kUsed = keysSheet.getUsedRangeOrNullObject();
+    await ctx.sync();
+    let existing: string[][] = [];
+    if (!kUsed.isNullObject) {
+      kUsed.load("values");
       await ctx.sync();
-      if (keysSheet.isNullObject) {
-        keysSheet = ctx.workbook.worksheets.add("_ftern_keys");
-        keysSheet.visibility = Excel.SheetVisibility.veryHidden;
-      }
-      const kUsed = keysSheet.getUsedRangeOrNullObject();
-      await ctx.sync();
-      if (!kUsed.isNullObject) kUsed.clear();
-      const kr = keysSheet.getRangeByIndexes(0, 0, opts.keyRows.length, 4);
-      kr.numberFormat = opts.keyRows.map(() => ["@", "@", "@", "@"]);
-      kr.values = opts.keyRows;
+      existing = kUsed.values as string[][];
+      kUsed.clear();
+    }
+    const merged = mergeKeyRows(existing, sheetName, rebaseKeyRows(opts.keyRows ?? [], sheetName));
+    if (merged.length > 0) {
+      const kr = keysSheet.getRangeByIndexes(0, 0, merged.length, 4);
+      kr.numberFormat = merged.map(() => ["@", "@", "@", "@"]);
+      kr.values = merged;
     }
 
     await ctx.sync();
+    return sheetName;
   });
 }
 
-async function insertStatement(kind: "is" | "bs" | "cf"): Promise<void> {
+/**
+ * Insert a statement on the active sheet, or re-run a saved one on its own sheet (refresh).
+ * Returns true when it was written.
+ */
+async function insertStatement(kindArg: "is" | "bs" | "cf", saved?: GridDefinition): Promise<boolean> {
   showError(null);
-  const book = (el("stmt-book") as HTMLSelectElement).value;
-  const version = (el("stmt-version") as HTMLSelectElement).value;
-  const horizon = (el("stmt-horizon") as HTMLSelectElement).value;
+  const spec: StatementSpec = saved?.statement ?? {
+    kind: kindArg,
+    book: (el("stmt-book") as HTMLSelectElement).value,
+    version: (el("stmt-version") as HTMLSelectElement).value,
+    horizon: (el("stmt-horizon") as HTMLSelectElement).value === "quarterly" ? "quarterly" : "annual",
+  };
+  const { kind, book, version, horizon } = spec;
 
   const op = kind === "is" ? "income_statement_v1" : kind === "bs" ? "balance_sheet_v1" : "cash_flow_indirect_v1";
   const labelMap = { is: "Income Statement (P&L)", bs: "Balance Sheet", cf: "Cash Flow Statement (Indirect)" };
@@ -288,7 +316,7 @@ async function insertStatement(kind: "is" | "bs" | "cf"): Promise<void> {
   );
   if (periods.length === 0) {
     showError("Statements need a monthly calendar (Time members labelled like FY26-01); this model's calendar has none.");
-    return;
+    return false;
   }
 
   const colResults: Array<{ label: string; rows: any[][]; runId: string; ok: boolean }> = [];
@@ -300,7 +328,7 @@ async function insertStatement(kind: "is" | "bs" | "cf"): Promise<void> {
     const res = await client.call("run", { operator: op, args });
     if (!res.ok) {
       showError(`${res.error?.code ?? "FTERN_ERROR"}: ${res.error?.message ?? "statement failed"}`);
-      return;
+      return false;
     }
     const summary = (res.summary as Record<string, unknown>) ?? {};
     const detail = (res.detail as { first_page?: any[][] }) ?? {};
@@ -343,50 +371,93 @@ async function insertStatement(kind: "is" | "bs" | "cf"): Promise<void> {
   const footnote = `ftern · ${currentModel} · ${book} · ${version} · seq ${head.seq} · identity_ok=${allOk} · runs ${runs}`;
 
   try {
-    await writeMatrixToSheet({
+    const sheet = await writeMatrixToSheet({
       title: `${currentModel} — ${labelMap[kind]} (${book})`,
       headers,
       rows: matrixRows,
       rowKinds,
       footnote,
+      sheetName: saved?.sheet,
     });
+    if (sheet) {
+      await saveGrid({
+        id: gridId("statement", sheet),
+        sheet,
+        anchor: "A1",
+        query: op,
+        versions: [version],
+        kind: "statement",
+        statement: spec,
+        runs: colResults.map((c) => c.runId).filter(Boolean),
+        last_seq: head.seq,
+        last_model_hash: head.model_hash,
+        last_refresh: new Date().toISOString(),
+      });
+    }
     showOk(`Inserted ${labelMap[kind]} (${colResults.length} periods, identity_ok=${allOk})`);
+    return true;
   } catch (err) {
     showError(`Excel write error: ${String(err)}`);
+    return false;
   }
 }
 
-async function insertPivotGrid(asTable: boolean, customQuery?: string): Promise<void> {
-  showError(null);
-  const version = (el("pivot-version") as HTMLSelectElement).value;
-  const compare = (el("pivot-compare") as HTMLSelectElement).value;
-  const versions = [version, ...(compare ? [compare] : [])].filter(Boolean);
-  const asRec = (el("pivot-as-recorded") as HTMLInputElement).value.trim() || undefined;
-  const rowAxis = (el("pivot-rows") as HTMLSelectElement).value;
-  const colAxis = (el("pivot-cols") as HTMLSelectElement).value;
-  const timeFilter = (el("pivot-time") as HTMLSelectElement).value;
+/** Save a grid definition, replacing any other grid on the same sheet. */
+async function saveGrid(def: GridDefinition): Promise<void> {
+  const grids = (await loadSavedGrids()).filter((g) => g.sheet !== def.sheet);
+  grids.push(def);
+  await saveGrids(grids);
+}
 
-  const measures = Array.from(selectedFields);
-  let queryText = customQuery?.trim() ?? "";
+/**
+ * Insert a pivot grid or flat table on the active sheet, or re-run a saved one on its own
+ * sheet (refresh). Returns true when it was written.
+ */
+async function insertPivotGrid(asTable: boolean, customQuery?: string, saved?: GridDefinition): Promise<boolean> {
+  showError(null);
+  let versions: string[];
+  let asRec: string | undefined;
+  let queryText: string;
   let spec: PivotSpec | null = null;
-  if (!queryText) {
-    if (measures.length === 0) {
-      showError("Select at least one measure or input in Fields (or click a preset like P&L).");
-      return;
+  if (saved) {
+    versions = saved.versions;
+    asRec = saved.as_recorded;
+    queryText = saved.query;
+    spec = saved.pivot ?? null;
+  } else {
+    const version = (el("pivot-version") as HTMLSelectElement).value;
+    const compare = (el("pivot-compare") as HTMLSelectElement).value;
+    versions = [version, ...(compare ? [compare] : [])].filter(Boolean);
+    asRec = (el("pivot-as-recorded") as HTMLInputElement).value.trim() || undefined;
+    const rowAxis = (el("pivot-rows") as HTMLSelectElement).value;
+    const colAxis = (el("pivot-cols") as HTMLSelectElement).value;
+    const timeFilter = (el("pivot-time") as HTMLSelectElement).value;
+    queryText = customQuery?.trim() ?? "";
+    if (!queryText) {
+      const measures = Array.from(selectedFields);
+      if (measures.length === 0) {
+        showError("Select at least one measure or input in Fields (or click a preset like P&L).");
+        return false;
+      }
+      spec = { measures, rowAxis, colAxis, versions, timeFilter };
+      queryText = buildPivotQuery(spec);
     }
-    spec = { measures, rowAxis, colAxis, versions, timeFilter };
-    queryText = buildPivotQuery(spec);
   }
 
   showOk("Querying ftern…");
   const res = await client.query(queryText, versions, asRec);
   if (!res.ok) {
     showError(`${res.error?.code ?? "FTERN_ERROR"}: ${res.error?.message ?? "query failed"}${res.error?.fix ? " — " + res.error.fix : ""}`);
-    return;
+    return false;
   }
 
   const detail = (res.detail as { columns?: string[]; first_page?: Array<Record<string, unknown>> }) ?? {};
   const rows = detail.first_page ?? [];
+  if (rows.length === 0) {
+    // Say why instead of writing an empty grid (often a period outside the version's horizon).
+    showError(`No values for ${versions.join(" vs ") || "the default version"}${asRec ? ` as recorded at ${asRec}` : ""}: check the version and the period filter. Query: ${queryText}`);
+    return false;
+  }
   const head = await client.head();
   currentSeq = head.seq;
   currentHash = head.model_hash;
@@ -394,9 +465,11 @@ async function insertPivotGrid(asTable: boolean, customQuery?: string): Promise<
   const footnote = `ftern · ${currentModel} · ${versions.join(" vs ")} · seq ${head.seq} · ${asRec ? `as_recorded ${asRec}` : new Date().toISOString().slice(0, 10)}`;
 
   try {
+    let sheet: string;
     if (spec && !asTable) {
-      const m = pivotQueryToMatrix(spec, rows, "Active", 3);
-      await writeMatrixToSheet({
+      // Keys are built for a placeholder sheet name and rebased onto the real one on write.
+      const m = pivotQueryToMatrix(spec, rows, "Sheet", 3);
+      sheet = await writeMatrixToSheet({
         title: `${currentModel} — ${versions.join(" vs ")} (${spec.colAxis})`,
         headers: m.headers,
         rows: m.rows,
@@ -404,68 +477,97 @@ async function insertPivotGrid(asTable: boolean, customQuery?: string): Promise<
         footnote,
         keyRows: m.keyRows,
         asTable: false,
+        sheetName: saved?.sheet,
       });
       showOk(`Inserted Pivot Grid (${m.rows.length} rows x ${m.headers.length - 1} cols, seq ${head.seq})`);
     } else {
-      const cols = detail.columns ?? (rows[0] ? Object.keys(rows[0]) : []);
+      const cols = queryColumns(detail);
       const flatRows = rows.map((r) => cols.map((c) => formatValueForExcel(r[c])));
-      await writeMatrixToSheet({
+      sheet = await writeMatrixToSheet({
         title: `${currentModel} — ${versions.join(" vs ")}`,
         headers: cols,
         rows: flatRows,
         rowKinds: flatRows.map(() => "normal"),
         footnote,
         asTable,
+        sheetName: saved?.sheet,
       });
       showOk(`Inserted ${asTable ? "Excel Table" : "Query Grid"} (${flatRows.length} rows, seq ${head.seq})`);
     }
-
-    const grids = await loadSavedGrids();
-    const def: GridDefinition = {
-      id: asTable ? "table-1" : "pivot-1",
-      sheet: "Active",
-      anchor: "A1",
-      query: queryText,
-      versions,
-      as_recorded: asRec,
-      kind: asTable ? "table" : "grid",
-      last_seq: head.seq,
-      last_model_hash: head.model_hash,
-      last_refresh: new Date().toISOString(),
-    };
-    const idx = grids.findIndex((g) => g.id === def.id);
-    if (idx >= 0) grids[idx] = def;
-    else grids.push(def);
-    await saveGrids(grids);
+    if (sheet) {
+      const kind = asTable ? "table" : "grid";
+      await saveGrid({
+        id: gridId(kind, sheet),
+        sheet,
+        anchor: "A1",
+        query: queryText,
+        versions,
+        as_recorded: asRec,
+        kind,
+        pivot: spec ?? undefined,
+        last_seq: head.seq,
+        last_model_hash: head.model_hash,
+        last_refresh: new Date().toISOString(),
+      });
+    }
+    return true;
   } catch (err) {
     showError(`Excel write error: ${String(err)}`);
+    return false;
   }
+}
+
+/**
+ * Refresh all (excel_addin_spec §4.4): re-run every saved statement and grid on its own sheet
+ * in a fixed order (by sheet name), recalculate the FTERN.* functions, then write the pack
+ * stamp sheet listing each grid's query, versions, run ids and as_recorded.
+ */
+async function refreshAll(): Promise<void> {
+  const grids = (await loadSavedGrids()).slice().sort((a, b) => a.sheet.localeCompare(b.sheet) || a.id.localeCompare(b.id));
+  const failed: string[] = [];
+  for (const g of grids) {
+    const ok = g.kind === "statement"
+      ? await insertStatement(g.statement?.kind ?? "is", g)
+      : await insertPivotGrid(g.kind === "table", undefined, g);
+    if (!ok) failed.push(g.sheet);
+  }
+  const refreshed = await loadSavedGrids();
+  if (typeof Excel !== "undefined") {
+    await Excel.run(async (ctx: any) => {
+      ctx.workbook.application.calculate(Excel.CalculationType.full);
+      let stampSheet = ctx.workbook.worksheets.getItemOrNullObject("_ftern_pack_stamp");
+      await ctx.sync();
+      if (stampSheet.isNullObject) stampSheet = ctx.workbook.worksheets.add("_ftern_pack_stamp");
+      const used = stampSheet.getUsedRangeOrNullObject();
+      await ctx.sync();
+      if (!used.isNullObject) used.clear();
+      const rows: string[][] = [
+        ["Grid", "Kind", "Sheet", "Query", "Version(s)", "Run ids", "as_recorded", "Model hash", "Audit seq", "Refreshed"],
+        ...refreshed
+          .slice()
+          .sort((a, b) => a.sheet.localeCompare(b.sheet))
+          .map((g) => [g.id, g.kind, g.sheet, g.query, g.versions.join(","), (g.runs ?? []).join(","), g.as_recorded ?? "live",
+            g.last_model_hash ?? "", String(g.last_seq ?? ""), g.last_refresh ?? ""]),
+      ];
+      const r = stampSheet.getRangeByIndexes(0, 0, rows.length, rows[0].length);
+      r.numberFormat = rows.map((row) => row.map(() => "@"));
+      r.values = rows;
+      await ctx.sync();
+    });
+  }
+  if (failed.length) showError(`Refreshed ${grids.length - failed.length} of ${grids.length} grid(s); failed on: ${failed.join(", ")}`);
+  else showOk(`Refreshed ${grids.length} grid(s) and the FTERN functions; stamped _ftern_pack_stamp`);
+  await refreshStatus();
 }
 
 function applyPreset(preset: string): void {
   selectedFields.clear();
-  const names = new Set(allNodes.map((n) => n.name));
-  const pick = (list: string[]) => list.filter((n) => names.has(n)).forEach((n) => selectedFields.add(n));
-  if (preset === "pnl") {
-    pick([
-      "TotalSubRevenue", "ProServRevenue", "TotalRevenue",
-      "CostOfSub", "CostOfServ", "GrossProfit",
-      "RdSpend", "SmSpend", "GaSpend", "DepExpense", "AmortExpense",
-      "OperatingIncome", "InterestInc", "InterestExp", "PretaxIncome",
-      "TaxExpense", "NetIncome", "FreeCashFlow",
-    ]);
-    (el("pivot-rows") as HTMLSelectElement).value = "Measures";
-    (el("pivot-cols") as HTMLSelectElement).value = "Time.fiscal_quarter";
-  } else if (preset === "cloud") {
-    pick(["SubRevenue"]);
-    if (names.has("SubRevenue")) {
-      (el("pivot-rows") as HTMLSelectElement).value = "Product";
-      (el("pivot-cols") as HTMLSelectElement).value = "Time.fiscal_quarter";
-    }
-  } else if (preset === "kpi") {
-    pick(["GrossMarginPct", "OperatingMarginPct", "FcfMarginPct", "RevenuePerHead", "ImpliedARR"]);
-    (el("pivot-rows") as HTMLSelectElement).value = "Measures";
-    (el("pivot-cols") as HTMLSelectElement).value = "Time.fiscal_quarter";
+  // Chosen from this model's own nodes (kind and type), not from one model's names.
+  const p = presetFields(preset, allNodes);
+  p.fields.forEach((n) => selectedFields.add(n));
+  if (preset !== "clear") {
+    (el("pivot-rows") as HTMLSelectElement).value = p.rowAxis;
+    (el("pivot-cols") as HTMLSelectElement).value = p.colAxis;
   }
   renderFieldList((el("field-search") as HTMLInputElement).value);
 }
@@ -602,8 +704,10 @@ async function lookupActiveCellKey(): Promise<{ measure: string; version: string
       used.load("values");
       await ctx.sync();
       const targetAddr = `${sheet.name}!R${active.rowIndex + 1}C${active.columnIndex + 1}`;
+      // Exact sheet and cell only: a cell at the same position on another sheet's grid is a
+      // different value.
       for (const row of used.values as string[][]) {
-        if (row[0] === targetAddr || row[0].endsWith(`!R${active.rowIndex + 1}C${active.columnIndex + 1}`)) {
+        if (row[0] === targetAddr) {
           const parsed = JSON.parse(row[3] || "{}") as Record<string, string>;
           const cell: Record<string, string> = {};
           for (const [k, v] of Object.entries(parsed)) {
@@ -736,26 +840,7 @@ function wireEvents(): void {
     (el("pivot-cols") as HTMLSelectElement).value = "Time";
     await insertPivotGrid(false);
   });
-  el("btn-refresh-all").addEventListener("click", async () => {
-    const grids = await loadSavedGrids();
-    if (typeof Excel !== "undefined" && grids.length > 0) {
-      await Excel.run(async (ctx: any) => {
-        let stampSheet = ctx.workbook.worksheets.getItemOrNullObject("_ftern_pack_stamp");
-        await ctx.sync();
-        if (stampSheet.isNullObject) stampSheet = ctx.workbook.worksheets.add("_ftern_pack_stamp");
-        const rows: string[][] = [
-          ["Grid ID", "Kind", "Version(s)", "as_recorded", "Model Hash", "Audit Seq", "Refreshed"],
-          ...grids.map((g) => [g.id, g.kind, g.versions.join(","), g.as_recorded ?? "live", g.last_model_hash ?? "", String(g.last_seq ?? ""), g.last_refresh ?? ""]),
-        ];
-        const r = stampSheet.getRangeByIndexes(0, 0, rows.length, 7);
-        r.numberFormat = rows.map(() => ["@", "@", "@", "@", "@", "@", "@"]);
-        r.values = rows;
-        await ctx.sync();
-      });
-    }
-    showOk(`Stamped ${grids.length} saved grid(s) in _ftern_pack_stamp`);
-    await refreshStatus();
-  });
+  el("btn-refresh-all").addEventListener("click", () => { void refreshAll(); });
   el("btn-adv-run").addEventListener("click", () => {
     const q = (el("adv-query") as HTMLTextAreaElement).value;
     void insertPivotGrid(false, q);

@@ -13,8 +13,12 @@ import {
   isFormulaTrigger,
   numberToDecimalString,
   parseCoords,
+  mergeKeyRows,
   parseFiscalPeriods,
   pivotQueryToMatrix,
+  presetFields,
+  queryColumns,
+  rebaseKeyRows,
   statementColumns,
   statementLineKind,
 } from "./dist/core.js";
@@ -141,6 +145,8 @@ test("formatValueForExcel keeps amounts exact but shows long unitless ratios as 
   assert.equal(formatValueForExcel("0.256410256410256410"), 0.25641025641025641);
   // Amounts stay exact text past 15 significant digits, as before.
   assert.equal(formatValueForExcel("0.256410256410256410 USD"), "0.256410256410256410");
+  // A per-unit value (its unit has a "/") is a ratio too, not an amount.
+  assert.equal(formatValueForExcel("53624.635446178980116405 USD/head"), 53624.635446178980116405);
   // A large unitless integer is not a ratio: exact text.
   assert.equal(formatValueForExcel("1234567890123456789"), "1234567890123456789");
 });
@@ -189,4 +195,33 @@ test("statementColumns follows the model's calendar, not fixed years", () => {
   assert.deepEqual(budget.map((c) => [c.label, c.from, c.to]), [["FY26 Budget", "2026-01", "2026-12"]]);
   // A non-monthly calendar yields no columns (the pane says so instead of guessing).
   assert.deepEqual(statementColumns(parseFiscalPeriods([{ key: "W1", name: "Week 1" }]), "annual", budget[0] && { name: "Budget", horizon: [null, null] }, "is"), []);
+});
+
+test("presets come from the model's nodes, not from one model's names", () => {
+  const nodes = [
+    { name: "Seats", kind: "input", type: "quantity<seat>", over: "[Product, Time]" },
+    { name: "Revenue", kind: "measure", type: "money<USD>", over: "[Product, Time]" },
+    { name: "Payroll", kind: "measure", type: "money<USD>", over: "[Department, Time]" },
+    { name: "Capex", kind: "measure", type: "money<USD>", over: "[Time]" },
+    { name: "RevenuePerHead", kind: "metric", type: "money<USD>/head", over: "[]" },
+  ];
+  assert.deepEqual(presetFields("pnl", nodes).fields, ["Revenue", "Payroll", "Capex"]);
+  assert.deepEqual(presetFields("breakdown", nodes), { fields: ["Revenue"], rowAxis: "Product", colAxis: "Time.fiscal_quarter" });
+  assert.deepEqual(presetFields("kpi", nodes).fields, ["RevenuePerHead"]);
+  assert.deepEqual(presetFields("clear", nodes).fields, []);
+});
+
+test("keys are kept per sheet and carry the real sheet name", () => {
+  const fresh = rebaseKeyRows([["Sheet!R4C2", "Revenue", "Budget", "{}"]], "P&L");
+  assert.deepEqual(fresh, [["P&L!R4C2", "Revenue", "Budget", "{}"]]);
+  const existing = [["P&L!R4C2", "Old", "Budget", "{}"], ["KPIs!R4C2", "Margin", "Budget", "{}"], ["", "", "", ""]];
+  // This sheet's keys are replaced; another sheet's stay; blanks are dropped.
+  assert.deepEqual(mergeKeyRows(existing, "P&L", fresh), [["KPIs!R4C2", "Margin", "Budget", "{}"], ["P&L!R4C2", "Revenue", "Budget", "{}"]]);
+});
+
+test("queryColumns adds a version column only when rows span versions", () => {
+  const one = { columns: ["Product", "Revenue"], first_page: [{ version: "Budget", Product: "Core", Revenue: "1 USD" }] };
+  assert.deepEqual(queryColumns(one), ["Product", "Revenue"]);
+  const two = { columns: ["Product", "Revenue"], first_page: [{ version: "Budget" }, { version: "Fcst" }] };
+  assert.deepEqual(queryColumns(two), ["version", "Product", "Revenue"]);
 });

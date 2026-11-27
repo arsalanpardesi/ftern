@@ -198,9 +198,12 @@ pub fn query(ws: &Workspace, text: &str, versions: &[String], path: &Path) -> Re
                 .and_then(|o| o.get(&q.exprs[j]))
                 .and_then(|s| s.as_str())
                 .and_then(|s| s.split_once(' ').map(|p| p.1.to_string()));
-            let unitless = matches!(&ty.vt, VT::Num { ccy: None, unit } if unit.is_none());
+            // A ratio is not an amount: unitless (a margin) or per unit (USD/head), shown at
+            // 15 significant digits (spec 14 §8). Money and quantities stay exact or text.
+            let ratio =
+                matches!(&ty.vt, VT::Num { ccy: None, unit } if unit.is_none()) || matches!(&ty.vt, VT::Num { unit, .. } if !unit.denominator().is_empty());
             match v {
-                ftern_engine::Val::Num(d) if unitless => w.ratio(
+                ftern_engine::Val::Num(d) if ratio => w.ratio(
                     &mut sheet,
                     "Query",
                     r,

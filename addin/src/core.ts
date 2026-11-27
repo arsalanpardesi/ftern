@@ -30,17 +30,77 @@ export interface PendingEdit {
   by?: string;
 }
 
+/** What a statement grid re-runs on refresh. */
+export interface StatementSpec {
+  kind: "is" | "bs" | "cf";
+  book: string;
+  version: string;
+  horizon: "annual" | "quarterly";
+}
+
+/**
+ * A grid saved in the workbook (excel_addin_spec §4.1), one per sheet: a pivot grid, a flat
+ * table or a statement. "Refresh all" re-runs every saved grid on its own sheet (§4.4).
+ */
 export interface GridDefinition {
-  id: string;
-  sheet: string;
+  id: string;            // `${kind}:${sheet}`
+  sheet: string;         // the worksheet's real name
   anchor: string;
-  query: string;
+  query: string;         // the Tern query, or the statement operator
   versions: string[];
   as_recorded?: string;
-  kind: "grid" | "table";
+  kind: "grid" | "table" | "statement";
+  pivot?: PivotSpec;     // grids built from the visual pivot builder
+  statement?: StatementSpec;
+  runs?: string[];       // statement run ids at the last refresh
   last_seq?: number;
   last_model_hash?: string | null;
   last_refresh?: string;
+}
+
+/** The saved-grid id for a sheet: one grid per sheet, so a new insert replaces the old one. */
+export function gridId(kind: GridDefinition["kind"], sheet: string): string {
+  return `${kind}:${sheet}`;
+}
+
+/**
+ * Keys map value cells to coordinates (`[sheet!RrCc, measure, version, coords]`). Rows built
+ * before the sheet name is known are rebased onto the real sheet name.
+ */
+export function rebaseKeyRows(rows: Array<[string, string, string, string]>, sheet: string): Array<[string, string, string, string]> {
+  return rows.map((r) => [`${sheet}!${r[0].replace(/^.*!/, "")}`, r[1], r[2], r[3]]);
+}
+
+/** Replace one sheet's keys and keep every other sheet's, so Explain never reads another grid's key. */
+export function mergeKeyRows(existing: string[][], sheet: string, fresh: Array<[string, string, string, string]>): string[][] {
+  const keep = existing.filter((r) => r.length >= 4 && r[0] && !String(r[0]).startsWith(`${sheet}!`));
+  return [...keep, ...fresh];
+}
+
+export interface PresetNode {
+  name: string;
+  kind: string;
+  type: string;
+  over: string;
+}
+
+/**
+ * Pivot presets chosen from the model itself (not from one model's measure names):
+ * - "pnl": every money measure over Time, measures down the rows, fiscal quarters across;
+ * - "breakdown": the first money measure with a dimension besides Time, by that dimension;
+ * - "kpi": every metric (ratios and per-unit values), measures down the rows.
+ */
+export function presetFields(preset: string, nodes: PresetNode[]): { fields: string[]; rowAxis: string; colAxis: string } {
+  const dimsOf = (n: PresetNode) => n.over.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()).filter(Boolean);
+  const money = nodes.filter((n) => n.kind === "measure" && /^money/.test(n.type) && dimsOf(n).includes("Time"));
+  if (preset === "pnl") return { fields: money.map((n) => n.name), rowAxis: "Measures", colAxis: "Time.fiscal_quarter" };
+  if (preset === "breakdown") {
+    const m = money.find((n) => dimsOf(n).some((d) => d !== "Time"));
+    const dim = m ? dimsOf(m).find((d) => d !== "Time")! : "Measures";
+    return { fields: m ? [m.name] : [], rowAxis: dim, colAxis: "Time.fiscal_quarter" };
+  }
+  if (preset === "kpi") return { fields: nodes.filter((n) => n.kind === "metric").map((n) => n.name), rowAxis: "Measures", colAxis: "Time.fiscal_year" };
+  return { fields: [], rowAxis: "Measures", colAxis: "Time.fiscal_quarter" };
 }
 
 /**
@@ -75,16 +135,30 @@ export function formatValueForExcel(raw: unknown): number | string {
   if (digits.length <= 15) {
     return Number(numPart);
   }
-  // An amount (with a currency or unit) past 15 significant digits stays exact text. A
-  // unitless ratio (a margin, a rate) is not money: when only its fraction runs past 15
-  // digits (division gives 18 places), show the nearest number so its number format
-  // applies (excel_addin_spec §4.2). Large unitless integers stay exact text.
-  const unitless = s.slice(numPart.length).trim() === "";
+  // An amount (money or a quantity) past 15 significant digits stays exact text. A ratio is
+  // not an amount: a unitless one (a margin) or a per-unit one (USD/head, USD/seat: its unit
+  // has a "/"). When only its fraction runs past 15 digits (division gives 18 places), show
+  // the nearest number so its number format applies (excel_addin_spec §4.2). Large integers
+  // stay exact text.
+  const unit = s.slice(numPart.length).trim();
+  const ratio = unit === "" || unit.includes("/");
   const intDigits = numPart.replace(/^-/, "").split(".")[0].replace(/^0+/, "").length;
-  if (unitless && intDigits <= 15) {
+  if (ratio && intDigits <= 15) {
     return Number(numPart);
   }
   return numPart;
+}
+
+/**
+ * The columns of a query result as a table. ftern lists dimensions and expressions; each row
+ * also carries its version. When the rows span more than one version (a comparison), the
+ * version is a column too, or rows of different versions could not be told apart.
+ */
+export function queryColumns(detail: { columns?: string[]; first_page?: Array<Record<string, unknown>> }): string[] {
+  const rows = detail.first_page ?? [];
+  const cols = detail.columns ?? (rows[0] ? Object.keys(rows[0]) : []);
+  const versions = new Set(rows.map((r) => r.version));
+  return versions.size > 1 && !cols.includes("version") ? ["version", ...cols] : cols;
 }
 
 /** How a statement line is laid out in Excel. */

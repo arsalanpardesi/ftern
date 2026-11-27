@@ -1,5 +1,5 @@
 // Office Custom Functions: FTERN.VALUE, FTERN.QUERY, FTERN.STAMP (excel_addin_spec §4.3).
-import { FternClient, QueryBatcher, formatValueForExcel } from "./core.js";
+import { FternClient, QueryBatcher, formatValueForExcel, queryColumns } from "./core.js";
 
 declare const CustomFunctions: {
   associate(id: string, fn: (...args: unknown[]) => unknown): void;
@@ -55,7 +55,7 @@ export async function fternQuery(
   }
   const detail = (res.detail as { columns?: string[]; first_page?: Array<Record<string, unknown>> }) ?? {};
   const rows = detail.first_page ?? [];
-  const cols = detail.columns ?? (rows[0] ? Object.keys(rows[0]) : []);
+  const cols = queryColumns(detail);
   const matrix: Array<Array<number | string>> = [cols];
   for (const r of rows) {
     matrix.push(cols.map((c) => formatValueForExcel(r[c])));
