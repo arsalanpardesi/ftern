@@ -407,13 +407,13 @@ fn run_large(products: usize, regions: usize, measures: usize, backend: CalcBack
                "recalc_after_second_cell_write": recalc_after_second_write_ms, "total": ms(total)},
         "sql_partial_runs_after_write": partial,
         "ns_per_cell": per_cell_ns,
-        "target": {"spec": "10 million leaf cells across 200 measures in < 10 s on 8 cores (spec 07 §8)",
+        "target": {"spec": "10 million leaf cells across 200 measures in < 10 s on 8 cores",
                    "measured_single_thread_s": tenths(recalc_us / 100_000, ""),
                    "estimate_8_cores_perfect_partitioning_s": tenths(recalc_us / 800_000, "")},
         "profile_by_kind": profile,
         "slowest_nodes": slowest.iter().take(8).map(|(u, n, k)| json!({"node": n, "kind": k, "ms": u / 1000})).collect::<Vec<_>>(),
         "duckdb_baseline_10m_rows_ms": {"generate": generate, "pointwise_multiply_add": mul, "group_by_sum": agg, "window_3_rows": win,
-                                        "note": "plain HUGEINT SQL on all cores; ftern pushdown would call ftern's scalar functions for arithmetic (spec 06 §3)"},
+                                        "note": "plain HUGEINT SQL on all cores; ftern pushdown would call ftern's scalar functions for arithmetic"},
         "build": if cfg!(debug_assertions) { "debug" } else { "release" },
     }))
 }

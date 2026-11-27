@@ -21,7 +21,7 @@ impl ScheduleKind {
             "depreciation" => ScheduleKind::Depreciation,
             "deferred_revenue" => {
                 return Err(Error::new(Code::Type, "deferred revenue schedules run through recognize_revenue_v1")
-                    .fix("Call recognize_revenue_v1 with the revenue_schedule rows (spec 08 §9)."));
+                    .fix("Call recognize_revenue_v1 with the revenue_schedule rows."));
             }
             x => {
                 return Err(Error::new(Code::Type, format!("unknown schedule kind {x}")).fix("Use prepaid, accrual_reversing or depreciation."));

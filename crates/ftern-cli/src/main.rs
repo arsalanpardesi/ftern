@@ -174,11 +174,11 @@ enum Cmd {
         #[arg(long, default_value = "conformance/corpus")]
         corpus: String,
         /// Run with SQL pushdown: `auto` (every eligible node pushed) or `shadow` (also
-        /// checked against native cell by cell). sql_pushdown_spec §10.1.
+        /// checked against native cell by cell).
         #[arg(long, default_value = "native")]
         backend: String,
     },
-    /// Show or set the workspace's calculation backend (sql_pushdown_spec §9): `native`,
+    /// Show or set the workspace's calculation backend: `native`,
     /// `auto` or `shadow`. Results are the same digits either way; only speed changes.
     CalcBackend {
         /// The backend to set; omit to show the current one.
@@ -225,14 +225,14 @@ enum Cmd {
     Bench {
         #[arg(long, default_value = "s")]
         size: String,
-        /// `native`, or `auto` for SQL pushdown (sql_pushdown_spec §11).
+        /// `native`, or `auto` for SQL pushdown.
         #[arg(long, default_value = "native")]
         backend: String,
         /// `pushdown_min_rows` for `--backend auto` (default 10000).
         #[arg(long)]
         min_rows: Option<u64>,
     },
-    /// The built-in function reference (spec 05 §8).
+    /// The built-in function reference.
     Stdlib {
         /// Print the reference as Markdown.
         #[arg(long)]

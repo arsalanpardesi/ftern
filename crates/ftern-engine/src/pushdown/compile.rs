@@ -2060,7 +2060,7 @@ pub fn node(e: &Engine, name: &str, v: &str, hash12: &str, side: &mut Side) -> R
     let m: &MeasureDecl = match &ni.kind {
         NodeKind::Measure(m) => m,
         NodeKind::Input(_) => return Err("inputs are read where they are used".into()),
-        NodeKind::Metric(_) => return Err("metrics are evaluated at query grain (06 §7)".into()),
+        NodeKind::Metric(_) => return Err("metrics are evaluated at query grain".into()),
     };
     if e.model.solve_of.contains_key(name) {
         return Err("a solve block".into());
