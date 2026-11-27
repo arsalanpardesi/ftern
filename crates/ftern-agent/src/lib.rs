@@ -227,7 +227,7 @@ impl Agent {
                 let maxc = a.get("max_children").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
                 let version = so(a, "version").map(String::from).or_else(|| e.default_version()).unwrap_or_default();
                 let x = e.explain(s(a, "measure")?, &version, &map_ss(a, "cell"), depth, maxc)?;
-                Ok(json!({"summary": {"value": e.display_val(&x.value), "version": version}, "tree": explain_json(&x, e)}))
+                Ok(json!({"summary": {"value": e.node_value_text(&x.node, &x.cell, &x.value), "version": version}, "tree": explain_json(&x, e)}))
             }
             "run" => {
                 let op = s(a, "operator")?;
@@ -661,9 +661,11 @@ fn explain_json(x: &ftern_engine::ExplainNode, e: &ftern_engine::Engine) -> J {
     json!({
         "node": x.node, "kind": x.kind, "version": x.version,
         "cell": x.cell.iter().cloned().collect::<BTreeMap<_, _>>(),
-        "value": e.display_val(&x.value),
+        // Typed like a query: "24000 USD", "400 seat". The contribution is the child's own
+        // (signed) value, so it takes the child's type.
+        "value": e.node_value_text(&x.node, &x.cell, &x.value),
         "formula": x.formula,
-        "contribution": x.contribution.as_ref().map(|v| e.display_val(v)),
+        "contribution": x.contribution.as_ref().and_then(|v| e.node_value_text(&x.node, &x.cell, v)),
         "children": x.children.iter().map(|c| explain_json(c, e)).collect::<Vec<_>>(),
         "more": x.more,
         "backend": x.backend,

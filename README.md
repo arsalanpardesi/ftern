@@ -13,7 +13,7 @@
   <a href="LICENSE"><img src="assets/badges/license.svg" alt="License: Apache-2.0" /></a>
   <img src="assets/badges/rust.svg" alt="Rust 1.100+" />
   <img src="assets/badges/money.svg" alt="Money: Exact Decimal" />
-  <img src="assets/badges/conformance.svg" alt="Conformance: 48/48 passing" />
+  <img src="assets/badges/conformance.svg" alt="Conformance: 50/50 passing" />
   <img src="assets/badges/surfaces.svg" alt="Surfaces: CLI, MCP, HTTP, Excel" />
   <img src="assets/badges/bindings.svg" alt="Bindings: Python, Node, WASM" />
 </p>
@@ -191,7 +191,7 @@ from somewhere else, set `FTERN_NATIVE` to its path.
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
-cargo run -p ftern-cli -- conformance       # 48/48 conformance cases
+cargo run -p ftern-cli -- conformance       # 50/50 conformance cases
 node --test addin/test.mjs                  # Excel add-in unit & security tests
 python3 scripts/install_tools.py            # once: install pinned security tools
 python3 scripts/security_scan.py            # cargo-deny, cooldown, gitleaks, code baseline

@@ -269,6 +269,24 @@ fn compute(
     if !missing.is_empty() && def.lines.iter().any(|(_, d)| matches!(d, LineDef::Accounts(..))) {
         return Err(Error::new(Code::Statement, format!("{} account(s) are not in any line of {}", missing.len(), def.name)).cells(missing));
     }
+    // Present every amount line at the statement's widest scale, so an empty line reads
+    // "0.00 USD" beside "108000.00 USD" rather than "0 USD". This only appends zeros: it
+    // never rounds. Ratio (`metric`) lines are plain numbers with their own scale.
+    let is_metric = |n: &str| def.lines.iter().any(|(m, d)| m == n && matches!(d, LineDef::Metric(_)));
+    let scale = out
+        .iter()
+        .filter(|(n, _, _)| !is_metric(n))
+        .filter_map(|(_, v, _)| v.map(|d| d.scale()))
+        .max()
+        .unwrap_or(0);
+    for (n, v, _) in out.iter_mut() {
+        if let Some(d) = v
+            && !is_metric(n)
+            && d.scale() < scale
+        {
+            *d = d.rescale(scale, Rounding::Down)?;
+        }
+    }
     Ok(out)
 }
 
@@ -339,7 +357,6 @@ pub fn income_statement(
 pub fn balance_sheet(l: &Ledger, def: &StatementDef, sc: &Scope, at: usize, measure: &mut dyn FnMut(&str) -> Result<Option<Dec>>) -> Result<RunResult> {
     let c = ccy(l, sc.book);
     let pres = presentation(l, sc, 0, at, &[])?;
-    let lines = compute(def, l, sc, &pres, measure)?;
     let (mut a, mut li, mut eq, mut unclosed) = (Dec::ZERO, Dec::ZERO, Dec::ZERO, Dec::ZERO);
     for (k, p) in &pres {
         let acct = l.account(sc.book, k)?;
@@ -357,11 +374,25 @@ pub fn balance_sheet(l: &Ledger, def: &StatementDef, sc: &Scope, at: usize, meas
             _ => {}
         }
     }
+    // Equity includes current-year earnings (spec 10 §2). Income-statement accounts not yet
+    // closed are presented on the account tagged current_year_earnings, so every line and
+    // subtotal over equity includes them and the statement ties on its face. Without that
+    // tag they are a line of their own. The identity and tie-out below read `pres`, the
+    // ledger as posted, so nothing is counted twice.
+    let cye_acct = l.tagged(sc.book, "current_year_earnings").first().map(|a| a.key.clone());
+    let mut presented = pres.clone();
+    if let Some(k) = &cye_acct {
+        let v = presented.get(k).copied().unwrap_or(Dec::ZERO).add(&unclosed)?;
+        presented.insert(k.clone(), v);
+    }
+    let lines = compute(def, l, sc, &presented, measure)?;
     let mut r = RunResult::new("balance_sheet", &["line", "amount", "subtotal"]);
     for (n, v, s) in &lines {
         r.row(vec![n.as_str().into(), line_value(def, n, *v, &c), SVal::Bool(*s)]);
     }
-    r.row(vec!["UnclosedEarnings".into(), money(unclosed, &c), SVal::Bool(false)]);
+    if cye_acct.is_none() {
+        r.row(vec!["UnclosedEarnings".into(), money(unclosed, &c), SVal::Bool(false)]);
+    }
     let rhs = li.add(&eq)?.add(&unclosed)?;
     r.set("assets", money(a, &c));
     r.set("liabilities", money(li, &c));

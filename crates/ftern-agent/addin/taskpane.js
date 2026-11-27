@@ -72,7 +72,7 @@ function renderExplainTree(node, indent = 0) {
   const pad = "  ".repeat(indent);
   const formula = node.formula ? ` = ${node.formula}` : "";
   const doc = node.source_document_id ? ` [doc:${node.source_document_id}]` : "";
-  let out = `${pad}${node.node}: ${node.value}${formula}${doc}\n`;
+  let out = `${pad}${node.node}: ${node.value ?? "blank"}${formula}${doc}\n`;
   for (const ch of node.children ?? []) {
     out += renderExplainTree(ch, indent + 1);
   }

@@ -2,6 +2,11 @@
 
 use ftern_types::{Code, Error, Result};
 
+/// The span file index of standalone text (a query, or an expression passed through the API).
+/// It matches no model file, so an error in that text carries a line and column but never
+/// names a model file. Errors inside a model file or a user function keep that file's index.
+pub const STANDALONE_FILE: u32 = u32::MAX;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Span {
     pub file: u32,

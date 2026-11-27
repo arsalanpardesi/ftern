@@ -1,0 +1,4 @@
+id = "eval.explain_typed_values"
+spec = "0.3"
+description = "explain shows each value with its currency and unit (spec 13 \u00a72.1)."
+model = "../../../models/basic"

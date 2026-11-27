@@ -90,13 +90,40 @@ def step_check(v):
     print("versions agree: %s" % v)
 
 
+def clear_stale_dry_run_sources():
+    """A dry run packages the crates into a temporary local registry. While the version is
+    unchanged, cargo treats an earlier dry run's copy of a sibling crate as current: both
+    its unpacked sources (~/.cargo/registry/src/-<hash>/) and its compiled artifacts. A
+    crate would then be verified against a stale sibling. So remove those unpacked copies
+    (ftern crates in local registries only, whose directory names start with '-'; never
+    the crates.io cache), and build each dry run in a fresh target directory."""
+    home = os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
+    src = os.path.join(home, "registry", "src")
+    names = {m for m in re.findall(r'^(ftern[\w-]*) = \{ path = ', read("Cargo.toml"), re.M)} | {"ftern-cli"}
+    for reg in sorted(os.listdir(src)) if os.path.isdir(src) else []:
+        if not reg.startswith("-"):
+            continue
+        for entry in sorted(os.listdir(os.path.join(src, reg))):
+            if entry.rsplit("-", 1)[0] in names:
+                shutil.rmtree(os.path.join(src, reg, entry))
+                print("removed stale dry-run sources: %s" % os.path.join(reg, entry))
+
+
 def step_crates(allow_dirty):
+    clear_stale_dry_run_sources()
     cmd = ["cargo", "publish", "--workspace", "--dry-run", "--locked"]
     for b in BINDINGS:
         cmd += ["--exclude", b]
     if allow_dirty:
         cmd.append("--allow-dirty")
-    run(cmd)
+    # A fresh target directory, removed afterwards (it holds a full DuckDB build).
+    tdir = os.path.join(ROOT, "target", "publish-check")
+    shutil.rmtree(tdir, ignore_errors=True)
+    try:
+        run(cmd, env=dict(os.environ, CARGO_TARGET_DIR=tdir))
+    finally:
+        shutil.rmtree(tdir, ignore_errors=True)
+        shutil.rmtree(os.path.join(ROOT, "target", "package"), ignore_errors=True)
 
 
 def notices(package, target, dest):

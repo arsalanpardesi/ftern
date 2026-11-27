@@ -188,8 +188,8 @@ impl Model {
         let cell: BTreeMap<String, String> = serde_json::from_str(cell_json).unwrap_or_default();
         let x = self.engine.explain(measure, version, &cell, depth, 20).map_err(err)?;
         fn tree(x: &ftern_engine::ExplainNode, e: &Engine) -> J {
-            json!({"node": x.node, "value": e.display_val(&x.value), "formula": x.formula,
-                "contribution": x.contribution.as_ref().map(|v| e.display_val(v)),
+            json!({"node": x.node, "value": e.node_value_text(&x.node, &x.cell, &x.value), "formula": x.formula,
+                "contribution": x.contribution.as_ref().and_then(|v| e.node_value_text(&x.node, &x.cell, v)),
                 "children": x.children.iter().map(|c| tree(c, e)).collect::<Vec<_>>()})
         }
         Ok(tree(&x, &self.engine).to_string())

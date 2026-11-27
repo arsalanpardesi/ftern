@@ -1,0 +1,4 @@
+id = "lang.query_error_location"
+spec = "0.3"
+description = "A query error is located in the query, not in a model file (spec 05 \u00a711)."
+model = "../../../models/basic"

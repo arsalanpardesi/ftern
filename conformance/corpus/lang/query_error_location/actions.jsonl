@@ -1,0 +1,1 @@
+{"verb": "query", "args": {"query": "query Revenue - Seasonal", "versions": ["Budget"]}, "expect": {"ok": false, "code": "FTERN_REPLICATE", "at": [["/error/at", {"line": 1, "col": 15}]]}}

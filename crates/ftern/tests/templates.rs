@@ -35,6 +35,22 @@ fn every_sector_template_ties() {
         assert!(is.identity_ok, "{t}: income statement ties to the ledger");
         let bs = run(&mut ws, "balance_sheet_v1", json!({"book": "mgmt", "period": "2026-12", "version": "Budget"}));
         assert!(bs.identity_ok, "{t}: assets = liabilities + equity");
+        // The statement ties on its face (spec 10 §2): unclosed earnings sit inside equity, so
+        // the presented LiabilitiesAndEquity line equals Assets. Every amount line has one scale.
+        let line = |name: &str| {
+            bs.rows
+                .iter()
+                .find(|r| matches!(&r[0], ftern_ops::SVal::Text(n) if n == name))
+                .map(|r| r[1].clone())
+        };
+        assert_eq!(line("LiabilitiesAndEquity"), line("Assets"), "{t}: the presented balance sheet ties");
+        assert!(line("UnclosedEarnings").is_none(), "{t}: unclosed earnings are shown inside equity");
+        let scales: std::collections::BTreeSet<u8> = bs
+            .rows
+            .iter()
+            .filter_map(|r| if let ftern_ops::SVal::Money(d, _) = &r[1] { Some(d.scale()) } else { None })
+            .collect();
+        assert_eq!(scales.len(), 1, "{t}: one presentation scale, got {scales:?}");
         let cf = run(
             &mut ws,
             "cash_flow_indirect_v1",

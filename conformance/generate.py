@@ -256,7 +256,10 @@ case("ledger.statements", "TB balances; BS identity; both cash flow methods = Δ
     {"verb": "post", "args": {"entries": seed_us}},
     run("trial_balance_v1", {"book": US, "entity": "US", "period": "2025-02"}, ok=True, summary={"total_debit": "1510.00 USD", "total_credit": "1510.00 USD", "identity_ok": True}),
     run("income_statement_v1", {"book": US, "entity": "US", "from": "2025-01", "to": "2025-02"}, ok=True, summary={"net_income": "270.00 USD"}),
-    run("balance_sheet_v1", {"book": US, "entity": "US", "period": "2025-02"}, ok=True, summary={"assets": "1270.00 USD", "identity_ok": True}),
+    # Before the close, equity includes the unclosed 270.00 of net income (spec 10 §2), so the
+    # presented LiabilitiesAndEquity line equals assets on the statement's face.
+    run("balance_sheet_v1", {"book": US, "entity": "US", "period": "2025-02"}, ok=True, summary={"assets": "1270.00 USD", "identity_ok": True},
+        at=[["/detail/first_page/3/0", "LiabilitiesAndEquity"], ["/detail/first_page/3/1", "1270.00 USD"]]),
     run("cash_flow_indirect_v1", {"book": US, "entity": "US", "from": "2025-01", "to": "2025-02", "strict": True}, ok=True, summary={"net_change_in_cash": "900.00 USD"}),
     run("cash_flow_direct_v1", {"book": US, "entity": "US", "from": "2025-01", "to": "2025-02"}, ok=True, summary={"net_change_in_cash": "900.00 USD"}),
     run("close_period_v1", {"book": US, "entity": "US", "period": "2025-02", "post": True}, ok=True, summary={"net_income": "270.00 USD"}),
@@ -441,6 +444,21 @@ case("eval.scenario_horizon", "A scenario without its own horizon takes its pare
     write("Budget", "Annual", {"Department": "RnD"}, "100.00"),
     q("query Seasonal where Department = Department.RnD and Time = @2026-01", ["Upside"], ok=True, at=[["/detail/first_page/0/Seasonal", "8.34 USD"]]),
     q("query Seasonal where Department = Department.RnD and Time = @2027-01", ["Upside"], ok=True, at=[["/detail/rows", 0]]),
+], model="basic")
+
+# explain shows values typed like a query (spec 13 §2.1): Revenue at Widget, Jan is
+# 100 seat × 10 USD/seat × (1 − 0.00) = 1000.00 USD (scale 2 from the 0% discount).
+case("eval.explain_typed_values", "explain shows each value with its currency and unit (spec 13 §2.1).", [
+    write("Budget", "Units", {"Product": "Widget", "Time": "2026-01"}, "100"),
+    write("Budget", "Price", {"Product": "Widget", "Time": "2026-01"}, "10"),
+    {"verb": "explain", "args": {"measure": "Revenue", "version": "Budget", "cell": {"Product": "Widget", "Time": "2026-01"}},
+     "expect": {"ok": True, "at": [["/summary/value", "1000.00 USD"], ["/tree/children/0/node", "Units"], ["/tree/children/0/value", "100 seat"],
+                                   ["/tree/children/1/node", "Price"], ["/tree/children/1/value", "10 USD/seat"]]}},
+], model="basic")
+# An error in a query is located in the query text: line 1, column 15 is the `-`. It names no
+# model file (it used to name the first one).
+case("lang.query_error_location", "A query error is located in the query, not in a model file (spec 05 §11).", [
+    q("query Revenue - Seasonal", ["Budget"], ok=False, code="FTERN_REPLICATE", at=[["/error/at", {"line": 1, "col": 15}]]),
 ], model="basic")
 
 # ---------- user functions (spec 05 §4.9) ----------

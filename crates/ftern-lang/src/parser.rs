@@ -134,7 +134,7 @@ fn with_file(mut e: Error, name: &str) -> Error {
 
 /// Parse a standalone expression (queries, API calls).
 pub fn parse_expr_str(src: &str) -> Result<Expr> {
-    let toks = lex(src, 0)?;
+    let toks = lex(src, crate::lexer::STANDALONE_FILE)?;
     let mut p = Parser {
         toks,
         pos: 0,
@@ -159,7 +159,7 @@ pub struct Query {
 }
 
 pub fn parse_query(src: &str) -> Result<Query> {
-    let toks = lex(src, 0)?;
+    let toks = lex(src, crate::lexer::STANDALONE_FILE)?;
     let mut p = Parser {
         toks,
         pos: 0,

@@ -1,0 +1,3 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "100"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10"}}
+{"verb": "explain", "args": {"measure": "Revenue", "version": "Budget", "cell": {"Product": "Widget", "Time": "2026-01"}}, "expect": {"ok": true, "at": [["/summary/value", "1000.00 USD"], ["/tree/children/0/node", "Units"], ["/tree/children/0/value", "100 seat"], ["/tree/children/1/node", "Price"], ["/tree/children/1/value", "10 USD/seat"]]}}

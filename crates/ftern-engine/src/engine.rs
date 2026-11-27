@@ -517,6 +517,31 @@ impl Engine {
         Ok(v)
     }
 
+    /// A node's value at a cell as canonical text with its currency and unit, the way a
+    /// query shows it ("24000 USD", "400 seat"). A currency that depends on a member
+    /// attribute (`money<Entity.currency>`) is read from the cell's member. Members show
+    /// their keys. Blank is `None`.
+    pub fn node_value_text(&self, node: &str, cell: &[(String, String)], v: &Val) -> Option<String> {
+        use ftern_lang::types::{Ccy, VT};
+        let Some(ni) = self.model.nodes.get(node) else {
+            return Some(self.display_val(v));
+        };
+        if matches!(v, Val::Mem(..) | Val::MemSet(..)) {
+            return Some(self.display_val(v));
+        }
+        let here = match &ni.ty.vt {
+            VT::Num {
+                ccy: Some(Ccy::Dep(dn, attr)), ..
+            } => cell.iter().find(|(d, _)| d == dn).and_then(|(_, key)| {
+                let d = self.data.dim_id(dn)?;
+                let i = self.data.dim(dn)?.find(key)?;
+                self.member_attr(d, i, attr).ok().map(|a| self.display_val(&a))
+            }),
+            _ => None,
+        };
+        crate::value::value_text(v, &ni.ty.vt, here.as_deref())
+    }
+
     pub fn display_val(&self, v: &Val) -> String {
         match v {
             Val::Mem(d, i) => self.data.dims[*d as usize].key(*i).to_string(),
