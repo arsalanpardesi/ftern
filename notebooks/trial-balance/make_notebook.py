@@ -80,35 +80,30 @@ and install it, with pandas for tables and Jupyter to run this notebook:
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install "ftern[pandas]" notebook
+.venv/bin/pip install "ftern[pandas]>=0.1.1" notebook
 .venv/bin/jupyter notebook
 ```
 
-With uv, `uv venv && uv pip install "ftern[pandas]" notebook` does the same.
+With uv, `uv venv && uv pip install "ftern[pandas]>=0.1.1" notebook` does the same.
 
 **Version note.** This notebook needs ftern **0.1.1 or later**. Building it uncovered four
 engine fixes that are not in 0.1.0 (integer arguments from Python, the year-end close
 dating of trial-balance loads, plan balance sheets at a year end, and trial balances for
-plan versions). Until 0.1.1 is on PyPI, install from a clone of the repository, which
-needs a Rust toolchain:
-
-```sh
-.venv/bin/pip install "./crates/ftern-py[pandas]" notebook
-```
+plan versions). If you installed ftern before, upgrade it:
+`.venv/bin/pip install -U "ftern[pandas]"`.
 
 The next cell installs ftern if it is missing, and checks that it has those fixes.
 """)
 code(r"""
 import importlib.metadata, importlib.util, subprocess, sys
 if importlib.util.find_spec("ftern") is None:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "ftern[pandas]"])
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "ftern[pandas]>=0.1.1"])
 import ftern
 
 # A behaviour check rather than a version check: ask for 60 detail rows and expect 60.
 probe = ftern.memory().run("allocate_v1", pool="60", targets={f"t{i}": "1" for i in range(60)}, currency="USD")
 if len(probe.detail(limit=60)) != 60:
-    raise SystemExit("This ftern build predates fixes the notebook needs. Install ftern 0.1.1 or later, "
-                     "or from the repository: pip install './crates/ftern-py[pandas]'")
+    raise SystemExit("This ftern predates fixes the notebook needs: pip install -U 'ftern[pandas]>=0.1.1'")
 print("Python", sys.version.split()[0], "| ftern", importlib.metadata.version("ftern"), "| spec", ftern.spec_version(),
       "| environment:", sys.prefix.split("/")[-1])
 """)
@@ -1158,9 +1153,9 @@ md(r"""
   opens these statements, pivots and drivers live in Excel, with writeback
   ([guide](../../guide/excel.md)).
 - **AI agents.** The same workspace is available to an assistant such as Claude Code over
-  MCP: `ftern --ws notebooks/trial-balance/work/charles_river.ftern mcp`. See the
-  interactive replay in [`agent-demo/index.html`](agent-demo/index.html) for an agent
-  running this analysis.
+  MCP: `ftern --ws notebooks/trial-balance/work/charles_river.ftern mcp`. See
+  [`agent-demo/`](agent-demo/) for an agent running this analysis: an interactive replay,
+  a video and a transcript.
 - **Your own data.** Replace the trial balance, adjust `account_attrs` to your chart of
   accounts, and re-run. To reuse the model, save it as a template:
   `ftern template add my_company notebooks/trial-balance/model`.
