@@ -20,9 +20,42 @@
 
 ---
 
-**ftern** is a Rust-core FP&A engine backed by an embedded DuckDB workspace (`.ftern`). Every amount is an **exact decimal** (no floating-point arithmetic near money), and every operator either satisfies its published accounting identity (`identity_ok: true`) or fails loudly with a structured `FTERN_*` error and a fix hint — never a silent plug.
+**Driver models, ledger, three statements, FX and consolidation. Every number exact, every result proven, every change on the record.**
 
-## What ftern Does
+ftern is the open finance engine for FP&A. You write driver models in **Tern**, a small typed language for money, units and dimensions. ftern turns them into budgets, forecasts and scenarios that post to a real double-entry ledger. The output is an income statement, a balance sheet and a cash flow that tie. Every amount is an exact decimal with its currency. Every operator either satisfies its published accounting identity or fails with an `FTERN_*` error that says why. There is never a plug.
+
+The same engine runs wherever your plan lives: the command line, Excel (as a live add-in), a Python notebook, a Node service, the browser (through WebAssembly), or an AI agent over MCP or HTTP. A workspace is one file, an embedded DuckDB database. There is no server to run and no vendor to call. The Node and WebAssembly bindings build from source today, and npm packages will follow in a later release.
+
+It ships with 27 financial operators. They cover close and subledger tie-outs, ASC 606 revenue recognition, price-volume-mix, allocations, SaaS ARR bridges, debt schedules, FX translation and multi-entity consolidation. It also has versions and scenarios with safe writeback, and 8 sector templates to start from, or you can add your own. Inputs, journals and runs are append-only and recorded in a hash-chained audit log. You can trace any cell back to its source and see the plan exactly as it stood on any date.
+
+## Why it matters
+
+Finance teams make their biggest decisions from plans built on weak foundations. A spreadsheet balances because someone added a plug. Floating-point totals drift by a cent. A forecast changes, and nobody can say who changed it or why. The logic sits in a 40-tab workbook or a closed planning suite, where you can't diff it, test it or review it.
+
+AI raises the stakes. An agent that edits a workbook or writes SQL against a ledger can produce numbers that look right but aren't, and nothing stops it.
+
+ftern builds the guarantees into the engine:
+- If the balance sheet doesn't balance, you get an error instead of a report.
+- Models are plain text, so they go through review and CI like any other code.
+- Agents work through one audited entry point, with typed verbs, read-only modes and guarded SQL. They can do only what a person could do, and everything they do is recorded.
+
+## What are you building?
+
+- **An FP&A agent.** `ftern mcp --read-only` gives any MCP client a typed, audited view of your plan. The agent can answer variance questions with numbers it cannot invent.
+- **A three-statement plan.** Start from a template, load trial balances, edit drivers, and get statements that tie. Then branch into `Budget`, `Fcst`, `Downside` and `Upside` scenarios.
+- **Your own planning product.** Embed the engine from Rust, Python, Node or the browser, and build the interface you want on exact, auditable foundations.
+- **Close and revenue workflows.** Subledger tie-outs, accrual, prepaid and depreciation schedules, and ASC 606 schedules run as operators that prove their own totals.
+- **A live Excel model.** Keep Excel as the grid. `ftern serve --addin` feeds it historical and forecast statements, pivots and cell lineage, and writes changes back after a preview. The repo includes a starter add-in you can build on.
+
+## Documentation
+
+The [guide](guide/) covers each feature in depth:
+- [getting started](guide/getting-started.md) and [the Tern language](guide/tern-language.md);
+- [planning](guide/planning.md), [ledger and statements](guide/ledger-and-statements.md) and [operators](guide/operators.md);
+- [templates](guide/templates.md), [Excel and files](guide/excel.md), and [agents, MCP and HTTP](guide/agents.md);
+- [bindings](guide/bindings.md), [audit and time travel](guide/audit.md), [errors](guide/errors.md), the [function reference](guide/functions.md) and the [CLI reference](guide/cli.md).
+
+## Features
 
 - **Exact Money & Dimensional Driver Models (`Tern`)** — Typed currencies (`money<USD>`), units (`quantity<seat>`), explicit aggregation, replication safety (never silently duplicates across dimensions), blank ≠ zero, and pure user/workspace KPI functions.
 - **Double-Entry Ledger & Three-Statement Plans** — Load multi-year trial balances (`load-tb`), post balanced journals, run `plan_postings_v1` to turn driver forecasts into double-entry plan entries, and produce tying **Income Statement**, **Balance Sheet**, **Direct & Indirect Cash Flow**, and **Cash Forecast**.
@@ -37,7 +70,7 @@
 
 ```sh
 cargo install ftern-cli      # the `ftern` CLI (or download a binary from GitHub Releases)
-pip install ftern            # Python
+pip install ftern            # Python (or with uv: `uv add ftern`, or `uv pip install ftern`)
 cargo add ftern              # Rust library
 ```
 
@@ -141,7 +174,7 @@ Every surface calls the exact same `Agent::call(verb, args)` interface, with ide
 |---|---|
 | **MCP (AI Assistants)** | `ftern --ws plan.ftern mcp --read-only`. Every tool carries its argument schema and a worked example; `ftern_run` lists all 27 operators |
 | **JSON over HTTP(S)** | `ftern --ws plan.ftern serve --http 127.0.0.1:7470 --read-only` (loopback default; `--allow-remote` requires `FTERN_SERVE_TOKEN`) |
-| **Python** (`crates/ftern-py`) | `pip install ftern` (or `cd crates/ftern-py && maturin develop` from a clone). Returns exact `Decimal` amounts and pandas frames |
+| **Python** (`crates/ftern-py`) | `pip install ftern` or `uv add ftern` (or `cd crates/ftern-py && maturin develop` from a clone). Returns exact `Decimal` amounts and pandas frames |
 | **Node** (`crates/ftern-node`) | Development build from a clone (not on npm yet): see [Node binding](#node-binding-development-build) below. Exact string/decimal `Money` values |
 | **WebAssembly** (`crates/ftern-wasm`) | `cargo build -p ftern-wasm --target wasm32-unknown-unknown --release` — Tern compiler + in-memory engine in the browser |
 | **Rust** (`crates/ftern`) | Embed `ftern::Workspace` directly in Rust applications |
@@ -179,9 +212,35 @@ from somewhere else, set `FTERN_NATIVE` to its path.
 
 ---
 
-## Sector Templates
+## Templates
 
-`ftern init --list` includes 8 complete three-statement starter models in [`examples/`](examples/): **SaaS**, **Retail**, **Manufacturing**, **Professional Services**, **Real Estate**, **Lending**, **Healthcare**, and **Energy**. Each includes a chart of accounts, drivers, posting rules, an income statement, and sector KPI functions, and is tested to tie through the balance sheet and cash flow.
+`ftern init --list` lists the 8 built-in three-statement starter models in [`examples/`](examples/): **SaaS**, **Retail**, **Manufacturing**, **Professional Services**, **Real Estate**, **Lending**, **Healthcare** and **Energy**. Each one has a chart of accounts, drivers, posting rules, an income statement and sector KPI functions. Each is tested to tie through the balance sheet and the cash flow.
+
+You can turn any model directory into a reusable template:
+
+```sh
+ftern template add house ./my_model --description "Our retail house model" --test
+ftern template list                         # built-in and library templates
+ftern init q3_plan --template house         # new model from your template
+ftern init q3_plan --template ../shared/tpl # or straight from a directory
+ftern template test house                   # load, evaluate, run the tie test
+ftern template remove house
+```
+
+Library templates live in `$FTERN_TEMPLATES`, or `~/.config/ftern/templates` if that is not set. You can also keep templates in a git repository and point `FTERN_TEMPLATES` at it.
+
+A template can include a `template.toml` with a description and an optional three-statement tie test:
+
+```toml
+description = "Our retail house model"
+[test]
+version = "Budget"
+book = "mgmt"
+from = "2026-01"
+to = "2026-12"
+```
+
+Only `.tern`, `.csv`, `.md`, `.json` and `.toml` files are copied, so workspaces and other files stay behind. A model must type-check before it can be added or instantiated, and symbolic links are refused. Agents cannot reach templates. Python (`ftern.add_template`, `ftern.test_template`, …) and Node (`addTemplate`, `testTemplate`, …) expose the same features. The full rules are in the [templates guide](guide/templates.md).
 
 ---
 
@@ -198,4 +257,5 @@ python3 scripts/security_scan.py            # cargo-deny, cooldown, gitleaks, co
 ```
 
 - **Security:** See [`SECURITY.md`](SECURITY.md) for the trust model, guarded SQL, append-only audit chain, and vulnerability reporting.
+- **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **License:** Apache-2.0 (see [`LICENSE`](LICENSE)). ftern is independent of the DuckDB Foundation; DuckDB is a trademark of the DuckDB Foundation.

@@ -21,13 +21,13 @@ from __future__ import annotations
 import json
 import os
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Union
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from . import _ftern
 
 __all__ = [
     "FternError", "Money", "Quantity", "Workspace", "QueryResult", "Run",
-    "open", "memory", "init", "templates", "spec_version", "value",
+    "open", "memory", "init", "templates", "add_template", "remove_template", "test_template", "spec_version", "value",
 ]
 
 
@@ -327,16 +327,40 @@ def memory(actor: str = "python") -> Workspace:
     return Workspace(_ftern.Workspace.memory(actor))
 
 
-def init(directory: Union[str, os.PathLike], template: str = "saas") -> List[str]:
-    """Write a sector template (see `templates()`) into a directory."""
+def _call(f, *args):
     try:
-        return _ftern.init(os.fspath(directory), template)
+        return f(*args)
     except _ftern.FternError as e:
         raise FternError(json.loads(e.args[0])) from None
 
 
+def init(directory: Union[str, os.PathLike], template: str = "saas") -> List[str]:
+    """Write a template into a directory: a built-in name (see `templates()`), a template in
+    your library, or a path to a template directory."""
+    return _call(_ftern.init, os.fspath(directory), os.fspath(template))
+
+
 def templates() -> List[tuple]:
-    return _ftern.templates()
+    """`[(name, description), …]`: the built-in templates, then your library's."""
+    return _call(_ftern.templates)
+
+
+def add_template(name: str, directory: Union[str, os.PathLike], description: Optional[str] = None,
+                 replace: bool = False) -> str:
+    """Add a model directory to your template library (`$FTERN_TEMPLATES`, else
+    `~/.config/ftern/templates`). The model must type-check. Returns the template's path."""
+    return _call(_ftern.add_template, name, os.fspath(directory), description, replace)
+
+
+def remove_template(name: str) -> str:
+    """Remove a template from your library. Built-in templates cannot be removed."""
+    return _call(_ftern.remove_template, name)
+
+
+def test_template(template: Union[str, os.PathLike]) -> Tuple[List[str], List[str]]:
+    """Load a template in memory, evaluate every version and run its tie test. Returns
+    `(passed, warnings)`; raises `FternError` on the first failure."""
+    return _call(_ftern.test_template, os.fspath(template))
 
 
 def spec_version() -> str:

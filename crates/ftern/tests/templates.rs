@@ -101,3 +101,154 @@ fn embedded_templates_match_examples() {
         }
     }
 }
+
+// ---- Templates as a first-class feature (spec 14 §4.1): the library, paths, manifests and
+// the template test.
+
+use ftern::templates::{self as tpl, Source};
+use std::path::{Path, PathBuf};
+
+fn scratch(name: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("ftern-tpl-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().to_string()
+}
+
+const MANIFEST: &str = "description = \"House retail\"\n[test]\nversion = \"Budget\"\nbook = \"mgmt\"\nfrom = \"2026-01\"\nto = \"2026-12\"\n";
+
+#[test]
+fn every_builtin_passes_the_template_test() {
+    for (name, _, _) in tpl::TEMPLATES {
+        let t = tpl::resolve(name, None).unwrap();
+        assert_eq!(t.source, Source::Builtin);
+        let rep = tpl::test(&t).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(rep.passed.iter().any(|p| p.starts_with("balance_sheet_v1")), "{name}: tie test ran");
+    }
+}
+
+#[test]
+fn library_round_trip() {
+    let root = scratch("lib");
+    let lib = root.join("lib");
+    let model = root.join("model");
+    tpl::instantiate(&tpl::resolve("retail", None).unwrap(), &s(&model)).unwrap();
+    std::fs::write(model.join("template.toml"), MANIFEST).unwrap();
+    std::fs::create_dir_all(model.join("data")).unwrap();
+    std::fs::write(model.join("data/tb.csv"), "period,account,balance\n").unwrap();
+    // Left behind: a workspace, a binary, hidden files.
+    std::fs::write(model.join("plan.ftern"), "not copied").unwrap();
+    std::fs::write(model.join("blob.bin"), "not copied").unwrap();
+    std::fs::write(model.join(".secret.tern"), "not copied").unwrap();
+
+    let dest = tpl::add("house", &model, None, &lib, false).unwrap();
+    assert_eq!(dest, lib.join("house"));
+    let (all, skipped) = tpl::list(Some(&lib)).unwrap();
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let house = all.iter().find(|t| t.name == "house").unwrap();
+    assert_eq!(house.description, "House retail");
+    assert_eq!(all.iter().filter(|t| t.source == Source::Builtin).count(), tpl::TEMPLATES.len());
+
+    let t = tpl::resolve("house", Some(&lib)).unwrap();
+    let paths: Vec<&str> = t.files.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(paths, ["data/tb.csv", "functions.tern", "model.tern"]);
+    assert_eq!(t.test.as_ref().unwrap().book, "mgmt");
+    tpl::test(&t).unwrap();
+
+    // A new model from the library template; the manifest is not copied.
+    let m1 = root.join("m1");
+    tpl::instantiate(&t, &s(&m1)).unwrap();
+    assert!(m1.join("data/tb.csv").exists() && !m1.join("template.toml").exists());
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(read_model_dir(&s(&m1)).unwrap()).unwrap();
+    // Instantiating again refuses to overwrite.
+    assert!(tpl::instantiate(&t, &s(&m1)).is_err());
+
+    // A name is taken until replaced; --replace swaps it whole.
+    assert!(tpl::add("house", &model, None, &lib, false).is_err());
+    tpl::add("house", &model, Some("v2"), &lib, true).unwrap();
+    assert_eq!(tpl::resolve("house", Some(&lib)).unwrap().description, "v2");
+    assert!(!lib.join(".house.new").exists() && !lib.join(".house.old").exists());
+
+    // A path works without the library.
+    assert!(matches!(tpl::resolve(&s(&model), None).unwrap().source, Source::Path(_)));
+
+    tpl::remove("house", &lib).unwrap();
+    assert!(tpl::resolve("house", Some(&lib)).is_err());
+    assert!(tpl::remove("house", &lib).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn builtins_are_reserved() {
+    let root = scratch("reserved");
+    let lib = root.join("lib");
+    let model = root.join("model");
+    tpl::instantiate(&tpl::resolve("saas", None).unwrap(), &s(&model)).unwrap();
+    assert_eq!(tpl::add("saas", &model, None, &lib, true).unwrap_err().code, ftern_types::Code::Name);
+    assert_eq!(tpl::remove("saas", &lib).unwrap_err().code, ftern_types::Code::Name);
+    // A directory planted in the library under a built-in name never shadows it.
+    std::fs::create_dir_all(lib.join("saas")).unwrap();
+    std::fs::write(lib.join("saas/model.tern"), "broken").unwrap();
+    assert_eq!(tpl::resolve("saas", Some(&lib)).unwrap().source, Source::Builtin);
+    let (_, skipped) = tpl::list(Some(&lib)).unwrap();
+    assert_eq!(skipped.len(), 1);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn bad_templates_are_refused() {
+    let root = scratch("bad");
+    let lib = root.join("lib");
+    // A model that does not type-check is never added or instantiated.
+    let broken = root.join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("model.tern"), "tern 1.0\nmodel x\ninput A: nonsense\n").unwrap();
+    assert!(tpl::add("broken", &broken, None, &lib, false).is_err());
+    assert!(!lib.join("broken").exists());
+    let t = tpl::resolve(&s(&broken), None).unwrap();
+    assert!(tpl::instantiate(&t, &s(&root.join("out"))).is_err());
+    assert!(!root.join("out").exists());
+    // No .tern files.
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::write(empty.join("notes.md"), "hi").unwrap();
+    assert!(tpl::resolve(&s(&empty), None).is_err());
+    // Invalid names never touch the file system.
+    for bad in ["../escape", "a/b", "Upper", ""] {
+        assert!(tpl::add(bad, &broken, None, &lib, false).is_err(), "{bad}");
+        assert!(tpl::remove(bad, &lib).is_err(), "{bad}");
+    }
+    // A bad manifest is an error, not ignored.
+    let typo = root.join("typo");
+    tpl::instantiate(&tpl::resolve("saas", None).unwrap(), &s(&typo)).unwrap();
+    std::fs::write(typo.join("template.toml"), "descripton = \"x\"\n").unwrap();
+    assert_eq!(tpl::resolve(&s(&typo), None).unwrap_err().code, ftern_types::Code::Parse);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_are_refused() {
+    let root = scratch("link");
+    let model = root.join("model");
+    tpl::instantiate(&tpl::resolve("saas", None).unwrap(), &s(&model)).unwrap();
+    let outside = root.join("outside.tern");
+    std::fs::write(&outside, "# a file outside the template").unwrap();
+    std::os::unix::fs::symlink(&outside, model.join("linked.tern")).unwrap();
+    let e = tpl::resolve(&s(&model), None).unwrap_err();
+    assert!(e.message.contains("symbolic link"), "{e}");
+    assert!(tpl::add("linked", &model, None, &root.join("lib"), false).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_failing_tie_test_is_an_error() {
+    let mut t = tpl::resolve("saas", None).unwrap();
+    t.test.as_mut().unwrap().book = "no_such_book".into();
+    assert!(tpl::test(&t).is_err());
+}

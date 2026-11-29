@@ -48,8 +48,10 @@ Say what you found, how to reproduce it, and what it lets someone do.
 
 - **Guarded SQL** (`ftern-agent/src/guard.rs`): it accepts one `SELECT`,
   rejects DDL, DML, `COPY`, `ATTACH`, `INSTALL`, `LOAD`, `PRAGMA`, `SET` and
-  file or URL table functions, and runs on a read-only connection with a row
-  limit.
+  file or URL table functions. Behind the guard, the statement runs on its own
+  connection inside a `READ ONLY` transaction that is always rolled back, with a
+  row limit and a 10-second time limit, so a statement that slipped past the
+  parser still cannot write or run unbounded.
 - **Bound parameters** for every value in SQL. The gate counts `format!`
   inside SQL calls.
 - **Compiled SQL** (SQL pushdown): the engine

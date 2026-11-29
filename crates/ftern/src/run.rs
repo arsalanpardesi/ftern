@@ -648,6 +648,22 @@ impl Workspace {
             .collect())
     }
 
+    /// The recorded summary of a run: rule, arguments, model hash, identity and status, and
+    /// the summary fields. `FTERN_NAME` when there is no such run.
+    pub fn run_summary(&self, run_id: &str) -> Result<J> {
+        let rows = self.store.rows(
+            "SELECT r.rule_id, r.rule_version, r.model_hash, r.args, s.identity_ok, s.status, s.rows, s.detail \
+             FROM ftern_run.run r JOIN ftern_run.summary s USING (run_id) WHERE r.run_id = ?",
+            &[DV::Text(run_id.into())],
+        )?;
+        let r = rows.first().ok_or_else(|| Error::new(Code::Name, format!("no run {run_id}")))?;
+        let parse = |v: &J| v.as_str().and_then(|t| serde_json::from_str::<J>(t).ok()).unwrap_or(J::Null);
+        Ok(serde_json::json!({
+            "run_id": run_id, "rule": r[0], "rule_version": r[1], "model_hash": r[2], "args": parse(&r[3]),
+            "identity_ok": r[4], "status": r[5], "rows": r[6], "summary": parse(&r[7]),
+        }))
+    }
+
     pub fn lineage_of(&self, run_id: &str, key: Option<&str>) -> Result<Vec<J>> {
         let rows = self.store.rows("SELECT output_key, source_kind, source_key, contribution_coef, contribution_scale, contribution_ccy, role, note FROM ftern_run.lineage WHERE run_id = ?", &[DV::Text(run_id.into())])?;
         let mut out = vec![];

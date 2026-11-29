@@ -204,11 +204,14 @@ fn stdlib_registry_matches_the_checker() {
             assert!(!e.message.contains("unknown function"), "{name} is registered but the checker does not know it");
         }
     }
-    // And the generated reference matches the local one. The reference is kept only in
-    // working copies that have it, so the check runs only when the file is there.
+    // And the generated references match: the public guide/functions.md, and the spec's copy
+    // in working copies that have it. A published crate has neither, so each check runs only
+    // when its file is there.
     let md = crate::stdlib::markdown();
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/stdlib.md");
-    if let Ok(on_disk) = std::fs::read_to_string(path) {
-        assert_eq!(on_disk, md, "the stdlib reference is stale: run `ftern stdlib --markdown`");
+    for rel in ["/../../guide/functions.md", "/../../spec/stdlib.md"] {
+        let path = format!("{}{rel}", env!("CARGO_MANIFEST_DIR"));
+        if let Ok(on_disk) = std::fs::read_to_string(&path) {
+            assert_eq!(on_disk, md, "{rel} is stale: run `ftern stdlib --markdown > {}`", &rel[7..]);
+        }
     }
 }

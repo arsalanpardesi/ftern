@@ -103,3 +103,133 @@ fn model_check_and_apply_work_on_a_loaded_template() {
     assert_eq!(c["summary"]["evaluates"], true, "{c}");
     assert_eq!(a.call("model_apply", &args)["ok"], true);
 }
+
+/// Templates are host-only (spec 14 §4.1): reading a template directory or writing the user's
+/// template library is file-system access outside an agent's allowance. No verb reaches
+/// `ftern::templates`, and the names a client might guess are unknown verbs.
+#[test]
+fn agents_cannot_reach_templates() {
+    for (v, _, _) in ftern_agent::VERBS {
+        assert!(!v.contains("template") && *v != "init", "{v} must not be an agent verb");
+    }
+    let mut a = Agent::new(Workspace::memory().unwrap(), false);
+    for v in ["template", "templates", "template_add", "init"] {
+        let r = a.call(v, &json!({"name": "x", "dir": "/tmp"}));
+        assert_eq!(r["ok"], false, "{v}: {r}");
+    }
+    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    let mut stack = vec![std::path::PathBuf::from(src)];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                assert!(!text.contains("templates::"), "{} uses ftern::templates", p.display());
+            }
+        }
+    }
+}
+
+/// Guarded SQL has a second line of defence behind the parser guard (spec 15 §6): it runs
+/// in a read-only transaction that is always rolled back, so a statement that slipped past
+/// the guard still cannot write, and a watchdog stops it after a time limit.
+#[test]
+fn guarded_sql_is_read_only_and_time_limited() {
+    use std::time::{Duration, Instant};
+    let ws = Workspace::memory().unwrap();
+    let store = &ws.store;
+    let t = Duration::from_secs(10);
+    store
+        .conn
+        .execute_batch("CREATE SEQUENCE probe_seq; CREATE TABLE probe(a INTEGER); INSERT INTO probe VALUES (1)")
+        .unwrap();
+
+    // Reads work and see committed data, repeatedly (each call rolls back cleanly).
+    for _ in 0..3 {
+        let (cols, rows, more) = store.select_guarded("SELECT a FROM probe", 10, t).unwrap();
+        assert_eq!((cols, rows, more), (vec!["a".to_string()], vec![vec![json!(1)]], false));
+    }
+
+    // Bypass the parser guard on purpose: writes fail inside the read-only transaction.
+    for sql in [
+        "INSERT INTO probe VALUES (2)",
+        "UPDATE probe SET a = 3",
+        "DELETE FROM probe",
+        "CREATE TABLE escaped(a INTEGER)",
+        "SELECT nextval('probe_seq')",
+    ] {
+        let e = store.select_guarded(sql, 10, t).unwrap_err();
+        assert_eq!(e.code, ftern_types::Code::Guard, "{sql}: {e}");
+    }
+    let n: i64 = store.conn.query_row("SELECT count(*) FROM probe WHERE a = 1", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1, "probe is unchanged");
+    let tables: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM information_schema.tables WHERE table_name = 'escaped'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tables, 0, "no table was created");
+    let next: i64 = store.conn.query_row("SELECT nextval('probe_seq')", [], |r| r.get(0)).unwrap();
+    assert_eq!(next, 1, "the sequence never advanced");
+
+    // A runaway query is interrupted at the time limit, and the store stays usable.
+    let start = Instant::now();
+    let e = store
+        .select_guarded("SELECT count(*) FROM range(100000000) a, range(100000000) b", 10, Duration::from_millis(200))
+        .unwrap_err();
+    assert_eq!(e.code, ftern_types::Code::Guard);
+    assert!(e.message.contains("time limit"), "{e}");
+    assert!(start.elapsed() < Duration::from_secs(30), "stopped promptly: {:?}", start.elapsed());
+    assert!(store.select_guarded("SELECT 1", 10, t).is_ok());
+
+    // Through the agent, the verb still answers normally.
+    let mut a = Agent::new(ws, true);
+    let r = a.call("sql", &json!({"sql": "SELECT a FROM probe"}));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+/// MCP run resources return what their names say: `summary` is the recorded run summary,
+/// `lineage` is its lineage rows, and both work on a read-only server.
+#[test]
+fn mcp_run_resources_match_their_labels() {
+    let (_, _, files) = ftern::templates::TEMPLATES.iter().find(|t| t.0 == "saas").unwrap();
+    let files: Vec<(String, String)> = files.iter().map(|(p, c)| (p.to_string(), c.to_string())).collect();
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(files).unwrap();
+    let mut a = Agent::new(ws, false);
+    let run = a.call("run", &json!({"operator": "plan_postings_v1", "args": {"version": "Budget", "book": "mgmt"}}));
+    assert_eq!(run["ok"], true, "{run}");
+    let id = run["summary"]["run_id"]
+        .as_str()
+        .or_else(|| run["cite"]["run_id"].as_str())
+        .expect("run_id")
+        .to_string();
+    a.read_only = true;
+
+    let list = ftern_agent::mcp::handle(&mut a, &json!({"jsonrpc": "2.0", "id": 1, "method": "resources/templates/list"})).unwrap();
+    let names: Vec<(String, String)> = list["result"]["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["uriTemplate"].as_str().unwrap().to_string(), t["name"].as_str().unwrap().to_string()))
+        .collect();
+    assert!(names.contains(&("ftern://run/{run_id}/summary".into(), "Run summary".into())), "{names:?}");
+    assert!(names.contains(&("ftern://run/{run_id}/lineage".into(), "Run lineage".into())), "{names:?}");
+
+    let read = |a: &mut Agent, uri: String| -> serde_json::Value {
+        let r = ftern_agent::mcp::handle(a, &json!({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": uri}})).unwrap();
+        serde_json::from_str(r["result"]["contents"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let s = read(&mut a, format!("ftern://run/{id}/summary"));
+    assert_eq!(s["ok"], true, "{s}");
+    assert_eq!(s["summary"]["rule"], "plan_postings_v1");
+    assert_eq!(s["summary"]["identity_ok"], true);
+    assert_eq!(s["summary"]["args"]["version"], "Budget");
+    let l = read(&mut a, format!("ftern://run/{id}/lineage"));
+    assert_eq!(l["ok"], true, "{l}");
+    assert!(l["rows"].is_array());
+    let missing = read(&mut a, "ftern://run/no_such_run/summary".into());
+    assert_eq!(missing["ok"], false);
+    assert_eq!(missing["error"]["code"], "FTERN_NAME");
+}

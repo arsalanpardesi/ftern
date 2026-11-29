@@ -117,15 +117,42 @@ impl Workspace {
     }
 }
 
-/// Write a sector template into a directory.
+/// Write a template (built-in name, library name or directory path) into a directory.
 #[napi]
 pub fn init(dir: String, template: String) -> Result<Vec<String>> {
     ftern::templates::write_template(&template, &dir).map_err(err)
 }
 
+/// Names of the built-in templates, then the library's.
 #[napi]
-pub fn templates() -> Vec<String> {
-    ftern::templates::TEMPLATES.iter().map(|(n, _, _)| n.to_string()).collect()
+pub fn templates() -> Result<Vec<String>> {
+    let lib = ftern::templates::library_dir();
+    let (all, _) = ftern::templates::list(lib.as_deref()).map_err(err)?;
+    Ok(all.into_iter().map(|t| t.name).collect())
+}
+
+/// Add a model directory to the template library. Returns the template's directory.
+#[napi]
+pub fn add_template(name: String, dir: String, description: Option<String>, replace: Option<bool>) -> Result<String> {
+    let lib = ftern::templates::require_library().map_err(err)?;
+    let p = ftern::templates::add(&name, std::path::Path::new(&dir), description.as_deref(), &lib, replace.unwrap_or(false)).map_err(err)?;
+    Ok(p.display().to_string())
+}
+
+/// Remove a template from the library.
+#[napi]
+pub fn remove_template(name: String) -> Result<String> {
+    let lib = ftern::templates::require_library().map_err(err)?;
+    Ok(ftern::templates::remove(&name, &lib).map_err(err)?.display().to_string())
+}
+
+/// Test a template in memory. Returns `{passed, warnings}` as JSON.
+#[napi]
+pub fn test_template(template: String) -> Result<String> {
+    let lib = ftern::templates::library_dir();
+    let t = ftern::templates::resolve(&template, lib.as_deref()).map_err(err)?;
+    let r = ftern::templates::test(&t).map_err(err)?;
+    Ok(serde_json::json!({"passed": r.passed, "warnings": r.warnings}).to_string())
 }
 
 #[napi]

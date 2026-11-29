@@ -33,15 +33,27 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create a model directory from a sector template (`--list` shows them).
+    /// Create a model directory from a template (`--list` shows them).
     Init {
         #[arg(required_unless_present = "list")]
         dir: Option<String>,
-        /// saas, retail, manufacturing, services, real_estate, lending, healthcare or energy.
+        /// A built-in template (saas, retail, manufacturing, services, real_estate, lending,
+        /// healthcare, energy), a template in your library, or a path to a template directory.
         #[arg(long, default_value = "saas")]
         template: String,
         #[arg(long)]
         list: bool,
+        /// Template library directory (default: $FTERN_TEMPLATES, else ~/.config/ftern/templates).
+        #[arg(long)]
+        library: Option<String>,
+    },
+    /// Manage templates: list, show, add your own, remove, and test them.
+    Template {
+        /// Template library directory (default: $FTERN_TEMPLATES, else ~/.config/ftern/templates).
+        #[arg(long, global = true)]
+        library: Option<String>,
+        #[command(subcommand)]
+        action: TemplateCmd,
     },
     /// Parse and type-check a model directory.
     Check { dir: String },
@@ -243,6 +255,34 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum TemplateCmd {
+    /// List built-in and library templates.
+    List,
+    /// Show a template's description, source, files and tie test.
+    Show { template: String },
+    /// Add a model directory to the library as a template. Only .tern, .csv, .md, .json and
+    /// .toml files are copied, and the model must type-check.
+    Add {
+        name: String,
+        dir: String,
+        #[arg(long)]
+        description: Option<String>,
+        /// Replace a library template of the same name.
+        #[arg(long)]
+        replace: bool,
+        /// Also run `ftern template test` before adding.
+        #[arg(long)]
+        test: bool,
+    },
+    /// Remove a template from the library (built-in templates cannot be removed).
+    Remove { name: String },
+    /// Load a template in memory, evaluate every version, and run its three-statement tie test.
+    Test { template: String },
+    /// Print the template library directory.
+    Path,
+}
+
+#[derive(Subcommand)]
 enum FnCmd {
     /// List the library (and the built-ins with --builtins).
     List {
@@ -409,37 +449,149 @@ fn query_csv(r: &J) -> String {
     out
 }
 
+fn template_library(flag: Option<&str>) -> Option<std::path::PathBuf> {
+    flag.map(std::path::PathBuf::from).or_else(ftern::templates::library_dir)
+}
+
+fn print_templates(lib: Option<&std::path::Path>, as_json: bool) -> Result<(), String> {
+    let (all, skipped) = ftern::templates::list(lib).map_err(|e| e.to_string())?;
+    if as_json {
+        let rows: Vec<J> = all
+            .iter()
+            .map(|t| {
+                json!({"name": t.name, "description": t.description, "source": t.source.kind(),
+                       "path": t.source.path().map(|p| p.display().to_string())})
+            })
+            .collect();
+        println!("{}", json!({"templates": rows, "skipped": skipped}));
+        return Ok(());
+    }
+    for t in &all {
+        println!("{:14} {:9} {}", t.name, t.source.kind(), t.description);
+    }
+    for s in &skipped {
+        eprintln!("skipped {s}");
+    }
+    Ok(())
+}
+
+fn template_cmd(action: &TemplateCmd, lib: Option<std::path::PathBuf>, as_json: bool) -> Result<bool, String> {
+    use ftern::templates as t;
+    let need_lib = || {
+        lib.clone()
+            .ok_or_else(|| "no template library: set FTERN_TEMPLATES or pass --library".to_string())
+    };
+    let e = |e: ftern_types::Error| e.to_string();
+    Ok(match action {
+        TemplateCmd::List => {
+            print_templates(lib.as_deref(), as_json)?;
+            true
+        }
+        TemplateCmd::Path => {
+            println!("{}", need_lib()?.display());
+            true
+        }
+        TemplateCmd::Show { template } => {
+            let tp = t::resolve(template, lib.as_deref()).map_err(e)?;
+            let test = tp
+                .test
+                .as_ref()
+                .map(|x| json!({"version": x.version, "book": x.book, "from": x.from, "to": x.to}));
+            if as_json {
+                let files: Vec<&str> = tp.files.iter().map(|(p, _)| p.as_str()).collect();
+                println!(
+                    "{}",
+                    json!({"name": tp.name, "description": tp.description, "source": tp.source.kind(),
+                           "path": tp.source.path().map(|p| p.display().to_string()), "files": files, "test": test})
+                );
+            } else {
+                println!("name:        {}", tp.name);
+                println!("description: {}", tp.description);
+                match tp.source.path() {
+                    Some(p) => println!("source:      {} ({})", tp.source.kind(), p.display()),
+                    None => println!("source:      {}", tp.source.kind()),
+                }
+                println!("files:");
+                for (p, body) in &tp.files {
+                    println!("  {p} ({} bytes)", body.len());
+                }
+                match &tp.test {
+                    Some(x) => println!("tie test:    version {} book {} from {} to {}", x.version, x.book, x.from, x.to),
+                    None => println!("tie test:    none (add [test] to template.toml)"),
+                }
+            }
+            true
+        }
+        TemplateCmd::Add {
+            name,
+            dir,
+            description,
+            replace,
+            test,
+        } => {
+            if *test {
+                let tp = t::resolve(&path_spec(dir), None).map_err(e)?;
+                t::test(&tp).map_err(e)?;
+            }
+            let dest = t::add(name, std::path::Path::new(dir), description.as_deref(), &need_lib()?, *replace).map_err(e)?;
+            println!("added template {name} at {}", dest.display());
+            println!("Next: ftern init <dir> --template {name}");
+            true
+        }
+        TemplateCmd::Remove { name } => {
+            let dest = t::remove(name, &need_lib()?).map_err(e)?;
+            println!("removed template {name} ({})", dest.display());
+            true
+        }
+        TemplateCmd::Test { template } => {
+            let tp = t::resolve(template, lib.as_deref()).map_err(e)?;
+            let rep = t::test(&tp).map_err(e)?;
+            if as_json {
+                println!("{}", json!({"ok": true, "template": tp.name, "passed": rep.passed, "warnings": rep.warnings}));
+            } else {
+                for p in &rep.passed {
+                    println!("ok   {p}");
+                }
+                for w in &rep.warnings {
+                    println!("warn {w}");
+                }
+                if tp.test.is_none() {
+                    println!("note no [test] in template.toml: the three-statement tie test was skipped");
+                }
+            }
+            true
+        }
+    })
+}
+
+/// A directory argument as a template spec: `my_model` would resolve as a name, so make it a path.
+fn path_spec(dir: &str) -> String {
+    if ftern::templates::is_path(dir) {
+        dir.to_string()
+    } else {
+        format!("./{dir}")
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let res: Result<bool, String> = (|| {
         Ok(match &cli.cmd {
-            Cmd::Init { dir, template, list } => {
+            Cmd::Init { dir, template, list, library } => {
+                let lib = template_library(library.as_deref());
                 if *list {
-                    for (n, d, _) in ftern::templates::TEMPLATES {
-                        println!("{n:14} {d}");
-                    }
+                    print_templates(lib.as_deref(), cli.json)?;
                     return Ok(true);
                 }
                 let dir = dir.as_deref().unwrap_or(".");
-                let (_, _, files) = ftern::templates::TEMPLATES
-                    .iter()
-                    .find(|t| t.0 == template)
-                    .ok_or_else(|| format!("unknown template {template}; `ftern init --list` shows them"))?;
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                for (name, _) in *files {
-                    let p = std::path::Path::new(dir).join(name);
-                    if p.exists() {
-                        return Err(format!("{} already exists", p.display()));
-                    }
-                }
-                for (name, src) in *files {
-                    let p = std::path::Path::new(dir).join(name);
-                    std::fs::write(&p, src).map_err(|e| e.to_string())?;
-                    println!("wrote {}", p.display());
+                let t = ftern::templates::resolve(template, lib.as_deref()).map_err(|e| e.to_string())?;
+                for p in ftern::templates::instantiate(&t, dir).map_err(|e| e.to_string())? {
+                    println!("wrote {p}");
                 }
                 println!("Next: ftern check {dir} && ftern --ws plan.ftern load {dir}");
                 true
             }
+            Cmd::Template { library, action } => template_cmd(action, template_library(library.as_deref()), cli.json)?,
             Cmd::Check { dir } => {
                 let mut files = read_model_dir(dir).map_err(|e| e.to_string())?;
                 // The workspace's function library compiles with the model, when there is one.
