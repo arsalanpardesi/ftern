@@ -693,6 +693,7 @@ dependencies = [
  "ftern-store",
  "ftern-types",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

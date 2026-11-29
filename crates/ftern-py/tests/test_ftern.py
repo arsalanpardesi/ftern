@@ -1,4 +1,5 @@
 """Python binding tests: run with `python -m pytest crates/ftern-py/tests` after `maturin develop`."""
+import os
 import tempfile
 from decimal import Decimal
 from pathlib import Path
@@ -78,3 +79,20 @@ def test_pandas_optional(ws):
     pd = pytest.importorskip("pandas")
     df = ws.query("query Seats by Product, Time where Time in @FY26.Q1", versions=["Budget"]).to_pandas()
     assert len(df) == 6 and isinstance(df["Seats"].iloc[0], Decimal)
+
+
+def test_user_templates(tmp_path, monkeypatch):
+    monkeypatch.setenv("FTERN_TEMPLATES", str(tmp_path / "lib"))
+    model = tmp_path / "model"
+    ftern.init(model, "retail")
+    (model / "plan.ftern").write_text("left behind")
+    path = ftern.add_template("house", model, description="House model")
+    assert ("house", "House model") in ftern.templates()
+    passed, _warnings = ftern.test_template("house")
+    assert any(p.startswith("evaluates") for p in passed)
+    files = ftern.init(tmp_path / "m1", "house")
+    assert sorted(os.path.basename(f) for f in files) == ["functions.tern", "model.tern"]
+    with pytest.raises(ftern.FternError):
+        ftern.add_template("saas", model)
+    assert ftern.remove_template("house") == path
+    assert "house" not in [t[0] for t in ftern.templates()]

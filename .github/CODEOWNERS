@@ -1,13 +1,17 @@
-# Paths that need a named owner before this repository takes outside changes.
-# No owners yet. Replace OWNER with a GitHub handle or team and uncomment.
-#
-# /crates/ftern-store/      OWNER
-# /crates/ftern-agent/      OWNER
-# /crates/ftern-cli/        OWNER
-# /scripts/                 OWNER
-# /security/                OWNER
-# /deny.toml                OWNER
-# /Cargo.lock               OWNER
-# /rust-toolchain.toml      OWNER
-# /.github/                 OWNER
-# /SECURITY.md              OWNER
+# Owners must review changes to these paths before they merge.
+# The security-sensitive paths are listed in SECURITY.md and CLAUDE.md.
+
+# Default owner for everything.
+*                         @arsalanpardesi
+
+# Security-sensitive paths (listed explicitly so they stay owned if the default changes).
+/crates/ftern-store/      @arsalanpardesi
+/crates/ftern-agent/      @arsalanpardesi
+/crates/ftern-cli/        @arsalanpardesi
+/scripts/                 @arsalanpardesi
+/security/                @arsalanpardesi
+/deny.toml                @arsalanpardesi
+/Cargo.lock               @arsalanpardesi
+/rust-toolchain.toml      @arsalanpardesi
+/.github/                 @arsalanpardesi
+/SECURITY.md              @arsalanpardesi

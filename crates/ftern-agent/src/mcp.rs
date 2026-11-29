@@ -46,14 +46,16 @@ pub fn handle(agent: &mut Agent, msg: &J) -> Option<J> {
         "resources/list" => json!({"resources": []}),
         "resources/templates/list" => json!({"resourceTemplates": [
             {"uriTemplate": "ftern://measure/{name}", "name": "Measure", "description": "A measure's type, shape, formula and dependencies.", "mimeType": "application/json"},
-            {"uriTemplate": "ftern://run/{run_id}/summary", "name": "Run summary", "description": "Lineage rows of an operator run.", "mimeType": "application/json"}]}),
+            {"uriTemplate": "ftern://run/{run_id}/summary", "name": "Run summary", "description": "The recorded summary of an operator run: rule, arguments, model hash, identity and status.", "mimeType": "application/json"},
+            {"uriTemplate": "ftern://run/{run_id}/lineage", "name": "Run lineage", "description": "Lineage rows of an operator run.", "mimeType": "application/json"}]}),
         "resources/read" => {
             let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
             let rest = uri.strip_prefix("ftern://").unwrap_or("");
             let parts: Vec<&str> = rest.split('/').collect();
             let res = match parts.as_slice() {
                 ["measure", n] => agent.call("describe", &json!({"name": n})),
-                ["run", id, "summary"] => agent.call("lineage", &json!({"run_id": id})),
+                ["run", id, "summary"] => agent.run_summary(id),
+                ["run", id, "lineage"] => agent.call("lineage", &json!({"run_id": id})),
                 _ => return Some(err(&id, -32002, "unknown resource")),
             };
             json!({"contents": [{"uri": uri, "mimeType": "application/json", "text": res.to_string()}]})

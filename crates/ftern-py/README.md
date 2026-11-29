@@ -14,6 +14,10 @@ error. Nothing is plugged silently.
 ```sh
 pip install ftern
 pip install "ftern[pandas]"   # adds QueryResult.to_pandas()
+
+# or with uv
+uv add ftern                  # in a uv project; `uv pip install ftern` in any environment
+uv add "ftern[pandas]"
 ```
 
 ```python

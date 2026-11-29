@@ -19,6 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const PAGE_ROWS: usize = 50;
 
+/// How long one guarded `sql` call may run before it is interrupted (spec 15 §6).
+pub const SQL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub const VERBS: &[(&str, &str, bool)] = &[
     (
         "orient",
@@ -151,6 +154,15 @@ impl Agent {
                 }
             }
             Err(e) => json!({"ok": false, "verb": verb, "error": err_json(&e)}),
+        }
+    }
+
+    /// The recorded summary of a run, for the MCP resource `ftern://run/<run_id>/summary`.
+    /// Read-only, so it is served under `--read-only` too.
+    pub fn run_summary(&self, run_id: &str) -> J {
+        match self.ws.run_summary(run_id) {
+            Ok(s) => json!({"ok": true, "summary": s}),
+            Err(e) => json!({"ok": false, "error": err_json(&e)}),
         }
     }
 
@@ -390,7 +402,7 @@ impl Agent {
                 let sql = s(a, "sql")?;
                 guard::validate_select(sql)?;
                 let lim = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).min(10_000) as usize;
-                let (cols, rows, more) = self.ws.store.select_guarded(sql, lim)?;
+                let (cols, rows, more) = self.ws.store.select_guarded(sql, lim, SQL_TIMEOUT)?;
                 Ok(json!({"summary": {"rows": rows.len(), "more": more}, "columns": cols, "rows": rows}))
             }
             "verify" => Ok(json!({"summary": {"events": self.ws.verify()?, "ok": true}})),

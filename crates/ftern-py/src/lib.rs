@@ -146,16 +146,43 @@ impl Workspace {
     }
 }
 
-/// Write a sector template (`saas`, `retail`, …) into a directory.
+/// Write a template (built-in name, library name or directory path) into a directory.
 #[pyfunction]
 fn init(dir: &str, template: &str) -> PyResult<Vec<String>> {
     ftern::templates::write_template(template, dir).map_err(err)
 }
 
-/// `[(name, description), …]` of the sector templates.
+/// `[(name, description), …]` of the built-in and library templates.
 #[pyfunction]
-fn templates() -> Vec<(String, String)> {
-    ftern::templates::TEMPLATES.iter().map(|(n, d, _)| (n.to_string(), d.to_string())).collect()
+fn templates() -> PyResult<Vec<(String, String)>> {
+    let lib = ftern::templates::library_dir();
+    let (all, _) = ftern::templates::list(lib.as_deref()).map_err(err)?;
+    Ok(all.into_iter().map(|t| (t.name, t.description)).collect())
+}
+
+/// Add a model directory to the template library. Returns the template's directory.
+#[pyfunction]
+#[pyo3(signature = (name, dir, description=None, replace=false))]
+fn add_template(name: &str, dir: &str, description: Option<&str>, replace: bool) -> PyResult<String> {
+    let lib = ftern::templates::require_library().map_err(err)?;
+    let p = ftern::templates::add(name, std::path::Path::new(dir), description, &lib, replace).map_err(err)?;
+    Ok(p.display().to_string())
+}
+
+/// Remove a template from the library.
+#[pyfunction]
+fn remove_template(name: &str) -> PyResult<String> {
+    let lib = ftern::templates::require_library().map_err(err)?;
+    Ok(ftern::templates::remove(name, &lib).map_err(err)?.display().to_string())
+}
+
+/// Test a template in memory; returns the steps that passed and any warnings.
+#[pyfunction]
+fn test_template(template: &str) -> PyResult<(Vec<String>, Vec<String>)> {
+    let lib = ftern::templates::library_dir();
+    let t = ftern::templates::resolve(template, lib.as_deref()).map_err(err)?;
+    let r = ftern::templates::test(&t).map_err(err)?;
+    Ok((r.passed, r.warnings))
 }
 
 #[pyfunction]
@@ -168,6 +195,9 @@ fn _ftern(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Workspace>()?;
     m.add_function(wrap_pyfunction!(init, m)?)?;
     m.add_function(wrap_pyfunction!(templates, m)?)?;
+    m.add_function(wrap_pyfunction!(add_template, m)?)?;
+    m.add_function(wrap_pyfunction!(remove_template, m)?)?;
+    m.add_function(wrap_pyfunction!(test_template, m)?)?;
     m.add_function(wrap_pyfunction!(spec_version, m)?)?;
     m.add("FternError", m.py().get_type::<FternError>())?;
     Ok(())

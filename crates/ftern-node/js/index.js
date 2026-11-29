@@ -103,6 +103,9 @@ module.exports = {
   open: async (p, { actor = 'node', readOnly = false } = {}) => new Workspace(wrap(() => native.Workspace.open(p, actor, readOnly))),
   memory: async ({ actor = 'node' } = {}) => new Workspace(wrap(() => native.Workspace.memory(actor))),
   init: async (dir, template = 'saas') => wrap(() => native.init(dir, template)),
-  templates: () => native.templates(),
+  templates: () => wrap(() => native.templates()),
+  addTemplate: async (name, dir, { description, replace = false } = {}) => wrap(() => native.addTemplate(name, dir, description, replace)),
+  removeTemplate: async (name) => wrap(() => native.removeTemplate(name)),
+  testTemplate: async (template) => JSON.parse(wrap(() => native.testTemplate(template))),
   specVersion: () => native.specVersion(),
 };

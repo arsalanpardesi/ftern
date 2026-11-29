@@ -20,3 +20,4 @@ ftern-ops.workspace = true
 ftern-store.workspace = true
 duckdb.workspace = true
 serde_json.workspace = true
+toml.workspace = true

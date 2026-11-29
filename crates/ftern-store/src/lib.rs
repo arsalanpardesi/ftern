@@ -314,31 +314,65 @@ impl Store {
         Ok(out)
     }
 
-    /// Read-only SQL already validated by the agent guard. Returns column names and rows,
-    /// truncated at `limit` (the flag says whether more rows existed).
-    pub fn select_guarded(&self, sql: &str, limit: usize) -> Result<(Vec<String>, Vec<Row>, bool)> {
+    /// Read-only SQL already validated by the agent guard (spec 15 §6). Returns column names
+    /// and rows, truncated at `limit` (the flag says whether more rows existed).
+    ///
+    /// Defence in depth behind the guard: the statement runs on its own connection, inside a
+    /// `READ ONLY` transaction that is always rolled back, so anything that slipped past the
+    /// guard cannot write. A watchdog interrupts it after `timeout`, which is `FTERN_GUARD`.
+    pub fn select_guarded(&self, sql: &str, limit: usize, timeout: std::time::Duration) -> Result<(Vec<String>, Vec<Row>, bool)> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let guard_err = |e: duckdb::Error| Error::new(Code::Guard, format!("query failed: {e}"));
         let conn = self.conn.try_clone().map_err(db)?;
-        let mut st = conn.prepare(sql).map_err(|e| Error::new(Code::Guard, format!("query failed: {e}")))?;
-        let mut rs = st.query([]).map_err(|e| Error::new(Code::Guard, format!("query failed: {e}")))?;
-        let mut out = vec![];
-        let mut more = false;
-        let mut cols = vec![];
-        while let Some(r) = rs.next().map_err(db)? {
-            if cols.is_empty() {
-                cols = r.as_ref().column_names();
+        conn.execute_batch("BEGIN TRANSACTION READ ONLY").map_err(db)?;
+        let timed_out = std::sync::Arc::new(AtomicBool::new(false));
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let watchdog = {
+            let handle = conn.interrupt_handle();
+            let timed_out = timed_out.clone();
+            std::thread::spawn(move || {
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(timeout) {
+                    timed_out.store(true, Ordering::SeqCst);
+                    handle.interrupt();
+                }
+            })
+        };
+        let res = (|| -> Result<(Vec<String>, Vec<Row>, bool)> {
+            let mut st = conn.prepare(sql).map_err(guard_err)?;
+            let mut rs = st.query([]).map_err(guard_err)?;
+            let mut out = vec![];
+            let mut more = false;
+            let mut cols = vec![];
+            while let Some(r) = rs.next().map_err(guard_err)? {
+                if cols.is_empty() {
+                    cols = r.as_ref().column_names();
+                }
+                if out.len() >= limit {
+                    more = true;
+                    break;
+                }
+                let n = r.as_ref().column_count();
+                let mut row = Vec::with_capacity(n);
+                for i in 0..n {
+                    row.push(dv_to_json(r.get::<_, DV>(i).map_err(db)?));
+                }
+                out.push(row);
             }
-            if out.len() >= limit {
-                more = true;
-                break;
-            }
-            let n = r.as_ref().column_count();
-            let mut row = Vec::with_capacity(n);
-            for i in 0..n {
-                row.push(dv_to_json(r.get::<_, DV>(i).map_err(db)?));
-            }
-            out.push(row);
+            Ok((cols, out, more))
+        })();
+        drop(stop);
+        let _ = watchdog.join();
+        // Always roll back. A failed rollback (for example after an interrupt) is harmless:
+        // dropping the connection ends the transaction too.
+        let _ = conn.execute_batch("ROLLBACK");
+        match res {
+            Err(_) if timed_out.load(Ordering::SeqCst) => Err(Error::new(
+                Code::Guard,
+                format!("query exceeded the {} ms time limit and was stopped", timeout.as_millis()),
+            )
+            .fix("Narrow the query: filter, aggregate, or add LIMIT.")),
+            other => other,
         }
-        Ok((cols, out, more))
     }
 
     // ---------- audit chain (spec 13 §6) ----------
