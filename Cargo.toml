@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -52,14 +52,14 @@ napi-build = "=2.6.0"
 # Browser build (spec 14 §3).
 wasm-bindgen = "=0.2.130"
 
-ftern-types = { path = "crates/ftern-types", version = "=0.1.0" }
-ftern-lang = { path = "crates/ftern-lang", version = "=0.1.0" }
-ftern-engine = { path = "crates/ftern-engine", version = "=0.1.0" }
-ftern-ops = { path = "crates/ftern-ops", version = "=0.1.0" }
-ftern-store = { path = "crates/ftern-store", version = "=0.1.0" }
-ftern = { path = "crates/ftern", version = "=0.1.0" }
-ftern-agent = { path = "crates/ftern-agent", version = "=0.1.0" }
-ftern-xlsx = { path = "crates/ftern-xlsx", version = "=0.1.0" }
+ftern-types = { path = "crates/ftern-types", version = "=0.1.1" }
+ftern-lang = { path = "crates/ftern-lang", version = "=0.1.1" }
+ftern-engine = { path = "crates/ftern-engine", version = "=0.1.1" }
+ftern-ops = { path = "crates/ftern-ops", version = "=0.1.1" }
+ftern-store = { path = "crates/ftern-store", version = "=0.1.1" }
+ftern = { path = "crates/ftern", version = "=0.1.1" }
+ftern-agent = { path = "crates/ftern-agent", version = "=0.1.1" }
+ftern-xlsx = { path = "crates/ftern-xlsx", version = "=0.1.1" }
 
 [profile.dev]
 opt-level = 1
