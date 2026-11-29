@@ -1,0 +1,183 @@
+# Charles River Home Furnishings: a three-statement driver model, adapted from ftern's
+# manufacturing template to the company's chart of accounts.
+tern 1.0
+model charles_river
+uses pack fpa_v1
+
+calendar Fiscal = monthly(start: 2023-12-01, end: 2028-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+unit pc
+unit hr
+
+dimension Entity { member CRHF name "Charles River Home Furnishings, Inc." { currency: "USD" } }
+
+dimension Account {
+  member "1010" name "Cash and Cash Equivalents" { type: asset, cf_class: cash, tags: "cash" }
+  member "1020" name "Accounts Receivable" { type: asset, cf_class: operating, tags: "ar" }
+  member "1040" name "Inventory - Finished Goods" { type: asset, cf_class: operating, tags: "inventory" }
+  member "1045" name "Inventory - Materials and Packaging" { type: asset, cf_class: operating, tags: "inventory" }
+  member "1046" name "Inventory - Work in Process" { type: asset, cf_class: operating, tags: "inventory" }
+  member "1050" name "Prepaid Expenses" { type: asset, cf_class: operating }
+  member "1090" name "Manufacturing Cost Clearing" { type: asset, cf_class: operating }
+  member "1110" name "Furniture and Fixtures" { type: asset, cf_class: investing }
+  member "1120" name "Warehouse Equipment" { type: asset, cf_class: investing }
+  member "1130" name "Office Equipment" { type: asset, cf_class: investing }
+  member "1150" name "Accumulated Depreciation - Furniture and Fixtures" { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "1160" name "Accumulated Depreciation - Warehouse Equipment" { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "1170" name "Accumulated Depreciation - Office Equipment" { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "1185" name "Manufacturing Equipment" { type: asset, cf_class: investing }
+  member "1186" name "Accumulated Depreciation - Manufacturing Equipment" { type: contra_asset, cf_class: non_cash, tags: "accumulated_depreciation" }
+  member "2010" name "Accounts Payable" { type: liability, cf_class: operating, tags: "ap" }
+  member "2020" name "Goods Received Not Invoiced" { type: liability, cf_class: operating }
+  member "2030" name "Accrued Payroll" { type: liability, cf_class: operating }
+  member "2031" name "Payroll Tax Withholdings Payable" { type: liability, cf_class: operating }
+  member "2032" name "Employer Payroll Taxes Payable" { type: liability, cf_class: operating }
+  member "2033" name "Employee Benefits and Other Deductions Payable" { type: liability, cf_class: operating }
+  member "2034" name "Sales Commission Payable" { type: liability, cf_class: operating }
+  member "2040" name "Accrued Expenses" { type: liability, cf_class: operating }
+  member "2050" name "Sales Tax Payable" { type: liability, cf_class: operating }
+  member "2060" name "Customer Deposits and Unapplied Cash" { type: liability, cf_class: operating }
+  member "2110" name "Notes Payable" { type: liability, cf_class: financing }
+  member "3010" name "Common Stock" { type: equity, cf_class: financing }
+  member "3030" name "Retained Earnings" { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "4010" name "Sales Revenue - Furniture" { type: revenue, tags: "sales" }
+  member "4020" name "Sales Revenue - Lighting" { type: revenue, tags: "sales" }
+  member "4030" name "Sales Revenue - Textiles" { type: revenue, tags: "sales" }
+  member "4040" name "Sales Revenue - Accessories" { type: revenue, tags: "sales" }
+  member "4050" name "Freight Revenue" { type: revenue, tags: "sales" }
+  member "4060" name "Sales Returns and Allowances" { type: contra_revenue, tags: "sales" }
+  member "4080" name "Sales Revenue - Design Services" { type: revenue, tags: "sales" }
+  member "5010" name "COGS - Furniture" { type: expense, tags: "cogs" }
+  member "5020" name "COGS - Lighting" { type: expense, tags: "cogs" }
+  member "5030" name "COGS - Textiles" { type: expense, tags: "cogs" }
+  member "5040" name "COGS - Accessories" { type: expense, tags: "cogs" }
+  member "5050" name "Freight-Out Expense" { type: expense, tags: "cogs" }
+  member "5060" name "Purchase Price Variance" { type: expense, tags: "cogs" }
+  member "5080" name "Manufacturing Variance" { type: expense, tags: "cogs" }
+  member "6010" name "Salaries Expense - Sales" { type: expense, tags: "opex" }
+  member "6020" name "Salaries Expense - Warehouse" { type: expense, tags: "opex" }
+  member "6030" name "Salaries Expense - Administration" { type: expense, tags: "opex" }
+  member "6040" name "Salaries Expense - Customer Service" { type: expense, tags: "opex" }
+  member "6050" name "Salaries Expense - Executive" { type: expense, tags: "opex" }
+  member "6060" name "Payroll Taxes and Benefits" { type: expense, tags: "opex" }
+  member "6070" name "Rent Expense - Warehouse" { type: expense, tags: "opex" }
+  member "6080" name "Rent Expense - Office" { type: expense, tags: "opex" }
+  member "6090" name "Utilities Expense" { type: expense, tags: "opex" }
+  member "6100" name "Insurance Expense" { type: expense, tags: "opex" }
+  member "6110" name "Office Supplies Expense" { type: expense, tags: "opex" }
+  member "6120" name "Repairs and Maintenance Expense" { type: expense, tags: "opex" }
+  member "6130" name "Depreciation Expense" { type: expense, tags: "depreciation" }
+  member "6140" name "IT and Software Expense" { type: expense, tags: "opex" }
+  member "6150" name "Marketing and Promotion Expense" { type: expense, tags: "opex" }
+  member "6160" name "Travel and Entertainment Expense" { type: expense, tags: "opex" }
+  member "6180" name "Professional Fees Expense" { type: expense, tags: "opex" }
+  member "6190" name "Bank Fees Expense" { type: expense, tags: "opex" }
+  member "6200" name "Miscellaneous Administrative Expense" { type: expense, tags: "opex" }
+  member "6210" name "Warehouse Supplies Expense" { type: expense, tags: "opex" }
+  member "6220" name "Research and Development Expense" { type: expense, tags: "opex" }
+  member "6230" name "Salaries Expense - Purchasing" { type: expense, tags: "opex" }
+  member "6240" name "Salaries Expense - Marketing" { type: expense, tags: "opex" }
+  member "6250" name "Salaries Expense - Research and Development" { type: expense, tags: "opex" }
+  member "6280" name "Salaries Expense - Design Services" { type: expense, tags: "opex" }
+  member "6290" name "Sales Commission Expense" { type: expense, tags: "opex" }
+  member "7020" name "Gain or Loss on Asset Disposal" { type: revenue, tags: "other_income" }
+  member "7030" name "Interest Expense" { type: expense, tags: "interest" }
+  member "8010" name "Income Summary" { type: equity, cf_class: financing, tags: "current_year_earnings" }
+}
+
+dimension Product { members ["Furniture", "Lighting", "Textiles", "Accessories"] }
+dimension CostLine { members ["5050", "5060", "5080", "6010", "6020", "6030", "6040", "6050", "6060", "6070", "6080", "6090", "6100", "6110", "6120", "6140", "6150", "6160", "6180", "6190", "6200", "6210", "6220", "6230", "6240", "6250", "6280", "6290"] }
+dimension AssetClass { members ["1150", "1160", "1170"] }
+
+version Actual     kind actual
+version Budget26   kind budget   horizon @FY26 opening Actual
+version Fcst26     kind forecast horizon @FY26 actuals_through @2026-03 opening Actual parent Budget26
+version Budget27   kind budget   horizon @FY27 opening Actual
+version Downside27 kind scenario parent Budget27
+version Upside27   kind scenario parent Budget27
+
+# Goods: units x net price. Actual months carry the booked sales exactly (SalesActual).
+input Units: quantity<pc> over [Product, Time]
+input NetPrice: money<USD>/pc over [Product, Time]
+input SalesActual: money<USD> over [Product, Time]
+measure Sales: money<USD> over [Product, Time] round 2 = coalesce(SalesActual, Units * NetPrice)
+measure AvgPrice: money<USD>/pc over [Product, Time] intensive = safe_div(Sales, Units, else: blank)
+input CostRatio: number over [Product, Time]
+measure ProductCOGS: money<USD> over [Product, Time] round 2 = Sales * CostRatio
+measure GoodsSales: money<USD> over [Time] = sum(Sales over Product)
+measure GoodsCOGS: money<USD> over [Time] = sum(ProductCOGS over Product)
+
+# Freight billed to customers, and returns, as rates of goods sales
+input FreightRate: number over [Time]
+input ReturnRate: number over [Time]
+measure FreightRevenue: money<USD> over [Time] round 2 = GoodsSales * FreightRate
+measure Returns: money<USD> over [Time] round 2 = GoodsSales * ReturnRate
+
+# Design services: billed hours x hourly rate
+input ServiceHours: quantity<hr> over [Time]
+input BillRate: money<USD>/hr over [Time]
+measure ServicesRevenue: money<USD> over [Time] round 2 = ServiceHours * BillRate
+
+measure NetSales: money<USD> over [Time] = GoodsSales + FreightRevenue + ServicesRevenue - Returns
+
+# Operating costs by GL account: a fixed run-rate plus a share of net sales
+input FixedCost: money<USD> over [CostLine, Time]
+input VariableRate: number over [CostLine, Time]
+measure CostLineAmount: money<USD> over [CostLine, Time] round 2 = FixedCost + VariableRate * NetSales
+measure TotalCostLines: money<USD> over [Time] = sum(CostLineAmount over CostLine)
+
+# Fixed assets, depreciation by asset class, and debt
+input Capex: money<USD> over [Time]
+input DepreciationCharge: money<USD> over [AssetClass, Time]
+input DebtRepayment: money<USD> over [Time]
+input InterestCost: money<USD> over [Time]
+
+# Working capital: receivables, finished goods and payables, in days of trailing flow
+input DSO: number over [Time]
+input DIO: number over [Time]
+input DPO: number over [Time]
+input OpeningAR: money<USD> over []
+input OpeningInventory: money<USD> over []
+input OpeningAP: money<USD> over []
+measure Collections: money<USD> over [Time] = collections_dso(NetSales, DSO, OpeningAR)
+measure Purchases: money<USD> over [Time] = inventory_dio(GoodsCOGS, DIO, OpeningInventory)
+measure SupplierPayments: money<USD> over [Time] = payments_dpo(Purchases, DPO, OpeningAP)
+
+# KPIs (functions.tern). Metrics evaluate at whatever grain they are queried.
+metric UnitPrice = per_unit(Sales, Units)
+metric GoodsMarginPct = margin_pct(sum(Sales over Product), sum(ProductCOGS over Product))
+metric ProductMarginPct = margin_pct(Sales, ProductCOGS)
+metric ServicesShare = share(ServicesRevenue, NetSales)
+metric CostToSales = share(TotalCostLines, NetSales)
+
+check NonNegativeUnits: Units >= 0 pc
+
+post Sales            dr AccountsReceivable     cr (if Product = Product.Furniture then "4010" else if Product = Product.Lighting then "4020" else if Product = Product.Textiles then "4030" else "4040") dims [Product]
+post FreightRevenue   dr AccountsReceivable     cr "4050"
+post ServicesRevenue  dr AccountsReceivable     cr "4080"
+post Returns          dr "4060"                 cr AccountsReceivable
+post Collections      dr CashAndCashEquivalents cr AccountsReceivable
+post ProductCOGS      dr (if Product = Product.Furniture then "5010" else if Product = Product.Lighting then "5020" else if Product = Product.Textiles then "5030" else "5040") cr "1040" dims [Product]
+post Purchases        dr "1040"                 cr AccountsPayable
+post SupplierPayments dr AccountsPayable        cr CashAndCashEquivalents
+post CostLineAmount   dr CostLine               cr CashAndCashEquivalents
+post Capex            dr ManufacturingEquipment cr CashAndCashEquivalents
+post DepreciationCharge dr DepreciationExpense  cr AssetClass
+post DebtRepayment    dr NotesPayable           cr CashAndCashEquivalents
+post InterestCost     dr InterestExpense        cr CashAndCashEquivalents
+
+statement IncomeStatement kind income {
+  line Revenue = accounts(tag: [sales])
+  line CostOfSales = accounts(tag: [cogs])
+  subtotal GrossProfit = Revenue - CostOfSales
+  line Opex = accounts(tag: [opex])
+  subtotal EBITDA = GrossProfit - Opex
+  line DandA = accounts(tag: [depreciation])
+  subtotal OperatingIncome = EBITDA - DandA
+  line FinanceCost = accounts(tag: [interest])
+  line OtherIncome = accounts(tag: [other_income])
+  subtotal NetIncome = OperatingIncome - FinanceCost + OtherIncome
+  metric GrossMargin = GrossProfit / Revenue format percent
+  metric EbitdaMargin = EBITDA / Revenue format percent
+  metric NetMargin = NetIncome / Revenue format percent
+}
