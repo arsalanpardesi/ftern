@@ -132,8 +132,20 @@ def notices(package, target, dest):
          "--package", package, "--target", target, "--out", dest])
 
 
+def clean_python_package():
+    """Remove what a local `maturin develop` or test run leaves inside the package directory
+    (bytecode caches, a locally built extension), so the wheel and sdist carry only sources."""
+    pkg = os.path.join(ROOT, "crates", "ftern-py", "python", "ftern")
+    for d in glob.glob(os.path.join(pkg, "**", "__pycache__"), recursive=True):
+        shutil.rmtree(d)
+    for pattern in ("_ftern*.so", "_ftern*.pyd", "*.pyc"):
+        for f in glob.glob(os.path.join(pkg, pattern)):
+            os.remove(f)
+
+
 def step_python(out, target, sdist):
     maturin = tool("maturin")
+    clean_python_package()
     # Inside the Python package, so the wheel carries it: ftern/THIRD_PARTY_LICENSES.txt.
     notices("ftern-py", target, os.path.join(ROOT, "crates", "ftern-py", "python", "ftern", "THIRD_PARTY_LICENSES.txt"))
     dest = os.path.join(out, "python")
