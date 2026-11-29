@@ -5,9 +5,9 @@
 
 # Keep these byte for byte, whatever their line endings:
 # - vendored licence texts, which scripts/third_party_licenses.py hashes;
-# - test fixtures, some of which use CRLF on purpose.
+# - the notebook tests' fixtures, some of which use CRLF on purpose.
 licenses/** -text
-test-files/** -text
+notebooks/** -text
 
 # Binary formats.
 *.png binary

@@ -3,7 +3,7 @@
 // format and fill the add-in writes is checked.
 //
 //   FTERN_BIN=target/debug/ftern node --test addin/e2e.mjs
-//   FTERN_E2E_WS=test-files/cloudforce.ftern   (optional: also run on an existing workspace)
+//   FTERN_E2E_WS=notebooks/three-statement/cloudforce.ftern   (optional: also run on an existing workspace)
 //
 // Without FTERN_BIN the tests are skipped. Nothing here needs Excel or a browser: Office.js
 // is replaced by a model of the calls the add-in makes (Excel.run, ranges, sheets, settings).

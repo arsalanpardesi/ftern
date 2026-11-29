@@ -109,7 +109,7 @@ $B --ws plan.ftern --as-recorded 2026-11-21T10:00:00Z query "query Revenue by Pr
 $B --ws plan.ftern verify
 ```
 
-A guided end-to-end walkthrough notebook is in [`notebooks/ftern_cli_demo.ipynb`](notebooks/ftern_cli_demo.ipynb).
+Guided walkthrough notebooks are in [`notebooks/`](notebooks/): a CLI tour from a public 10-K, a three-statement SaaS plan, ASC 606 revenue recognition, price-volume-mix, and SaaS ARR and retention.
 
 ---
 
