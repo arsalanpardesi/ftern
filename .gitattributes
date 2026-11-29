@@ -1,0 +1,21 @@
+# Check text files out with LF on every platform, Windows included. Release builds embed
+# templates, the add-in and other text files with include_str!, so the bytes (and the model
+# hash of a template) must not depend on the runner's line-ending settings.
+* text=auto eol=lf
+
+# Keep these byte for byte, whatever their line endings:
+# - vendored licence texts, which scripts/third_party_licenses.py hashes;
+# - test fixtures, some of which use CRLF on purpose.
+licenses/** -text
+test-files/** -text
+
+# Binary formats.
+*.png binary
+*.ico binary
+*.xlsx binary
+*.parquet binary
+*.ftern binary
+*.duckdb binary
+*.whl binary
+*.gz binary
+*.zip binary
