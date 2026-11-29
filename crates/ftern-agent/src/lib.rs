@@ -185,8 +185,8 @@ impl Agent {
                 let dn = s(a, "dim")?;
                 let d = e.data.dim(dn).ok_or_else(|| Error::new(Code::Name, format!("unknown dimension {dn}")))?;
                 let q = so(a, "search").unwrap_or("").to_lowercase();
-                let off = a.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                let lim = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(PAGE_ROWS as u64).min(500) as usize;
+                let off = uint_arg(a, "offset")?.unwrap_or(0) as usize;
+                let lim = uint_arg(a, "limit")?.unwrap_or(PAGE_ROWS as u64).min(500) as usize;
                 let hits: Vec<J> = d
                     .members
                     .iter()
@@ -203,7 +203,7 @@ impl Agent {
                     .and_then(|v| v.as_array())
                     .map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                     .unwrap_or_default();
-                let page = a.get("page_rows").and_then(|v| v.as_u64()).unwrap_or(PAGE_ROWS as u64) as usize;
+                let page = uint_arg(a, "page_rows")?.unwrap_or(PAGE_ROWS as u64) as usize;
                 let text = s(a, "query")?;
                 // `as_recorded` (spec 05 §11, 07 §3.3) comes from the query text or the
                 // argument; the query then runs on a read-only view of the workspace as it had
@@ -235,8 +235,8 @@ impl Agent {
             }
             "explain" => {
                 let e = self.ws.engine()?;
-                let depth = a.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
-                let maxc = a.get("max_children").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+                let depth = uint_arg(a, "depth")?.unwrap_or(2) as u32;
+                let maxc = uint_arg(a, "max_children")?.unwrap_or(10) as usize;
                 let version = so(a, "version").map(String::from).or_else(|| e.default_version()).unwrap_or_default();
                 let x = e.explain(s(a, "measure")?, &version, &map_ss(a, "cell"), depth, maxc)?;
                 Ok(json!({"summary": {"value": e.node_value_text(&x.node, &x.cell, &x.value), "version": version}, "tree": explain_json(&x, e)}))
@@ -252,8 +252,8 @@ impl Agent {
                 Ok(out)
             }
             "detail" => {
-                let off = a.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                let lim = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(PAGE_ROWS as u64).min(1000) as usize;
+                let off = uint_arg(a, "offset")?.unwrap_or(0) as usize;
+                let lim = uint_arg(a, "limit")?.unwrap_or(PAGE_ROWS as u64).min(1000) as usize;
                 let run = s(a, "run_id")?.trim_start_matches("det_");
                 Ok(json!({"rows": self.ws.run_detail(run, off, lim)?}))
             }
@@ -285,7 +285,7 @@ impl Agent {
                         .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                         .unwrap_or_default()
                 };
-                let if_seq = a.get("if_seq").and_then(|v| v.as_i64());
+                let if_seq = int_arg(a, "if_seq")?;
                 let top_dry = b(a, "dry_run");
                 let top_via = so(a, "via").map(String::from);
                 let top_preview = preview_list(a);
@@ -401,7 +401,7 @@ impl Agent {
             "sql" => {
                 let sql = s(a, "sql")?;
                 guard::validate_select(sql)?;
-                let lim = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).min(10_000) as usize;
+                let lim = uint_arg(a, "limit")?.unwrap_or(200).min(10_000) as usize;
                 let (cols, rows, more) = self.ws.store.select_guarded(sql, lim, SQL_TIMEOUT)?;
                 Ok(json!({"summary": {"rows": rows.len(), "more": more}, "columns": cols, "rows": rows}))
             }

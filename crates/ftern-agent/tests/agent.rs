@@ -233,3 +233,38 @@ fn mcp_run_resources_match_their_labels() {
     assert_eq!(missing["ok"], false);
     assert_eq!(missing["error"]["code"], "FTERN_NAME");
 }
+
+/// Integer arguments arrive as JSON numbers from most clients and as digit strings from the
+/// Python binding. Both must be honoured: `detail` and `sql` used to ignore a string
+/// `limit`/`offset` and silently fall back to their defaults. A value that is not an
+/// integer is an error, never a silent default.
+#[test]
+fn integer_arguments_accept_numbers_and_digit_strings() {
+    let (_, _, files) = ftern::templates::TEMPLATES.iter().find(|t| t.0 == "saas").unwrap();
+    let files: Vec<(String, String)> = files.iter().map(|(p, c)| (p.to_string(), c.to_string())).collect();
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(files).unwrap();
+    let mut a = Agent::new(ws, false);
+    let run = a.call("run", &json!({"operator": "plan_postings_v1", "args": {"version": "Budget", "book": "mgmt"}}));
+    let id = run["summary"]["run_id"].as_str().unwrap().to_string();
+    let rows = |a: &mut Agent, args: serde_json::Value| -> usize {
+        let r = a.call("detail", &args);
+        assert_eq!(r["ok"], true, "{r}");
+        r["rows"].as_array().unwrap().len()
+    };
+    let all = rows(&mut a, json!({"run_id": id, "limit": 1000}));
+    assert!(all > 60, "the run has more rows than one default page ({all})");
+    assert_eq!(rows(&mut a, json!({"run_id": id, "limit": "1000"})), all);
+    assert_eq!(rows(&mut a, json!({"run_id": id, "limit": "10"})), 10);
+    assert_eq!(rows(&mut a, json!({"run_id": id, "offset": "50", "limit": "1000"})), all - 50);
+    assert_eq!(rows(&mut a, json!({"run_id": id, "offset": 50, "limit": 1000})), all - 50);
+
+    let sql = a.call("sql", &json!({"sql": "SELECT unnest(generate_series(1, 300)) AS n", "limit": "250"}));
+    assert_eq!(sql["rows"].as_array().unwrap().len(), 250, "{sql}");
+
+    for bad in [json!("ten"), json!(-1), json!(2.5)] {
+        let r = a.call("detail", &json!({"run_id": id, "limit": bad}));
+        assert_eq!(r["ok"], false, "{bad}: {r}");
+        assert_eq!(r["error"]["code"], "FTERN_TYPE", "{bad}");
+    }
+}

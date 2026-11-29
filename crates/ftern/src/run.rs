@@ -211,6 +211,7 @@ impl Workspace {
                     } else {
                         CcyMode::Functional
                     },
+                    self.scope_version(a)?,
                 )?
             }
             "income_statement_v1" | "balance_sheet_v1" | "cash_flow_indirect_v1" | "cash_flow_direct_v1" | "cash_forecast_v1" => {
@@ -336,7 +337,7 @@ impl Workspace {
                         debit_account: acct(&x, &["expense_account", "debit_account"])?,
                         credit_account: acct(&x, credit_keys)?,
                         salvage: d_opt(&x, "salvage")?.unwrap_or(Dec::ZERO),
-                        life_periods: x.get("life_periods").and_then(|v| v.as_i64()),
+                        life_periods: int_arg(&x, "life_periods")?,
                         declining: so(&x, "method") == Some("declining"),
                         half_month: so(&x, "convention") == Some("half_month"),
                     });
@@ -390,9 +391,7 @@ impl Workspace {
                     .transpose()?
                     .unwrap_or_default();
                 let ccy = so(a, "currency").unwrap_or("");
-                let scale = a
-                    .get("scale")
-                    .and_then(|v| v.as_u64())
+                let scale = uint_arg(a, "scale")?
                     .map(|x| x as u8)
                     .unwrap_or_else(|| ftern_types::currency::iso_minor(ccy).unwrap_or(2));
                 ftern_ops::planning::allocate(d(a, "pool")?, &targets, scale, ccy)?
@@ -448,7 +447,7 @@ impl Workspace {
                 } else {
                     let from = date(a, "from")?;
                     let to = date(a, "to")?;
-                    let lookback = from.add_months(-(a.get("lookback_periods").and_then(|v| v.as_i64()).unwrap_or(12) as i32));
+                    let lookback = from.add_months(-(int_arg(a, "lookback_periods")?.unwrap_or(12) as i32));
                     let to_ccy = ccy.clone();
                     let conv = |x: &Dec, c: &str| -> Result<Dec> { Ok(rates.convert(x, c, &to_ccy, "closing", to)?.0) };
                     let conv_from = |x: &Dec, c: &str| -> Result<Dec> { Ok(rates.convert(x, c, &to_ccy, "closing", from)?.0) };

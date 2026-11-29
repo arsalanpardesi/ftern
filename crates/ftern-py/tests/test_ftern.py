@@ -96,3 +96,16 @@ def test_user_templates(tmp_path, monkeypatch):
         ftern.add_template("saas", model)
     assert ftern.remove_template("house") == path
     assert "house" not in [t[0] for t in ftern.templates()]
+
+
+def test_run_detail_pages_beyond_the_first_page(tmp_path):
+    # Integers cross the binding as strings; offset and limit must still be honoured.
+    ftern.init(tmp_path / "m", "saas")
+    w = ftern.memory()
+    w.load_model(tmp_path / "m")
+    run = w.run("plan_postings_v1", version="Budget", book="mgmt")
+    every = run.detail(limit=1000)
+    assert len(every) > 60
+    assert len(run.detail(limit=10)) == 10
+    assert run.detail(offset=50, limit=1000) == every[50:]
+    assert len(w.sql("SELECT unnest(generate_series(1, 300)) AS n", limit=250)) == 250

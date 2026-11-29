@@ -8,6 +8,36 @@ use ftern_types::{Code, Date, Dec, Error, Result};
 use serde_json::{Map, Value as J, json};
 use std::collections::BTreeMap;
 
+/// An integer argument (`limit`, `offset`, `depth`, `if_seq`, …): a JSON integer, or a
+/// string of decimal digits, which is how the Python binding sends integers so that large
+/// ones stay exact. `Ok(None)` when absent or null; `FTERN_TYPE` when present but not an
+/// integer, so a bad value is never silently replaced by a default.
+pub fn int_arg(a: &J, key: &str) -> Result<Option<i64>> {
+    match a.get(key) {
+        None | Some(J::Null) => Ok(None),
+        Some(J::Number(n)) => n
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| Error::new(Code::Type, format!("argument `{key}` must be an integer, got {n}"))),
+        Some(J::String(t)) => t
+            .trim()
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| Error::new(Code::Type, format!("argument `{key}` must be an integer, got {t:?}"))),
+        Some(other) => Err(Error::new(Code::Type, format!("argument `{key}` must be an integer, got {other}"))),
+    }
+}
+
+/// As [`int_arg`], for arguments that cannot be negative.
+pub fn uint_arg(a: &J, key: &str) -> Result<Option<u64>> {
+    match int_arg(a, key)? {
+        None => Ok(None),
+        Some(i) => u64::try_from(i)
+            .map(Some)
+            .map_err(|_| Error::new(Code::Type, format!("argument `{key}` must not be negative, got {i}"))),
+    }
+}
+
 pub fn sval_json(v: &SVal) -> J {
     match v {
         SVal::Null => J::Null,
@@ -153,4 +183,24 @@ pub fn map_ss(a: &J, k: &str) -> BTreeMap<String, String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod int_arg_tests {
+    use super::*;
+
+    #[test]
+    fn integers_as_numbers_or_digit_strings() {
+        let a = json!({"n": 7, "s": "1000", "neg": "-3", "null": null, "bad": "12x", "frac": 1.5, "list": [1]});
+        assert_eq!(int_arg(&a, "n").unwrap(), Some(7));
+        assert_eq!(int_arg(&a, "s").unwrap(), Some(1000));
+        assert_eq!(int_arg(&a, "neg").unwrap(), Some(-3));
+        assert_eq!(int_arg(&a, "null").unwrap(), None);
+        assert_eq!(int_arg(&a, "absent").unwrap(), None);
+        for k in ["bad", "frac", "list"] {
+            assert_eq!(int_arg(&a, k).unwrap_err().code, Code::Type, "{k}");
+        }
+        assert_eq!(uint_arg(&a, "s").unwrap(), Some(1000));
+        assert_eq!(uint_arg(&a, "neg").unwrap_err().code, Code::Type);
+    }
 }

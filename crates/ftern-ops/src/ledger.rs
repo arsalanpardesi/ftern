@@ -598,11 +598,17 @@ impl Ledger {
         to: usize,
         as_recorded: Option<u64>,
         mode: CcyMode,
+        plan: Option<(&str, usize)>,
     ) -> Result<RunResult> {
         let ccy = self.books.get(book).map(|b| b.currency.clone()).unwrap_or_default();
         let mut r = RunResult::new("trial_balance", &["account", "name", "type", "debit", "credit", "presentation"]);
         r = r.arg("book", book).arg("to", &self.cal()?.periods[to].key);
-        let bal = self.balances(book, entity, from.unwrap_or(0), to, as_recorded, mode, &[], None)?;
+        if let Some((v, _)) = plan {
+            r = r.arg("version", v);
+        }
+        // A plan version reads its own scope: actuals before its first plan period, then its
+        // plan entries (spec 10 §4), as every statement does.
+        let bal = self.balances(book, entity, from.unwrap_or(0), to, as_recorded, mode, &[], plan)?;
         let (mut td, mut tc) = (Dec::ZERO, Dec::ZERO);
         for (k, b) in &bal {
             let a = self.account(book, k)?;
@@ -646,7 +652,9 @@ impl Ledger {
     /// load_trial_balance (spec 08 §3): balances per account at each period end, BS
     /// cumulative, IS year-to-date. Posts one `tb_load` entry per period with the activity,
     /// plus a `close` entry at each fiscal year boundary moving the prior year's P&L to
-    /// retained earnings. A TB that does not balance is rejected.
+    /// retained earnings. The close is dated in the last period of the year it closes, as
+    /// close_period_v1 dates a year-end close, so a plan version that opens on the next
+    /// year's first period opens from closed balances. A TB that does not balance is rejected.
     pub fn load_trial_balance(&mut self, book: &str, rows: &[(String, String, Dec)], by: &str, suspense: Option<&str>) -> Result<RunResult> {
         let entity = self
             .books
@@ -714,8 +722,16 @@ impl Ledger {
                     close_lines.push(Line::signed(&re, closed));
                     let e = base.entry(re.clone()).or_insert(Dec::ZERO);
                     *e = e.add(&closed)?;
-                    let mut ce = Entry::new(book, &entity, &p.key, EntryType::Close, p.start, &ccy, close_lines);
-                    ce.description = format!("year-end close of FY{} from trial balance", p.fiscal_year - 1);
+                    // Date the close in the closed year's last period (spec 08 §3).
+                    let closed_fy = prev_fy.expect("a new year follows a loaded one");
+                    let last = cal
+                        .periods
+                        .iter()
+                        .rev()
+                        .find(|q| q.fiscal_year == closed_fy)
+                        .ok_or_else(|| Error::new(Code::Internal, format!("no periods for FY{closed_fy}")))?;
+                    let mut ce = Entry::new(book, &entity, &last.key, EntryType::Close, last.end.add_days(-1), &ccy, close_lines);
+                    ce.description = format!("year-end close of FY{closed_fy} from trial balance");
                     entries.push(ce);
                 }
             }

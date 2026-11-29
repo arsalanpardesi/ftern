@@ -460,19 +460,10 @@ pub fn balance_sheet(l: &Ledger, def: &StatementDef, sc: &Scope, at: usize, meas
         let fy_end = cal.periods.get(at + 1).is_none_or(|n| n.fiscal_year != fy);
         let mut closed_to_re = Dec::ZERO;
         if fy_end && let Some(re) = l.tagged(sc.book, "retained_earnings").first() {
-            let at_key = &cal.periods[at].key;
-            for e in &l.entries {
-                if e.book != sc.book || e.entry_type != EntryType::Close || e.period != *at_key {
-                    continue;
-                }
-                if let Some(ent) = sc.entity
-                    && e.entity != ent
-                {
-                    continue;
-                }
-                if let Some(rec) = sc.as_recorded
-                    && e.posted_seq > rec
-                {
+            // The same scope as every other read (entity, as_recorded, and a plan version's
+            // cut), so a plan's year-end balance sheet never counts the actual year's close.
+            for e in l.select(sc.book, sc.entity, at, at, sc.as_recorded, sc.plan) {
+                if e.entry_type != EntryType::Close {
                     continue;
                 }
                 if e.lines.iter().any(|ln| ln.account == re.key) {
