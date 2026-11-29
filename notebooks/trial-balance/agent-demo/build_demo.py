@@ -239,138 +239,48 @@ def write_markdown(turns, meta):
     (HERE / "transcript.md").write_text("\n".join(out))
 
 
+def brief(tool, args, r):
+    """A one-line summary of a tool reply, for the card header and the video."""
+    if r.get("ok") is False:
+        e = r.get("error", {})
+        return f"{e.get('code')}: {e.get('message')}"
+    s = r.get("summary", {})
+    if tool == "ftern_run":
+        keys = [k for k in ("net_income", "total_variance", "total", "entries", "assets") if k in s]
+        extra = " · ".join(f"{k.replace('_', ' ')} {usd(s[k]) if 'USD' in str(s[k]) else s[k]}" for k in keys[:2])
+        return f"identity_ok {str(s.get('identity_ok')).lower()}" + (f" · {extra}" if extra else "")
+    if tool == "ftern_orient":
+        return f"model {r.get('model')} · {len(r.get('versions', []))} versions · {r.get('journal_entries')} journal entries"
+    if tool == "ftern_query":
+        return f"{s.get('rows')} rows · versions {', '.join(s.get('versions', []))}"
+    if tool == "ftern_explain":
+        return f"value {s.get('value')} · {s.get('version')}"
+    if tool == "ftern_version":
+        return f"created {s.get('created') or args.get('name')}"
+    if tool == "ftern_write":
+        return f"{s.get('changed_cells')} cells · " + ("dry run, nothing written" if args.get("dry_run") else "committed")
+    if tool == "ftern_sql":
+        return f"{s.get('rows')} rows · read-only"
+    if tool == "ftern_verify":
+        return f"{s.get('events')} audit events verified"
+    return "ok"
+
+
 def write_html(turns, meta):
+    for t in turns:
+        for s in t["steps"]:
+            if s["kind"] == "tool":
+                s["brief"] = brief(s["tool"], s["args"], s["result"])
     data = json.dumps({"turns": [{"user": t["user"], "steps": [
         {**s, "result": short(s["result"], 8)} if s["kind"] == "tool" else s for s in t["steps"]]} for t in turns],
         "meta": meta}, default=str)
-    page = HTML.replace("__DATA__", data.replace("</", "<\\/")).replace("__ATTRIBUTION__", html.escape(ATTRIBUTION)).replace("__SETUP__", html.escape(SETUP))
+    page = (HTML.replace("__DATA__", data.replace("</", "<\\/")).replace("__ATTRIBUTION__", html.escape(ATTRIBUTION))
+            .replace("__SETUP__", html.escape(SETUP)).replace("__VERSION__", html.escape(meta["server"].get("version", ""))))
     (HERE / "index.html").write_text(page)
 
 
-HTML = r"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ftern: an AI agent runs an FP&amp;A analysis over MCP</title>
-<style>
-  :root { --bg:#f7f7f5; --panel:#ffffff; --ink:#1d1d1b; --muted:#6b6b66; --line:#e4e3de; --accent:#2f6f5e;
-          --user:#eef3f1; --tool:#f3f2ee; --err:#a23b2a; --ok:#2f6f5e; --code:#f0efea; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg:#151514; --panel:#1d1d1b; --ink:#ecebe6; --muted:#a3a29b; --line:#33322e; --accent:#7fc4ad;
-            --user:#1f2a26; --tool:#23221f; --err:#e3876f; --ok:#7fc4ad; --code:#262522; }
-  }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  header { max-width: 920px; margin: 0 auto; padding: 32px 20px 8px; }
-  h1 { font-size: 24px; margin: 0 0 6px; letter-spacing: -0.01em; }
-  .sub { color: var(--muted); margin: 0 0 14px; }
-  .note { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 14px; }
-  .note code, .bubble code { background: var(--code); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
-  pre { background: var(--code); border-radius: 8px; padding: 10px 12px; overflow: auto; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 8px 0 0; }
-  main { max-width: 920px; margin: 0 auto; padding: 8px 20px 120px; }
-  .turn { margin: 22px 0 0; }
-  .user { background: var(--user); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
-  .who { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 4px; }
-  .bubble { padding: 10px 2px 2px; }
-  .card { background: var(--tool); border: 1px solid var(--line); border-radius: 10px; margin: 10px 0; }
-  .card > button { all: unset; cursor: pointer; display: flex; gap: 10px; align-items: center; width: 100%; padding: 9px 12px; box-sizing: border-box; }
-  .card > button:focus-visible { outline: 2px solid var(--accent); border-radius: 10px; }
-  .tname { font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .badge { margin-left: auto; font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); }
-  .badge.ok { color: var(--ok); } .badge.err { color: var(--err); }
-  .body { display: none; padding: 0 12px 12px; } .card.open .body { display: block; }
-  .label { font-size: 12px; color: var(--muted); margin-top: 8px; }
-  .hidden { display: none; }
-  .controls { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); }
-  .controls .in { max-width: 920px; margin: 0 auto; padding: 10px 20px; display: flex; gap: 10px; align-items: center; }
-  .controls button { font: inherit; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
-  .controls button.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); }
-  .progress { margin-left: auto; color: var(--muted); font-size: 13px; }
-  footer { max-width: 920px; margin: 30px auto 0; padding: 0 20px; color: var(--muted); font-size: 12.5px; }
-  strong { font-weight: 650; }
-</style>
-</head>
-<body>
-<header>
-  <h1>An AI agent runs an FP&amp;A analysis over MCP</h1>
-  <p class="sub">ftern's MCP server, driven by an assistant such as Claude Code, on Charles River Home Furnishings' books.</p>
-  <div class="note">
-    <strong>What this is.</strong> A replay. The requests and the assistant's narration are scripted for this demo.
-    <strong>Every tool call and result is real</strong>: recorded from <code>ftern mcp</code>, and every number in the
-    narration is read from those results. Press <em>Next</em> (or the → key) to step through, or <em>Play</em>.
-    Click a tool call to see its arguments and reply.
-    <div class="label">Connect an assistant to the same workspace:</div>
-    <pre>__SETUP__</pre>
-  </div>
-</header>
-<main id="log"></main>
-<footer>__ATTRIBUTION__</footer>
-<div class="controls"><div class="in">
-  <button id="prev">← Back</button><button id="next" class="primary">Next →</button><button id="play">Play</button><button id="all">Show all</button>
-  <span class="progress" id="progress"></span>
-</div></div>
-<script>
-const DATA = __DATA__;
-const log = document.getElementById("log");
-const items = [];
-function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
-function md(s) {
-  // Tiny, safe markdown: escape first, then **bold**, `code` and paragraphs.
-  return esc(s).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>")
-    .split(/\n\n+/).map(p => "<p>" + p + "</p>").join("");
-}
-function okOf(r) { return !(r && r.ok === false); }
-DATA.turns.forEach((t, i) => {
-  const turn = document.createElement("section"); turn.className = "turn";
-  const u = document.createElement("div"); u.className = "user hidden";
-  u.innerHTML = '<div class="who">You</div>' + md(t.user);
-  turn.appendChild(u); items.push(u);
-  t.steps.forEach(s => {
-    let el;
-    if (s.kind === "say") {
-      el = document.createElement("div"); el.className = "bubble hidden";
-      el.innerHTML = '<div class="who">Assistant</div>' + md(s.text);
-    } else {
-      el = document.createElement("div"); el.className = "card hidden";
-      const ok = okOf(s.result);
-      const b = document.createElement("button");
-      const what = s.args.operator ? " · " + s.args.operator : (s.args.action ? " · " + s.args.action : (s.args.dry_run ? " · dry run" : ""));
-      b.innerHTML = '<span class="tname">' + esc(s.tool + what) + '</span><span class="badge ' + (ok ? "ok" : "err") + '">' +
-        (ok ? "ok" : esc((s.result.error || {}).code || "error")) + '</span>';
-      b.setAttribute("aria-expanded", "false");
-      b.onclick = () => { el.classList.toggle("open"); b.setAttribute("aria-expanded", el.classList.contains("open")); };
-      const body = document.createElement("div"); body.className = "body";
-      body.innerHTML = '<div class="label">arguments</div><pre>' + esc(JSON.stringify(s.args, null, 1)) +
-        '</pre><div class="label">reply</div><pre>' + esc(JSON.stringify(s.result, null, 1)) + '</pre>';
-      el.appendChild(b); el.appendChild(body);
-    }
-    turn.appendChild(el); items.push(el);
-  });
-  log.appendChild(turn);
-});
-let shown = 0, timer = null;
-function render() {
-  items.forEach((el, i) => el.classList.toggle("hidden", i >= shown));
-  document.getElementById("progress").textContent = shown + " / " + items.length + " · " + DATA.meta.calls + " real tool calls";
-  if (shown > 0) items[shown - 1].scrollIntoView({behavior: "smooth", block: "nearest"});
-}
-function next() { if (shown < items.length) { shown++; render(); } else stop(); }
-function prev() { if (shown > 0) { shown--; render(); } }
-function stop() { clearInterval(timer); timer = null; document.getElementById("play").textContent = "Play"; }
-document.getElementById("next").onclick = () => { stop(); next(); };
-document.getElementById("prev").onclick = () => { stop(); prev(); };
-document.getElementById("all").onclick = () => { stop(); shown = items.length; render(); };
-document.getElementById("play").onclick = () => {
-  if (timer) return stop();
-  document.getElementById("play").textContent = "Pause"; timer = setInterval(next, 1600);
-};
-document.addEventListener("keydown", e => { if (e.key === "ArrowRight") { stop(); next(); } if (e.key === "ArrowLeft") { stop(); prev(); } });
-shown = 1; render();
-</script>
-</body>
-</html>
-"""
+HTML = (HERE / "page.html").read_text() if (HERE / "page.html").exists() else ""
+
 
 if __name__ == "__main__":
     main()

@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ftern · An AI agent runs an FP&amp;A analysis over MCP</title>
+<link rel="icon" href="../../../assets/ftern-logo.png">
+<style>
+  :root {
+    --navy: #0b1530; --navy2: #13234d; --blue: #2f6bf0; --blue2: #5b8cff; --sky: #a9c3ff;
+    --bg: #f5f7fb; --panel: #ffffff; --ink: #0f1a33; --muted: #5d6886; --line: #e3e8f2;
+    --code: #f1f4fa; --ok: #138a5b; --okbg: #e6f6ef; --err: #c0392b; --errbg: #fdecea;
+    --radius: 14px; --shadow: 0 1px 2px rgba(11,21,48,.06), 0 8px 24px rgba(11,21,48,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0a1022; --panel: #111a33; --ink: #e9eefb; --muted: #9aa6c4; --line: #22304f;
+            --code: #0d1530; --okbg: #0f2c24; --errbg: #3a1714; --ok: #4fd1a1; --err: #ff8f7f; }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15.5px/1.6 Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  a { color: var(--blue); }
+
+  /* ---------- hero ---------- */
+  .hero { position: relative; overflow: hidden; color: #fff;
+          background: radial-gradient(1200px 500px at 85% -10%, rgba(91,140,255,.55), transparent 60%),
+                      radial-gradient(900px 500px at -10% 120%, rgba(47,107,240,.45), transparent 60%),
+                      linear-gradient(135deg, var(--navy) 0%, var(--navy2) 55%, #1b3a8c 100%); }
+  .hero::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+                 background-image: linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px),
+                                   linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px);
+                 background-size: 44px 44px; mask-image: linear-gradient(180deg, rgba(0,0,0,.9), transparent 85%); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; position: relative; z-index: 1; }
+  nav { display: flex; align-items: center; gap: 12px; padding: 20px 0; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -.01em; }
+  .logo { width: 36px; height: 36px; border-radius: 10px; background: #fff; padding: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+  .logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  nav .spacer { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 5px 11px; border-radius: 99px;
+          background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.18); color: #fff; text-decoration: none; }
+  .hero-body { padding: 36px 0 54px; display: grid; grid-template-columns: 1.35fr 1fr; gap: 36px; align-items: center; }
+  .eyebrow { display: inline-block; font-size: 12.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--sky); margin-bottom: 12px; }
+  h1 { font-size: 44px; line-height: 1.08; margin: 0 0 14px; letter-spacing: -.025em; }
+  h1 .grad { background: linear-gradient(90deg, #fff, var(--sky)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lede { font-size: 17px; color: #d6e0ff; margin: 0 0 22px; max-width: 560px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 26px; }
+  .chip { font-size: 12.5px; padding: 5px 11px; border-radius: 99px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); color: #e7edff; }
+  .cta { display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn { font: inherit; font-weight: 600; font-size: 14.5px; padding: 10px 16px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; text-decoration: none; }
+  .btn.primary { background: #fff; color: var(--navy); }
+  .btn.ghost { background: rgba(255,255,255,.08); color: #fff; border-color: rgba(255,255,255,.22); }
+  .hero-card { background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.16); border-radius: 18px; padding: 22px;
+               backdrop-filter: blur(6px); box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+  .hero-logo { width: 84px; height: 84px; border-radius: 20px; background: #fff; padding: 9px; margin-bottom: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+  .hero-logo img { width: 100%; height: 100%; object-fit: contain; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .stat { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); border-radius: 12px; padding: 12px; }
+  .stat b { display: block; font-size: 24px; letter-spacing: -.02em; }
+  .stat span { font-size: 12.5px; color: #c7d3f5; }
+
+  /* ---------- content ---------- */
+  .section { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+  .notice { margin-top: -26px; position: relative; z-index: 2; background: var(--panel); border: 1px solid var(--line);
+            border-radius: var(--radius); box-shadow: var(--shadow); padding: 18px 20px; display: grid; grid-template-columns: 1fr 1.15fr; gap: 24px; }
+  .notice > div { min-width: 0; }
+  .notice h3 { margin: 0 0 6px; font-size: 14px; }
+  .notice p { margin: 0; color: var(--muted); font-size: 14px; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; overflow: auto; font-size: 12.5px; line-height: 1.5; margin: 8px 0 0; }
+  .notice pre { margin-top: 8px; }
+  main { max-width: 1040px; margin: 0 auto; padding: 10px 24px 140px; }
+  .turn { margin-top: 30px; }
+  .turn-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; color: var(--muted); font-size: 12.5px; letter-spacing: .06em; text-transform: uppercase; }
+  .turn-head .n { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; background: var(--blue); color: #fff; font-weight: 700; letter-spacing: 0; }
+  .row { display: flex; gap: 12px; margin: 10px 0; }
+  .avatar { flex: 0 0 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  .avatar.you { background: linear-gradient(135deg, #e8eeff, #d5e1ff); color: var(--navy); }
+  .avatar.ai { background: #fff; border: 1px solid var(--line); padding: 4px; }
+  .avatar.ai img { width: 100%; height: 100%; object-fit: contain; }
+  .bubble { flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 16px; box-shadow: var(--shadow); }
+  .bubble.user { background: linear-gradient(135deg, var(--navy2), #1c3d92); color: #fff; border: 0; }
+  .bubble p { margin: 0 0 8px; } .bubble p:last-child { margin: 0; }
+  .bubble code { background: var(--code); padding: 1px 6px; border-radius: 6px; font-size: 13px; }
+  .bubble.user code { background: rgba(255,255,255,.15); }
+  .who { font-size: 11.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
+  .bubble.user .who { color: var(--sky); }
+  .tool { margin: 8px 0 8px 46px; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 12px; box-shadow: var(--shadow); }
+  .tool.err { border-left-color: var(--err); }
+  .tool > button { all: unset; box-sizing: border-box; cursor: pointer; width: 100%; display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; padding: 10px 14px; }
+  .tool > button:focus-visible { outline: 2px solid var(--blue); border-radius: 12px; }
+  .ticon { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: #eaf0ff; color: var(--blue); font-weight: 700; font-size: 13px; }
+  .tool.err .ticon { background: var(--errbg); color: var(--err); }
+  .tname { font-weight: 650; font-size: 13.5px; }
+  .tname .op { color: var(--blue); font-weight: 600; }
+  .tbrief { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 99px; background: var(--okbg); color: var(--ok); }
+  .tool.err .badge { background: var(--errbg); color: var(--err); }
+  .tbody { display: none; padding: 0 14px 14px; } .tool.open .tbody { display: block; }
+  .label { font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-top: 10px; }
+  .hidden { display: none !important; }
+  .just { animation: rise .35s ease-out; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+  /* ---------- controls ---------- */
+  .controls { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: color-mix(in srgb, var(--panel) 88%, transparent);
+              backdrop-filter: blur(10px); border-top: 1px solid var(--line); }
+  .controls .in { max-width: 1040px; margin: 0 auto; padding: 10px 24px; display: flex; gap: 10px; align-items: center; }
+  .controls button { font: inherit; font-size: 14px; font-weight: 600; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
+  .controls button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .bar { flex: 1; height: 6px; background: var(--line); border-radius: 99px; overflow: hidden; margin-left: 8px; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--blue), var(--blue2)); transition: width .3s; }
+  .progress { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  footer { max-width: 1040px; margin: 0 auto; padding: 0 24px 90px; color: var(--muted); font-size: 12.5px; }
+
+  /* ---------- video mode (1280×720, captured by render_video.py) ---------- */
+  body.video { overflow: hidden; }
+  body.video .hero, body.video .notice, body.video .controls, body.video footer { display: none; }
+  .vbar { display: none; }
+  body.video .vbar { display: flex; position: fixed; top: 0; left: 0; right: 0; height: 64px; z-index: 5; align-items: center; gap: 12px; padding: 0 34px; color: #fff;
+                     background: linear-gradient(135deg, var(--navy) 0%, var(--navy2) 60%, #1b3a8c 100%); }
+  body.video .vbar .logo { width: 34px; height: 34px; }
+  body.video .vbar .t { font-weight: 700; font-size: 16px; }
+  body.video .vbar .t small { font-weight: 500; color: var(--sky); margin-left: 8px; }
+  body.video .vbar .vprog { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 13px; color: #d6e0ff; }
+  body.video .vbar .vprog .bar { width: 220px; flex: none; background: rgba(255,255,255,.18); }
+  body.video main { padding: 84px 40px 40px; max-width: none; }
+  body.video .turn.past { display: none; }
+  body.video .tool .tbody { display: none; }
+  body.video .bubble { font-size: 16.5px; }
+  .card-full { display: none; }
+  body.video.intro .vbar, body.video.intro main, body.video.outro .vbar, body.video.outro main { display: none; }
+  body.video.intro .card-full.intro, body.video.outro .card-full.outro { display: flex; }
+  .card-full { position: fixed; inset: 0; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: #fff; gap: 14px;
+               background: radial-gradient(900px 420px at 80% 0%, rgba(91,140,255,.55), transparent 60%),
+                           radial-gradient(700px 400px at 0% 100%, rgba(47,107,240,.45), transparent 60%),
+                           linear-gradient(135deg, var(--navy) 0%, var(--navy2) 55%, #1b3a8c 100%); }
+  .card-full .hero-logo { width: 110px; height: 110px; margin: 0; }
+  .card-full h2 { font-size: 46px; margin: 6px 0 0; letter-spacing: -.025em; }
+  .card-full p { font-size: 19px; color: #d6e0ff; margin: 0; max-width: 820px; }
+  .card-full .chips { justify-content: center; margin: 6px 0 0; }
+  .card-full .mono { font-size: 17px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18); padding: 10px 16px; border-radius: 12px; }
+  @media (max-width: 860px) { .hero-body, .notice { grid-template-columns: 1fr; } h1 { font-size: 34px; } .tool { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <nav>
+      <div class="brand"><div class="logo"><img src="../../../assets/ftern-logo.png" alt=""></div>ftern</div>
+      <span class="spacer"></span>
+      <span class="pill">v__VERSION__</span>
+      <a class="pill" href="https://github.com/arsalanpardesi/ftern">GitHub ↗</a>
+    </nav>
+    <div class="hero-body">
+      <div>
+        <span class="eyebrow">Agent demo · Model Context Protocol</span>
+        <h1>An AI agent runs an <span class="grad">FP&amp;A analysis</span></h1>
+        <p class="lede">An assistant such as Claude Code reviews a quarter against budget, explains a number, builds and
+          previews a scenario, and checks the books, all through ftern's MCP server, with every write
+          guarded and audited.</p>
+        <div class="chips">
+          <span class="chip">Exact decimal money</span><span class="chip">Identity-checked operators</span>
+          <span class="chip">Locked budgets</span><span class="chip">Guarded read-only SQL</span><span class="chip">Hash-chained audit log</span>
+        </div>
+        <div class="cta">
+          <button class="btn primary" id="start">Step through the session ↓</button>
+          <a class="btn ghost" href="transcript.md">Read the transcript</a>
+        </div>
+      </div>
+      <div class="hero-card">
+        <div class="hero-logo"><img src="../../../assets/ftern-logo.png" alt="ftern logo"></div>
+        <div class="stats">
+          <div class="stat"><b id="s-req">6</b><span>requests</span></div>
+          <div class="stat"><b id="s-calls">19</b><span>real tool calls</span></div>
+          <div class="stat"><b>0</b><span>plugs or tolerances</span></div>
+          <div class="stat"><b>To the cent</b><span>year-end close vs the books</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section class="section">
+  <div class="notice">
+    <div>
+      <h3>What you are watching</h3>
+      <p>A replay. The requests and the assistant's narration are scripted for this demo. <b>Every tool call
+        and result is real</b>: recorded from <code>ftern mcp</code>, and every number in the narration is read
+        from those results. Click any tool call to see its arguments and reply.</p>
+    </div>
+    <div>
+      <h3>Connect an assistant to the same workspace</h3>
+      <pre>__SETUP__</pre>
+    </div>
+  </div>
+</section>
+
+<div class="vbar"><div class="logo"><img src="../../../assets/ftern-logo.png" alt=""></div>
+  <div class="t">ftern<small>AI agent · FP&amp;A over MCP</small></div>
+  <div class="vprog"><span id="vlabel"></span><div class="bar"><i id="vbar"></i></div></div></div>
+
+<div class="card-full intro">
+  <div class="hero-logo"><img src="../../../assets/ftern-logo.png" alt=""></div>
+  <h2>An AI agent runs an FP&amp;A analysis</h2>
+  <p>Claude Code-style assistant · ftern MCP server · Charles River Home Furnishings' books</p>
+  <div class="chips"><span class="chip">Exact decimal money</span><span class="chip">Identity-checked</span><span class="chip">Locked budgets</span><span class="chip">Audited writes</span></div>
+  <p style="font-size:15px;color:var(--sky)">Scripted requests and narration · every tool call and result real</p>
+</div>
+<div class="card-full outro">
+  <div class="hero-logo"><img src="../../../assets/ftern-logo.png" alt=""></div>
+  <h2>ftern</h2>
+  <p>An open-source FP&amp;A engine for developers and AI agents</p>
+  <div class="mono">pip install ftern &nbsp;·&nbsp; cargo install ftern-cli</div>
+  <div class="mono">github.com/arsalanpardesi/ftern</div>
+  <p style="font-size:14px;color:var(--sky)">Apache-2.0 · Data: Charles River Home Furnishings (fictional) by Mauricio Codesso, CC BY-SA 4.0</p>
+</div>
+
+<main id="log"></main>
+<footer>__ATTRIBUTION__</footer>
+<div class="controls"><div class="in">
+  <button id="prev">←</button><button id="next" class="primary">Next →</button><button id="play">▶ Play</button><button id="all">Show all</button>
+  <div class="bar"><i id="pbar"></i></div><span class="progress" id="progress"></span>
+</div></div>
+
+<script>
+const DATA = __DATA__;
+const LOGO = "../../../assets/ftern-logo.png";
+const params = new URLSearchParams(location.search);
+const VIDEO = params.has("video");
+const log = document.getElementById("log");
+const items = [], turnOf = [];
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function md(s) {
+  return esc(s).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>")
+    .split(/\n\n+/).map(p => "<p>" + p + "</p>").join("");
+}
+const turnEls = [];
+DATA.turns.forEach((t, ti) => {
+  const turn = document.createElement("section"); turn.className = "turn";
+  turn.innerHTML = '<div class="turn-head"><span class="n">' + (ti + 1) + '</span>Request ' + (ti + 1) + ' of ' + DATA.turns.length + '</div>';
+  const u = document.createElement("div"); u.className = "row hidden";
+  u.innerHTML = '<div class="avatar you">You</div><div class="bubble user"><div class="who">You</div>' + md(t.user) + '</div>';
+  turn.appendChild(u); items.push(u); turnOf.push(ti);
+  t.steps.forEach(s => {
+    let el;
+    if (s.kind === "say") {
+      el = document.createElement("div"); el.className = "row hidden";
+      el.innerHTML = '<div class="avatar ai"><img src="' + LOGO + '" alt=""></div><div class="bubble"><div class="who">Assistant</div>' + md(s.text) + '</div>';
+    } else {
+      const ok = !(s.result && s.result.ok === false);
+      el = document.createElement("div"); el.className = "tool hidden" + (ok ? "" : " err");
+      const op = s.args.operator || s.args.action || (s.args.dry_run ? "dry run" : "");
+      const b = document.createElement("button");
+      b.innerHTML = '<span class="ticon">' + (ok ? "ƒ" : "!") + '</span><span><span class="tname">' + esc(s.tool) +
+        (op ? ' <span class="op">· ' + esc(op) + '</span>' : '') + '</span><br><span class="tbrief">' + esc(s.brief || "") + '</span></span>' +
+        '<span class="badge">' + (ok ? "ok" : esc((s.result.error || {}).code || "error")) + '</span>';
+      b.setAttribute("aria-expanded", "false");
+      b.onclick = () => { el.classList.toggle("open"); b.setAttribute("aria-expanded", el.classList.contains("open")); };
+      const body = document.createElement("div"); body.className = "tbody";
+      body.innerHTML = '<div class="label">Arguments</div><pre>' + esc(JSON.stringify(s.args, null, 1)) +
+        '</pre><div class="label">Reply</div><pre>' + esc(JSON.stringify(s.result, null, 1)) + '</pre>';
+      el.appendChild(b); el.appendChild(body);
+    }
+    turn.appendChild(el); items.push(el); turnOf.push(ti);
+  });
+  log.appendChild(turn); turnEls.push(turn);
+});
+document.getElementById("s-req").textContent = DATA.turns.length;
+document.getElementById("s-calls").textContent = DATA.meta.calls;
+
+let shown = 0, timer = null;
+function render(animate) {
+  items.forEach((el, i) => {
+    el.classList.toggle("hidden", i >= shown);
+    el.classList.toggle("just", !!animate && i === shown - 1);
+  });
+  // A request appears once its first item does.
+  turnEls.forEach((t, ti) => t.classList.toggle("hidden", !items.some((el, i) => i < shown && turnOf[i] === ti)));
+  const pct = items.length ? (shown / items.length) * 100 : 0;
+  document.getElementById("pbar").style.width = pct + "%";
+  document.getElementById("progress").textContent = shown + " / " + items.length + " · " + DATA.meta.calls + " real tool calls";
+  if (shown > 0 && !VIDEO) items[shown - 1].scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+function next() { if (shown < items.length) { shown++; render(true); } else stop(); }
+function prev() { if (shown > 0) { shown--; render(false); } }
+function stop() { clearInterval(timer); timer = null; document.getElementById("play").textContent = "▶ Play"; }
+document.getElementById("next").onclick = () => { stop(); next(); };
+document.getElementById("prev").onclick = () => { stop(); prev(); };
+document.getElementById("all").onclick = () => { stop(); shown = items.length; render(false); };
+document.getElementById("play").onclick = () => {
+  if (timer) return stop();
+  document.getElementById("play").textContent = "❚❚ Pause"; timer = setInterval(next, 1700);
+};
+document.getElementById("start").onclick = () => { stop(); if (!shown) shown = 1; render(true); document.getElementById("log").scrollIntoView({behavior: "smooth"}); };
+document.addEventListener("keydown", e => { if (e.key === "ArrowRight") { stop(); next(); } if (e.key === "ArrowLeft") { stop(); prev(); } });
+
+if (VIDEO) {
+  // ?video=1&step=N: 0 = title card, 1..items = the session, items+1 = closing card.
+  document.body.classList.add("video");
+  const step = parseInt(params.get("step") || "0", 10);
+  if (step <= 0) document.body.classList.add("intro");
+  else if (step > items.length) document.body.classList.add("outro");
+  else {
+    shown = step; render(false);
+    const cur = turnOf[step - 1];
+    turnEls.forEach((t, i) => t.classList.toggle("past", i !== cur));
+    document.getElementById("vlabel").textContent = "Request " + (cur + 1) + " of " + DATA.turns.length;
+    document.getElementById("vbar").style.width = (step / items.length * 100) + "%";
+    // Fit the newest step on screen: keep the request at the top, and drop this request's
+    // oldest steps until the newest one ends above the bottom edge. Runs after images load.
+    const fit = () => {
+      const last = items[step - 1];
+      const mine = items.map((el, i) => i).filter(i => i < step && turnOf[i] === cur);
+      for (const i of mine.slice(1, -1)) {
+        if (last.getBoundingClientRect().bottom <= window.innerHeight - 24) break;
+        items[i].classList.add("hidden");
+      }
+    };
+    if (document.readyState === "complete") fit(); else window.addEventListener("load", fit);
+  }
+} else {
+  shown = 1; render(false);
+}
+</script>
+</body>
+</html>
