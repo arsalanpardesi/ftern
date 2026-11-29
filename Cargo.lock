@@ -684,7 +684,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "ftern"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "duckdb",
  "ftern-engine",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ftern",
  "ftern-engine",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "ftern",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ftern-lang",
  "ftern-types",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-lang"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ftern-engine",
  "ftern-types",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-node"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ftern",
  "ftern-agent",
@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-ops"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ftern-engine",
  "ftern-lang",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-py"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ftern",
  "ftern-agent",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "duckdb",
  "ftern-engine",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-types"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ftern-engine",
  "ftern-lang",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "ftern-xlsx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "calamine",
  "ftern",
