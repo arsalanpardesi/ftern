@@ -7,6 +7,7 @@ anything.
 
 | Folder | What it covers |
 |---|---|
+| [`trial-balance/`](trial-balance/) | **The most complete example.** From a company's monthly trial balance to a full FP&A model in Python: install, adapt a template to the chart of accounts, load actuals (checked against the books to the cent), three statements, KPIs, an FY2026 budget, a Q1 reforecast, variance and price-volume-mix, an FY2027 quarterly budget, scenarios, audit and time travel. Plus an [interactive replay](trial-balance/agent-demo/) of an AI agent running the analysis over MCP. Data: CC BY-SA 4.0 ([details](trial-balance/data/README.md)). |
 | [`cli-tour/`](cli-tour/) | From Apple's FY2026 10-K to a three-statement plan, using the `ftern` CLI: load the trial balance, write a driver model, calibrate, forecast, scenarios, Excel, agents |
 | [`three-statement/`](three-statement/) | CloudForce, a SaaS company with US and EMEA books: 36-month trial balances, close, an FY27 multi-cloud forecast, subledgers, statements, exports. `run_all_features.py` checks every major feature (66 checks). |
 | [`revenue-recognition/`](revenue-recognition/) | ASC 606 / IFRS 15: multi-element software contracts, SSP allocation, recognition schedules posted to the ledger |
@@ -28,6 +29,7 @@ Then open a notebook in Jupyter, or rebuild it with its outputs from the reposit
 Each `make_notebook.py` runs every cell and writes the `.ipynb` with fresh outputs:
 
 ```sh
+.venv/bin/python notebooks/trial-balance/make_notebook.py     # needs Jupyter in .venv
 python3 notebooks/three-statement/make_notebook.py
 python3 notebooks/revenue-recognition/make_notebook.py
 python3 notebooks/price-volume-mix/make_notebook.py

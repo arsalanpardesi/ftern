@@ -1,0 +1,4 @@
+# Charles River KPIs: pure functions (they see only their arguments).
+fn margin_pct(revenue: money<C>, cost: money<C>) -> number = safe_div(revenue - cost, revenue, else: blank)
+fn share(part: money<C>, whole: money<C>) -> number = safe_div(part, whole, else: blank)
+fn per_unit(amount: money<C>, units: quantity<pc>) -> money<C>/pc = safe_div(amount, units, else: blank)
