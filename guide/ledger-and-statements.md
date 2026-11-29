@@ -44,9 +44,15 @@ ftern --ws plan.ftern post entries.json
 ftern --ws plan.ftern load-tb tb.csv --book mgmt      # columns: period,account,balance
 ```
 
-The loader turns period-end balances into one entry per period holding that
-period's activity. Afterwards `trial_balance_v1` reproduces the source trial
-balance exactly. An unbalanced trial balance is refused. Account maps, period
+Give balance-sheet accounts as cumulative balances and income-statement accounts
+year to date, before the close. The loader turns them into one entry per period
+holding that period's activity, and at each fiscal-year boundary posts a close
+entry, dated in the closed year's last period, that moves the year's profit to
+retained earnings. Afterwards `trial_balance_v1` reproduces the source trial
+balance exactly. An unbalanced trial balance is refused.
+
+`trial_balance_v1` also takes a `version`: for a plan version it shows actual
+balances before the plan starts, plus the plan's entries, as the statements do. Account maps, period
 status, rates, ownership and members are loaded through the `data` verb (see
 [agents](agents.md)).
 

@@ -1,0 +1,4 @@
+id = "ledger.trial_balance_close_dated"
+spec = "0.3"
+description = "A TB load dates each year-end close in the closed year's last period (spec 08 \u00a73)."
+model = "../../../models/ledger"

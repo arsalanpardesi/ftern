@@ -211,7 +211,7 @@ fn posting_rules() {
 fn tb_close_and_statements() {
     let mut l = ledger();
     seed(&mut l);
-    let tb = l.trial_balance("us_mgmt", Some("US"), None, 1, None, CcyMode::Functional).unwrap();
+    let tb = l.trial_balance("us_mgmt", Some("US"), None, 1, None, CcyMode::Functional, None).unwrap();
     assert!(tb.identity_ok);
     let sc = statements::Scope {
         book: "us_mgmt",
@@ -272,7 +272,7 @@ fn trial_balance_load_with_year_end() {
     ];
     let r = l.load_trial_balance("us_mgmt", &rows, "t", None).unwrap();
     assert_eq!(r.summary["entries"], SVal::Int(3));
-    let tb = l.trial_balance("us_mgmt", Some("US"), None, 12, None, CcyMode::Functional).unwrap();
+    let tb = l.trial_balance("us_mgmt", Some("US"), None, 12, None, CcyMode::Functional, None).unwrap();
     let cash = tb.rows.iter().find(|r| r[0] == SVal::from("1000")).unwrap();
     assert_eq!(cash[3], money(d("130"), "USD"));
     let unbalanced = vec![("2026-02".to_string(), "1000".to_string(), d("1"))];
@@ -592,6 +592,46 @@ fn close_period_multi_year_tb() {
         plan: None,
     };
     let bs = statements::balance_sheet(&l2, &statements::StatementDef::default_balance(), &sc, 11, &mut |_| Ok(None)).unwrap();
+    assert!(bs.identity_ok);
+}
+
+/// The loader dates a year-end close in the closed year's last period (spec 08 §3), so a
+/// plan version that starts on the next year's first period opens from closed balances:
+/// its scope (actual entries before the cut) contains the close.
+#[test]
+fn tb_load_dates_the_close_in_the_closed_year() {
+    let mut l = ledger();
+    let rows = vec![
+        ("2025-12".into(), "1000".into(), d("1500.00")),
+        ("2025-12".into(), "3000".into(), d("-1000.00")),
+        ("2025-12".into(), "4000".into(), d("-800.00")),
+        ("2025-12".into(), "5000".into(), d("300.00")),
+        ("2026-01".into(), "1000".into(), d("1900.00")),
+        ("2026-01".into(), "3000".into(), d("-1000.00")),
+        ("2026-01".into(), "3100".into(), d("-500.00")),
+        ("2026-01".into(), "4000".into(), d("-600.00")),
+        ("2026-01".into(), "5000".into(), d("200.00")),
+    ];
+    l.load_trial_balance("us_mgmt", &rows, "t", None).unwrap();
+    let close: Vec<&Entry> = l.entries.iter().filter(|e| e.entry_type == EntryType::Close).collect();
+    assert_eq!(close.len(), 1);
+    assert_eq!(close[0].period, "2025-12", "dated in FY25's last period");
+    assert!(close[0].description.contains("FY2025"), "{}", close[0].description);
+    let cut = l.period_idx("2026-01").unwrap();
+    let in_scope = l
+        .select("us_mgmt", None, 0, cut, None, Some(("Budget", cut)))
+        .filter(|e| e.entry_type == EntryType::Close)
+        .count();
+    assert_eq!(in_scope, 1, "a plan opening on 2026-01 sees FY25 closed");
+    // The balance sheet at the closed year's end still ties.
+    let sc = statements::Scope {
+        book: "us_mgmt",
+        entity: Some("US"),
+        as_recorded: None,
+        plan: None,
+    };
+    let at = l.period_idx("2025-12").unwrap();
+    let bs = statements::balance_sheet(&l, &statements::StatementDef::default_balance(), &sc, at, &mut |_| Ok(None)).unwrap();
     assert!(bs.identity_ok);
 }
 

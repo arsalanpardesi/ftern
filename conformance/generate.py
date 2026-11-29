@@ -279,6 +279,17 @@ case("ledger.trial_balance_load", "A TB load reproduces the TB; an unbalanced TB
     {"verb": "data", "args": {"kind": "trial_balance", "book": US, "rows": [{"period": "2026-02", "account": "1000", "balance": "1"}]}, "expect": {"ok": False, "code": "FTERN_UNBALANCED"}},
 ], model="ledger")
 
+# The FY2025 close is dated in FY2025's last period (spec 08 §3): December's trial balance
+# shows the year's revenue (100) closed into retained earnings 3100, a credit of 100.
+case("ledger.trial_balance_close_dated", "A TB load dates each year-end close in the closed year's last period (spec 08 §3).", [
+    {"verb": "data", "args": {"kind": "trial_balance", "book": US, "rows": [
+        {"period": "2025-12", "account": "1000", "balance": "100"}, {"period": "2025-12", "account": "4000", "balance": "-100"},
+        {"period": "2026-01", "account": "1000", "balance": "130"}, {"period": "2026-01", "account": "3100", "balance": "-100"}, {"period": "2026-01", "account": "4000", "balance": "-30"}]},
+     "expect": {"ok": True, "summary": {"rows": 3}}},
+    run("trial_balance_v1", {"book": US, "entity": "US", "period": "2025-12"}, ok=True,
+        at=[["/detail/first_page/1/0", "3100"], ["/detail/first_page/1/4", "100 USD"]]),
+], model="ledger")
+
 # ---------- currency and consolidation ----------
 rates = [
     {"base": "GBP", "quote": "USD", "type": "historical", "valid_from": "2020-01-01", "valid_to": "2030-01-01", "price": "1.20"},
@@ -339,6 +350,15 @@ ts += [
             ["/detail/first_page/6/0", "NetChangeInCash"], ["/detail/first_page/6/2", True],
             ["/detail/first_page/0/2", False]]),
     run("cash_forecast_v1", {"book": "mgmt", "from": "2026-04", "to": "2026-12", "version": "Fcst"}, ok=True, summary={"identity_ok": True}),
+    # A trial balance reads a plan version's scope when given one (spec 08 §4). Plan revenue,
+    # April to December: Core Σ(100 + 10i, i = 4..12) = 1620 seats × 10 = 16200, Pro
+    # 40 × 9 × 25 = 9000, so 4000 is credited 25200.00. Accounts with activity, by key: 1000,
+    # 1100, 1500, 1510, 2100, 3000, 4000 (row 6), 5000, 5100. Without a version, the trial
+    # balance is the actual ledger: the opening entry's 1000 and 3000 only.
+    run("trial_balance_v1", {"book": "mgmt", "period": "2026-12", "version": "Fcst"}, ok=True, summary={"identity_ok": True},
+        at=[["/detail/first_page/6/0", "4000"], ["/detail/first_page/6/4", "25200.00 USD"]]),
+    run("trial_balance_v1", {"book": "mgmt", "period": "2026-12"}, ok=True,
+        at=[["/detail/first_page/1/0", "3000"], ["/detail/first_page/1/4", "10000.00 USD"]]),
     # Each statement row says how it is shown (spec 10 §2): `amount` for a line in the book
     # currency, a metric's declared format (`metric EbitdaMargin ... format percent`, the sixth
     # line of the model's IncomeStatement), so a presentation layer never guesses from names.
