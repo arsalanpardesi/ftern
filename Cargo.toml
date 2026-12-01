@@ -29,7 +29,7 @@ publish = true
 
 [workspace.dependencies]
 # Pinned, vetted versions (spec 02 §8); every lock change passes the security gate.
-duckdb = { version = "=1.20000.2", features = ["bundled", "vscalar", "vscalar-arrow", "appender-arrow"] }
+duckdb = { version = "=1.20001.0", features = ["bundled", "vscalar", "vscalar-arrow", "appender-arrow"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.1"
 hex = "0.4.3"
