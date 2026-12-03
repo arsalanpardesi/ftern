@@ -10,6 +10,7 @@ import {
   QueryBatcher,
   buildPivotQuery,
   diffResultToTables,
+  extractEditsFromSelection,
   formatValueForExcel,
   isFormulaTrigger,
   numberToDecimalString,
@@ -280,4 +281,40 @@ test("diffResultToTables and reviewResultToTable shape Analyze tab outputs clean
   assert.equal(rev.clean, true);
   assert.equal(rev.checksPassed, 6);
   assert.equal(rev.rows[0][2], "balance_sheet_v1");
+});
+
+test("extractEditsFromSelection maps multi-cell ranges against _ftern_keys and skips blanks", () => {
+  const keyRows = [
+    ["Plan!R4C2", "Seats", "Fcst", JSON.stringify({ Product: "Core", "Time.fiscal_quarter": "FY26-Q1", Seats: "100" })],
+    ["Plan!R4C3", "Seats", "Fcst", JSON.stringify({ Product: "Core", "Time.fiscal_quarter": "FY26-Q2", Seats: "110" })],
+    ["Other!R4C2", "Seats", "Budget", JSON.stringify({ Product: "Core", Time: "2026-01" })],
+  ];
+  // Selection starts at R4C2 (0-based rowIndex=3, colIndex=1), 1x3 with blank in col 3
+  const edits = extractEditsFromSelection("Plan", 3, 1, [[125, "", 999]], keyRows);
+  assert.equal(edits.length, 1);
+  assert.deepEqual(edits[0], {
+    version: "Fcst",
+    input: "Seats",
+    cell: { Product: "Core", Time: "FY26-Q1" },
+    mode: "set",
+    value: "125",
+  });
+});
+
+test("PendingEditQueue.upsert deduplicates same-cell edits and preserves breakback via driver", async () => {
+  const sent = [];
+  const fakeFetch = async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return { json: async () => ({ ok: true, summary: { committed: false, changed_cells: 2, seq: 1 } }) };
+  };
+  const client = new FternClient("", fakeFetch);
+  const q = new PendingEditQueue();
+  q.upsert({ version: "Fcst", input: "Seats", cell: { Time: "2026-01", Product: "Core" }, value: "100", mode: "set" });
+  q.upsert({ version: "Fcst", input: "Seats", cell: { Product: "Core", Time: "2026-01" }, value: "120", mode: "set" });
+  q.upsert({ version: "Fcst", input: "Revenue", cell: { Time: "@FY26" }, value: "5000000", mode: "breakback", via: "SeatPrice" });
+  assert.equal(q.size(), 2);
+  await q.preview(client, "goal-seek");
+  assert.equal(sent[0].cells[0].value, "120");
+  assert.equal(sent[0].cells[1].mode, "breakback");
+  assert.equal(sent[0].cells[1].via, "SeatPrice");
 });

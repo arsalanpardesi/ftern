@@ -28,9 +28,9 @@ steps are in [`addin/README.md`](../addin/README.md).
 |---|---|
 | Statements | Historical and forecast Income Statement (P&L), Balance Sheet and Indirect Cash Flow in one click—or **Insert Full 3-Statement Board Pack** to build all three tabs plus the `_ftern_pack_stamp` provenance sheet together. Dates across columns, line items down rows, every identity verified. |
 | Pivot | Visual pivot builder over every model measure, metric and input with quick presets (`P&L`, `Breakdown`, `KPIs`), version comparison, period filters, optional `as_recorded` time travel, and Flat Excel Table export. |
-| Plan | Staged writeback (`set`, `spread`, `adjust`, `clear`): edit a cell on the grid and click **Stage Active Cell** (reads coordinates from `_ftern_keys` automatically), or enter coordinates manually. Supports **Hold Cell / Release Hold**, dry-run **Preview**, all-or-none **Commit**, and `FTERN_CONFLICT` **Refresh & Replay**. |
+| Plan | Staged writeback (`set`, `spread`, `adjust`, `breakback` goal-seek via a driver input, `clear`): edit one or many cells on the grid and click **Stage Selection**—or enable **Auto-stage in-place edits** to queue typed changes automatically via `_ftern_keys`. Supports **Hold Cell / Release Hold**, **Scenarios & Version Locking** (`create` / `lock`), dry-run **Preview**, atomic **Commit**, and `FTERN_CONFLICT` **Refresh & Replay**. |
 | Analyze | **1D/2D Sensitivity & Tornado** (`sensitivity_v1`, base cell highlighted), **Scenario & Time-Travel Diff** (`diff`: summary, measure impacts, changed inputs), and **Close & Plan Health Review** (`review_v1`: live pass/fail status in the pane plus a full `Close Review` sheet). |
-| Inspect | `Explain` formula lineage for the active cell, **Drill Down** across periods, **Refresh All & Stamp Pack**, and an Advanced Tern Query runner. |
+| Inspect | Interactive collapsible `Explain` formula lineage tree for the active cell, **Drill Down** across periods, 1-click **Quick Native Excel Chart** (`Column`, `Line`, `Bar`), **Refresh All & Stamp Pack**, and an Advanced Tern Query runner. |
 
 | Custom function | Returns |
 |---|---|
@@ -42,9 +42,13 @@ steps are in [`addin/README.md`](../addin/README.md).
 
 1. **Build the board pack:** Open the **Statements** tab, pick your book, forecast version and horizon (Annual or Quarterly), and click **Insert Full 3-Statement Board Pack**.
 2. **Slice and pivot:** Switch to **Pivot**, pick measures or a preset, choose Rows/Columns and optional **Compare To** version, and click **Insert Pivot Grid**.
-3. **Edit drivers safely:** Change an input cell in Excel, open **Plan**, click **Stage Active Cell** (and **Hold Cell** on any cell you want locked during top-down spreading), run **Preview** to inspect downstream impacts, then **Commit** with an audit reason.
+3. **Edit drivers & manage scenarios safely:** Toggle **Auto-stage in-place edits** (or select a block of edited cells and click **Stage Selection**) on **Plan**. Use **Hold Cell** to lock values during spreading, use `breakback` to goal-seek a target measure via a driver input, or create/lock scenarios under **Scenarios & Version Locking**. Run **Preview** to inspect downstream impacts, then **Commit** with an audit reason.
 4. **Stress-test and audit:** Open **Analyze** to insert a 2D **Sensitivity** matrix or **Tornado** ranking, run **Scenario Diff** (`Fcst` vs `Budget`, or against an `as_recorded` timestamp), and run **Close & Plan Health Review** to confirm every model check, audit hash and statement tie passes.
-5. **Trace and refresh:** Select any value cell and click **Explain Active Cell** on **Inspect** to see its formula tree and source document. After loading new actuals (from CSV/xlsx or `ftern connect sync`), click **Refresh All & Stamp Pack** to update every saved grid in the workbook.
+5. **Trace, chart and refresh:** Select any value cell and click **Explain Active Cell** on **Inspect** to browse its collapsible formula tree and source document. Click **Insert Chart** to add a native Excel chart bound to the active grid. After loading new actuals (from CSV/xlsx or `ftern connect sync`), click **Refresh All & Stamp Pack** to update every saved grid in the workbook.
+
+### Enterprise deployment (M365 Admin Center)
+
+For team-wide rollout without local `mkcert` certificates or manual sideloading, host `ftern serve --allow-remote --addin` behind a corporate TLS certificate, point `addin/manifest.xml` at that HTTPS origin, and upload it in **Microsoft 365 Admin Center → Settings → Integrated Apps** (see [`addin/README.md`](../addin/README.md) for step-by-step commands).
 
 ### Testing the add-in against live ERP sandboxes
 

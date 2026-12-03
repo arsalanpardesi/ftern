@@ -279,6 +279,27 @@ export class PendingEditQueue {
     add(edit) {
         this.edits.push(edit);
     }
+    /**
+     * Insert or replace an edit targeting the same (version, input, cell, mode) so
+     * repeated in-place edits on the same Excel cell stay compact and deterministic.
+     */
+    upsert(edit) {
+        const sig = (e) => JSON.stringify([
+            e.version,
+            e.input,
+            e.mode,
+            e.via ?? "",
+            Object.keys(e.cell).sort().map((k) => [k, e.cell[k]]),
+        ]);
+        const target = sig(edit);
+        const idx = this.edits.findIndex((e) => sig(e) === target);
+        if (idx >= 0) {
+            this.edits[idx] = edit;
+        }
+        else {
+            this.edits.push(edit);
+        }
+    }
     list() {
         return [...this.edits];
     }
@@ -553,4 +574,54 @@ export function reviewResultToTable(reply) {
         headers: ["Severity", "Category", "Item", "Status", "Detail"],
         rows: rawRows.map((r) => r.slice(0, 5).map((c) => String(c ?? ""))),
     };
+}
+/**
+ * Map a rectangular Excel range (from a multi-cell selection or an `onChanged` event)
+ * against `_ftern_keys` rows (`[sheet!RrCc, measure, version, coordsJson]`) into
+ * `PendingEdit[]`. Non-keyed cells and empty cells are skipped; numeric values use
+ * `numberToDecimalString` so exact decimals cross the boundary.
+ */
+export function extractEditsFromSelection(sheetName, startRowIndex, startColIndex, values, keyRows) {
+    const keyMap = new Map();
+    for (const row of keyRows) {
+        if (!row || row.length < 4 || !row[0])
+            continue;
+        try {
+            const parsed = JSON.parse(row[3] || "{}");
+            const cell = {};
+            for (const [k, v] of Object.entries(parsed)) {
+                if (k !== "version" && k !== row[1] && !String(v).includes(" ")) {
+                    cell[k.split(".")[0]] = String(v);
+                }
+            }
+            keyMap.set(String(row[0]), { measure: String(row[1]), version: String(row[2]), cell });
+        }
+        catch {
+            // Ignore malformed key rows
+        }
+    }
+    const out = [];
+    for (let r = 0; r < values.length; r++) {
+        const rowVals = values[r] ?? [];
+        for (let c = 0; c < rowVals.length; c++) {
+            const addr = `${sheetName}!R${startRowIndex + r + 1}C${startColIndex + c + 1}`;
+            const meta = keyMap.get(addr);
+            if (!meta)
+                continue;
+            const raw = rowVals[c];
+            if (raw === null || raw === undefined || raw === "")
+                continue;
+            const decStr = typeof raw === "number" ? numberToDecimalString(raw) : String(raw).trim();
+            if (!decStr)
+                continue;
+            out.push({
+                version: meta.version,
+                input: meta.measure,
+                cell: meta.cell,
+                mode: "set",
+                value: decStr,
+            });
+        }
+    }
+    return out;
 }

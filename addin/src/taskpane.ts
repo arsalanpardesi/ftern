@@ -14,6 +14,7 @@ import {
   StatementSpec,
   buildPivotQuery,
   diffResultToTables,
+  extractEditsFromSelection,
   formatValueForExcel,
   gridId,
   mergeKeyRows,
@@ -103,15 +104,55 @@ function populateSelect(id: string, items: Array<{ value: string; label: string 
   }
 }
 
-function renderExplainTree(node: any, indent = 0): string {
-  const pad = "  ".repeat(indent);
-  const formula = node.formula ? ` = ${node.formula}` : "";
-  const doc = node.source_document_id ? ` [doc:${node.source_document_id}]` : "";
-  let out = `${pad}${node.node}: ${node.value ?? "blank"}${formula}${doc}\n`;
-  for (const ch of node.children ?? []) {
-    out += renderExplainTree(ch, indent + 1);
+function buildExplainNode(node: any, depth = 0): HTMLElement {
+  const children = Array.isArray(node?.children) ? node.children : [];
+  const makeMeta = (parent: HTMLElement) => {
+    const nameEl = document.createElement("span");
+    nameEl.className = "tree-name";
+    nameEl.textContent = String(node?.node ?? "");
+    const valEl = document.createElement("span");
+    valEl.className = "tree-val";
+    valEl.textContent = String(node?.value ?? "blank");
+    parent.appendChild(nameEl);
+    parent.appendChild(valEl);
+    if (node?.formula) {
+      const fEl = document.createElement("span");
+      fEl.className = "tree-formula";
+      fEl.textContent = `= ${String(node.formula)}`;
+      parent.appendChild(fEl);
+    }
+    if (node?.source_document_id) {
+      const dEl = document.createElement("span");
+      dEl.className = "tree-doc";
+      dEl.textContent = `doc:${String(node.source_document_id)}`;
+      parent.appendChild(dEl);
+    }
+  };
+
+  if (children.length === 0) {
+    const leaf = document.createElement("div");
+    leaf.className = "tree-node tree-leaf";
+    makeMeta(leaf);
+    return leaf;
   }
-  return out;
+
+  const det = document.createElement("details");
+  det.className = "tree-node";
+  if (depth < 2) det.open = true;
+  const sum = document.createElement("summary");
+  sum.className = "tree-summary";
+  makeMeta(sum);
+  det.appendChild(sum);
+  for (const ch of children) {
+    det.appendChild(buildExplainNode(ch, depth + 1));
+  }
+  return det;
+}
+
+function renderExplainTreeDom(container: HTMLElement, node: any): void {
+  container.replaceChildren();
+  if (!node) return;
+  container.appendChild(buildExplainNode(node, 0));
 }
 
 function renderFieldList(filter = ""): void {
@@ -601,7 +642,10 @@ async function refreshStatus(): Promise<void> {
     badge.textContent = serverReadOnly ? "Read-Only" : "Connected";
     badge.className = serverReadOnly ? "badge ro" : "badge ok";
     el("readonly-banner").classList.toggle("hidden", !serverReadOnly);
-    (el("btn-commit-batch") as HTMLButtonElement).disabled = serverReadOnly;
+    for (const id of ["btn-commit-batch", "btn-hold-cell", "btn-release-hold", "btn-ver-create", "btn-ver-lock"]) {
+      const btn = document.getElementById(id) as HTMLButtonElement | null;
+      if (btn) btn.disabled = serverReadOnly;
+    }
 
     const books = ((orient.books as string[]) ?? ["mgmt"]).map((b) => ({ value: b, label: b }));
     populateSelect("stmt-book", books);
@@ -628,6 +672,14 @@ async function refreshStatus(): Promise<void> {
     populateSelect("diff-right", verOpts);
     populateSelect("rev-version", fcstOpts.length ? fcstOpts : verOpts);
     populateSelect("rev-compare", [{ value: "", label: "None" }, ...verOpts]);
+    populateSelect("ver-new-parent", [{ value: "", label: "None (root)" }, ...verOpts]);
+    const unlockedOpts = versionsRaw
+      .filter((v) => typeof v === "string" || !v.locked)
+      .map((v) => {
+        const name = typeof v === "string" ? v : v.name;
+        return { value: name, label: name };
+      });
+    populateSelect("ver-lock-name", unlockedOpts.length ? unlockedOpts : verOpts);
     for (const id of ["stmt-version", "pivot-version", "write-version"]) {
       if (verOpts.some((v) => v.value === "Fcst")) (el(id) as HTMLSelectElement).value = "Fcst";
     }
@@ -635,9 +687,11 @@ async function refreshStatus(): Promise<void> {
     allNodes = ((orient.nodes as OrientNode[]) ?? []);
     const inputOpts = allNodes.filter((n) => n.kind === "input").map((n) => ({ value: n.name, label: `${n.name} ${n.over}` }));
     populateSelect("write-input", inputOpts);
+    populateSelect("write-via", inputOpts);
     const measOpts = allNodes
       .filter((n) => n.kind === "measure")
       .map((n) => ({ value: n.name, label: n.name }));
+    populateSelect("write-target", measOpts.length ? measOpts : inputOpts);
     populateSelect("sens-measure", measOpts.length ? measOpts : inputOpts);
     populateSelect("sens-driver1", inputOpts);
     populateSelect("sens-driver2", [{ value: "", label: "None (1D)" }, ...inputOpts]);
@@ -790,16 +844,30 @@ function wireEvents(): void {
 
   // Tab 3: Plan Writeback
   const updatePendingUi = () => setText("pending-summary", `${queue.size()} pending edit(s)`);
+  const syncWriteModeUi = () => {
+    const isBreakback = (el("write-mode") as HTMLSelectElement).value === "breakback";
+    el("write-input-wrap").classList.toggle("hidden", isBreakback);
+    el("write-target-wrap").classList.toggle("hidden", !isBreakback);
+    el("write-via-wrap").classList.toggle("hidden", !isBreakback);
+  };
+  el("write-mode").addEventListener("change", syncWriteModeUi);
+  syncWriteModeUi();
+
   el("btn-stage-edit").addEventListener("click", () => {
     try {
       const version = (el("write-version") as HTMLSelectElement).value;
-      const input = (el("write-input") as HTMLSelectElement).value;
       const mode = (el("write-mode") as HTMLSelectElement).value as any;
+      const input = mode === "breakback"
+        ? (el("write-target") as HTMLSelectElement).value
+        : (el("write-input") as HTMLSelectElement).value;
       const cell = parseCoords((el("write-cell") as HTMLInputElement).value);
       const rawVal = (el("write-value") as HTMLInputElement).value;
       const edit: any = { version, input, cell, mode };
+      if (mode === "breakback") {
+        edit.via = (el("write-via") as HTMLSelectElement).value;
+      }
       if (mode !== "clear") edit.value = numberToDecimalString(rawVal);
-      queue.add(edit);
+      queue.upsert(edit);
       updatePendingUi();
       showError(null);
     } catch (err) {
@@ -840,34 +908,153 @@ function wireEvents(): void {
   });
   el("btn-stage-active").addEventListener("click", async () => {
     try {
-      const activeKey = await lookupActiveCellKey();
-      if (!activeKey) {
-        showError("Select an edited cell inside an ftern grid first.");
+      if (typeof Excel === "undefined" || !Excel.run) {
+        showError("Excel runtime is required to stage worksheet cells.");
         return;
       }
-      let rawVal: unknown = "";
-      if (typeof Excel !== "undefined" && Excel.run) {
-        rawVal = await Excel.run(async (ctx: any) => {
-          const rng = ctx.workbook.getSelectedRange();
-          rng.load("values");
-          await ctx.sync();
-          return rng.values?.[0]?.[0];
-        });
-      }
-      const decStr = typeof rawVal === "number" ? numberToDecimalString(rawVal) : String(rawVal ?? "").trim();
-      if (!decStr) {
-        showError("Active cell is empty; enter a number before staging.");
-        return;
-      }
-      queue.add({
-        version: activeKey.version,
-        input: activeKey.measure,
-        cell: activeKey.cell,
-        mode: "set",
-        value: decStr,
+      const edits = await Excel.run(async (ctx: any) => {
+        const sheet = ctx.workbook.worksheets.getActiveWorksheet();
+        const sel = ctx.workbook.getSelectedRange();
+        sheet.load("name");
+        sel.load(["rowIndex", "columnIndex", "values"]);
+        const keysSheet = ctx.workbook.worksheets.getItemOrNullObject("_ftern_keys");
+        await ctx.sync();
+        if (keysSheet.isNullObject) return [];
+        const used = keysSheet.getUsedRangeOrNullObject();
+        await ctx.sync();
+        if (used.isNullObject) return [];
+        used.load("values");
+        await ctx.sync();
+        return extractEditsFromSelection(
+          sheet.name,
+          sel.rowIndex,
+          sel.columnIndex,
+          sel.values as unknown[][],
+          used.values as string[][],
+        );
       });
+      if (edits.length === 0) {
+        showError("No keyed numeric cells found in the current selection.");
+        return;
+      }
+      for (const e of edits) queue.upsert(e);
       updatePendingUi();
-      showOk(`Staged ${activeKey.measure} = ${decStr} (${activeKey.version}).`);
+      showOk(`Staged ${edits.length} cell edit(s) from selection.`);
+    } catch (err) {
+      showError(String(err));
+    }
+  });
+
+  let autoStageHandler: any = null;
+  let autoStageSheetName: string | null = null;
+  const detachAutoStage = async () => {
+    if (!autoStageHandler || typeof Excel === "undefined" || !Excel.run) return;
+    try {
+      await Excel.run(async (ctx: any) => {
+        autoStageHandler.remove();
+        await ctx.sync();
+      });
+    } catch {
+      // ignore if worksheet was closed
+    }
+    autoStageHandler = null;
+    autoStageSheetName = null;
+  };
+  el("chk-auto-stage").addEventListener("change", async () => {
+    const enabled = (el("chk-auto-stage") as HTMLInputElement).checked;
+    if (!enabled) {
+      await detachAutoStage();
+      showOk("Auto-staging disabled.");
+      return;
+    }
+    if (typeof Excel === "undefined" || !Excel.run) {
+      (el("chk-auto-stage") as HTMLInputElement).checked = false;
+      showError("Excel runtime is required for live auto-staging.");
+      return;
+    }
+    try {
+      await detachAutoStage();
+      await Excel.run(async (ctx: any) => {
+        const sheet = ctx.workbook.worksheets.getActiveWorksheet();
+        sheet.load("name");
+        await ctx.sync();
+        autoStageSheetName = sheet.name;
+        autoStageHandler = sheet.onChanged.add(async (event: any) => {
+          if (event.source !== "Local") return;
+          try {
+            const edits = await Excel.run(async (ictx: any) => {
+              const ws = ictx.workbook.worksheets.getItem(autoStageSheetName);
+              const rng = ws.getRange(event.address);
+              rng.load(["rowIndex", "columnIndex", "values"]);
+              const ks = ictx.workbook.worksheets.getItemOrNullObject("_ftern_keys");
+              await ictx.sync();
+              if (ks.isNullObject) return [];
+              const used = ks.getUsedRangeOrNullObject();
+              await ictx.sync();
+              if (used.isNullObject) return [];
+              used.load("values");
+              await ictx.sync();
+              return extractEditsFromSelection(
+                autoStageSheetName!,
+                rng.rowIndex,
+                rng.columnIndex,
+                rng.values as unknown[][],
+                used.values as string[][],
+              );
+            });
+            if (edits.length > 0) {
+              for (const e of edits) queue.upsert(e);
+              updatePendingUi();
+              showOk(`Auto-staged ${edits.length} edit(s) (${queue.size()} pending).`);
+            }
+          } catch {
+            // ignore transient edit errors
+          }
+        });
+        await ctx.sync();
+      });
+      showOk(`Auto-staging active on "${autoStageSheetName}". Type directly into keyed grid cells.`);
+    } catch (err) {
+      (el("chk-auto-stage") as HTMLInputElement).checked = false;
+      showError(String(err));
+    }
+  });
+
+  el("btn-ver-create").addEventListener("click", async () => {
+    try {
+      const name = (el("ver-new-name") as HTMLInputElement).value.trim();
+      if (!name) {
+        showError("Enter a scenario/version name (e.g. Downside).");
+        return;
+      }
+      const kind = (el("ver-new-kind") as HTMLSelectElement).value;
+      const parent = (el("ver-new-parent") as HTMLSelectElement).value || undefined;
+      const args: Record<string, unknown> = { action: "create", name, kind };
+      if (parent) args.parent = parent;
+      const r = await client.call("version", args);
+      if (!r.ok) {
+        showError(`${r.error?.code}: ${r.error?.message}`);
+        return;
+      }
+      (el("ver-new-name") as HTMLInputElement).value = "";
+      await refreshStatus();
+      showOk(`Created ${kind} version "${name}"${parent ? ` inheriting from ${parent}` : ""}.`);
+    } catch (err) {
+      showError(String(err));
+    }
+  });
+
+  el("btn-ver-lock").addEventListener("click", async () => {
+    try {
+      const name = (el("ver-lock-name") as HTMLSelectElement).value;
+      if (!name) return;
+      const r = await client.call("version", { action: "lock", name });
+      if (!r.ok) {
+        showError(`${r.error?.code}: ${r.error?.message}`);
+        return;
+      }
+      await refreshStatus();
+      showOk(`Locked version "${name}".`);
     } catch (err) {
       showError(String(err));
     }
@@ -1034,8 +1221,9 @@ function wireEvents(): void {
   el("btn-run-review").addEventListener("click", () => { void executeReview(false); });
   el("btn-insert-review").addEventListener("click", () => { void executeReview(true); });
 
-  // Tab 4: Inspect & Pack
+  // Tab 5: Inspect, Explain, Charts & Pack
   el("btn-explain").addEventListener("click", async () => {
+    const container = el("explain-tree");
     try {
       const activeKey = await lookupActiveCellKey();
       const version = activeKey?.version || (el("write-version") as HTMLSelectElement).value;
@@ -1043,10 +1231,57 @@ function wireEvents(): void {
       const cell = activeKey?.cell && Object.keys(activeKey.cell).length > 0
         ? activeKey.cell
         : parseCoords((el("write-cell") as HTMLInputElement).value);
-      const r = await client.explain(measure, version, cell, 2);
-      setText("explain-output", r.ok ? renderExplainTree(r.tree) : `${r.error?.code}: ${r.error?.message}`);
+      const r = await client.explain(measure, version, cell, 3);
+      if (r.ok && r.tree) {
+        renderExplainTreeDom(container, r.tree);
+        showError(null);
+      } else {
+        container.replaceChildren();
+        showError(`${r.error?.code ?? "FTERN_ERR"}: ${r.error?.message ?? "Explain failed"}`);
+      }
     } catch (err) {
-      setText("explain-output", String(err));
+      container.replaceChildren();
+      showError(String(err));
+    }
+  });
+
+  el("btn-insert-chart").addEventListener("click", async () => {
+    try {
+      if (typeof Excel === "undefined" || !Excel.run) {
+        showError("Excel runtime is required to insert charts.");
+        return;
+      }
+      const chartType = (el("chart-type") as HTMLSelectElement).value;
+      const customTitle = (el("chart-title") as HTMLInputElement).value.trim();
+      await Excel.run(async (ctx: any) => {
+        const sheet = ctx.workbook.worksheets.getActiveWorksheet();
+        const sel = ctx.workbook.getSelectedRange();
+        const used = sheet.getUsedRangeOrNullObject();
+        sheet.load("name");
+        sel.load(["rowCount", "columnCount"]);
+        await ctx.sync();
+        let dataRange = sel;
+        if (sel.rowCount <= 1 && sel.columnCount <= 1) {
+          if (used.isNullObject) throw new Error("No data range on active sheet to chart.");
+          used.load(["rowCount", "columnCount"]);
+          await ctx.sync();
+          // Skip title/subtitle (rows 0-1) and footnote (last row) on standard ftern sheets.
+          const startRow = used.rowCount > 4 ? 2 : 0;
+          const rows = Math.max(2, used.rowCount - startRow - (used.rowCount > 4 ? 1 : 0));
+          dataRange = sheet.getRangeByIndexes(startRow, 0, rows, used.columnCount);
+        }
+        const chart = sheet.charts.add(chartType, dataRange, Excel.ChartSeriesBy.auto);
+        chart.title.text = customTitle || `${sheet.name} — ftern`;
+        chart.legend.position = Excel.ChartLegendPosition.bottom;
+        chart.width = 480;
+        chart.height = 280;
+        chart.top = 20;
+        chart.left = 480;
+        await ctx.sync();
+      });
+      showOk(`Inserted ${chartType} chart.`);
+    } catch (err) {
+      showError(String(err));
     }
   });
   el("btn-drill").addEventListener("click", async () => {
