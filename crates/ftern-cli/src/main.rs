@@ -158,6 +158,22 @@ enum Cmd {
         #[arg(long, default_value_t = 2)]
         depth: u32,
     },
+    /// Compare two versions or two as_recorded instants: changed inputs, formulas and measure impacts.
+    Diff {
+        /// Left version name (delta = left - right).
+        left: String,
+        /// Right version name (omit when comparing the same version across two as_recorded instants).
+        right: Option<String>,
+        /// Optional UTC ISO-8601 instant for the left side.
+        #[arg(long)]
+        as_recorded_left: Option<String>,
+        /// Optional UTC ISO-8601 instant for the right side.
+        #[arg(long)]
+        as_recorded_right: Option<String>,
+        /// Maximum rows per section.
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
     /// One guarded read-only SELECT.
     Sql { sql: String },
     /// Recompute the audit chain and row hashes.
@@ -868,6 +884,28 @@ fn main() -> ExitCode {
                     .collect();
                 print_reply(
                     &a.call("explain", &json!({"measure": measure, "cell": cell, "version": version, "depth": depth})),
+                    true,
+                )
+            }
+            Cmd::Diff {
+                left,
+                right,
+                as_recorded_left,
+                as_recorded_right,
+                limit,
+            } => {
+                let mut a = open(&cli)?;
+                print_reply(
+                    &a.call(
+                        "diff",
+                        &json!({
+                            "left": left,
+                            "right": right,
+                            "as_recorded_left": as_recorded_left,
+                            "as_recorded_right": as_recorded_right,
+                            "limit": limit,
+                        }),
+                    ),
                     true,
                 )
             }

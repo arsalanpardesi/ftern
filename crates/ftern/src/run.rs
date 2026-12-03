@@ -83,6 +83,16 @@ pub const OPERATORS: &[(&str, &str, &str)] = &[
         r#"{"opening":"100","steps":[["a","10"]],"currency":"USD"}"#,
     ),
     (
+        "sensitivity_v1",
+        "grid: base + delta = value; tornado: swing = |high - low|",
+        r#"{"measure":"Revenue","version":"Budget","drivers":[{"input":"SeatPrice","mode":"adjust","values":["-10%","0%","10%"]}]}"#,
+    ),
+    (
+        "review_v1",
+        "close & plan health pack: checks, audit chain, three-statement ties, and material variances",
+        r#"{"book":"mgmt","from":"2026-01","to":"2026-12","version":"Budget"}"#,
+    ),
+    (
         "allocate_v1",
         "Σ parts = pool (largest remainder)",
         r#"{"pool":"100.00","targets":{"a":"1","b":"2"},"currency":"USD"}"#,
@@ -383,6 +393,50 @@ impl Workspace {
                 }
                 ftern_ops::planning::waterfall(d(a, "opening")?, &steps, d_opt(a, "close")?, so(a, "currency").unwrap_or(""))?
             }
+            "sensitivity_v1" => {
+                let e = self.engine()?;
+                let measure = s(a, "measure")?;
+                let version = so(a, "version")
+                    .map(String::from)
+                    .or_else(|| e.default_version())
+                    .ok_or_else(|| Error::new(Code::Name, "no version specified"))?;
+                let kind = so(a, "kind").unwrap_or("grid");
+                let filter = map_ss(a, "filter");
+                let mut drivers = Vec::new();
+                for item in a.get("drivers").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    let input = item
+                        .get("input")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| Error::new(Code::Type, "each sensitivity driver requires an \"input\" string"))?
+                        .to_string();
+                    let mode = item.get("mode").and_then(|v| v.as_str()).unwrap_or("adjust").to_string();
+                    let cell = map_ss(&item, "cell");
+                    let values: Vec<String> = if let Some(arr) = item.get("values").and_then(|v| v.as_array()) {
+                        arr.iter()
+                            .map(|v| match v {
+                                J::String(s) => Ok(s.clone()),
+                                J::Number(n) if n.is_i64() => Ok(n.to_string()),
+                                _ => Err(Error::new(Code::Type, "sensitivity values must be exact strings (e.g. \"-10%\", \"100.00\")")),
+                            })
+                            .collect::<Result<_>>()?
+                    } else if let (Some(lo), Some(hi)) = (item.get("low").and_then(|v| v.as_str()), item.get("high").and_then(|v| v.as_str())) {
+                        vec![lo.to_string(), hi.to_string()]
+                    } else {
+                        vec![]
+                    };
+                    drivers.push(ftern_ops::planning::SensitivityDriver { input, cell, mode, values });
+                }
+                ftern_ops::planning::sensitivity(e, measure, &version, &filter, kind, &drivers)?
+            }
+            "review_v1" => {
+                let book = so(a, "book").unwrap_or("mgmt");
+                let from = s(a, "from")?;
+                let to = s(a, "to")?;
+                let version = so(a, "version");
+                let compare = so(a, "compare");
+                let materiality = d_opt(a, "materiality")?;
+                self.review_pack(book, from, to, version, compare, materiality)?
+            }
             "allocate_v1" => {
                 let targets: Vec<(String, Dec)> = a
                     .get("targets")
@@ -633,6 +687,182 @@ impl Workspace {
             Ok(())
         })?;
         Ok(run_id)
+    }
+
+    /// Close & plan review health pack (`review_v1`): runs model checks, audit chain
+    /// verification, trial balance, income statement, balance sheet, strict indirect cash
+    /// flow, and optional material variance flags into one prioritized exception table.
+    fn review_pack(&mut self, book: &str, from: &str, to: &str, version: Option<&str>, compare: Option<&str>, materiality: Option<Dec>) -> Result<RunResult> {
+        let mut r = RunResult::new("review", &["severity", "category", "item", "status", "detail"])
+            .arg("book", book)
+            .arg("from", from)
+            .arg("to", to);
+        if let Some(v) = version {
+            r = r.arg("version", v);
+        }
+
+        let mut errors = 0i64;
+        let mut warnings = 0i64;
+        let mut material_variances = 0i64;
+        let mut passed = 0i64;
+        let mut total = 0i64;
+
+        // 1. Model evaluation & `check` assertions
+        if let Ok(e) = self.engine() {
+            let v_check = version.map(String::from).or_else(|| e.default_version());
+            if let Some(v) = v_check {
+                total += 1;
+                match self.recalc(std::slice::from_ref(&v)) {
+                    Ok(rep) => {
+                        passed += 1;
+                        r.row(vec![
+                            "ok".into(),
+                            "model".into(),
+                            format!("recalc({v})").into(),
+                            "pass".into(),
+                            format!("{} cells evaluated", rep.cells).into(),
+                        ]);
+                        for chk in rep.checks {
+                            total += 1;
+                            if chk.failed.is_empty() {
+                                passed += 1;
+                            } else {
+                                let sev = if chk.warn {
+                                    warnings += 1;
+                                    "warn"
+                                } else {
+                                    errors += 1;
+                                    "error"
+                                };
+                                r.row(vec![
+                                    sev.into(),
+                                    "check".into(),
+                                    chk.name.into(),
+                                    "fail".into(),
+                                    format!("{} failing cell(s)", chk.failed.len()).into(),
+                                ]);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        errors += 1;
+                        r.row(vec![
+                            "error".into(),
+                            "model".into(),
+                            format!("recalc({v})").into(),
+                            "fail".into(),
+                            format!("{}: {}", e.code, e.message).into(),
+                        ]);
+                    }
+                }
+            }
+        }
+
+        // 2. Audit chain integrity
+        total += 1;
+        match self.verify() {
+            Ok(n) => {
+                passed += 1;
+                r.row(vec![
+                    "ok".into(),
+                    "audit".into(),
+                    "hash_chain".into(),
+                    "pass".into(),
+                    format!("{n} events verified").into(),
+                ]);
+            }
+            Err(e) => {
+                errors += 1;
+                r.row(vec![
+                    "error".into(),
+                    "audit".into(),
+                    "hash_chain".into(),
+                    "fail".into(),
+                    format!("{}: {}", e.code, e.message).into(),
+                ]);
+            }
+        }
+
+        // 3. Statement & ledger tie-outs
+        let mut check_op = |ws: &mut Workspace, label: &str, op: &str, args: J| {
+            total += 1;
+            match ws.run(op, &args) {
+                Ok((_, res)) if res.identity_ok && res.status == ftern_ops::Status::Ok => {
+                    passed += 1;
+                    r.row(vec!["ok".into(), "statement".into(), label.into(), "pass".into(), "identity_ok".into()]);
+                }
+                Ok((_, res)) => {
+                    errors += 1;
+                    r.row(vec![
+                        "error".into(),
+                        "statement".into(),
+                        label.into(),
+                        res.status.as_str().into(),
+                        format!("identity_ok={}", res.identity_ok).into(),
+                    ]);
+                }
+                Err(e) => {
+                    errors += 1;
+                    r.row(vec![
+                        "error".into(),
+                        "statement".into(),
+                        label.into(),
+                        "fail".into(),
+                        format!("{}: {}", e.code, e.message).into(),
+                    ]);
+                }
+            }
+        };
+
+        let mut tb_args = json!({"book": book, "period": to});
+        let mut is_args = json!({"book": book, "from": from, "to": to});
+        let mut bs_args = json!({"book": book, "period": to});
+        let mut cf_args = json!({"book": book, "from": from, "to": to, "strict": true});
+        if let Some(v) = version {
+            tb_args["version"] = json!(v);
+            is_args["version"] = json!(v);
+            bs_args["version"] = json!(v);
+            cf_args["version"] = json!(v);
+        }
+        check_op(self, "trial_balance_v1", "trial_balance_v1", tb_args);
+        check_op(self, "income_statement_v1", "income_statement_v1", is_args);
+        check_op(self, "balance_sheet_v1", "balance_sheet_v1", bs_args);
+        check_op(self, "cash_flow_indirect_v1", "cash_flow_indirect_v1", cf_args);
+
+        // 4. Optional material variance flags
+        if let (Some(left), Some(right), Some(thresh)) = (version, compare, materiality)
+            && let Ok(d) = self.diff(left, Some(right), None, None, 200)
+            && let Some(impacts) = d.get("measure_impacts").and_then(|v| v.as_array())
+        {
+            for imp in impacts {
+                let m = imp.get("measure").and_then(|v| v.as_str()).unwrap_or("");
+                let delta_s = imp.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+                let head = delta_s.split_whitespace().next().unwrap_or("");
+                if let Ok(dv) = Dec::parse(head)
+                    && dv.abs() >= thresh
+                {
+                    material_variances += 1;
+                    r.row(vec![
+                        "info".into(),
+                        "variance".into(),
+                        m.into(),
+                        "material".into(),
+                        format!("{left} vs {right}: delta {delta_s}").into(),
+                    ]);
+                }
+            }
+        }
+
+        let clean = errors == 0;
+        r.identity_ok = clean;
+        r.status = if clean { ftern_ops::Status::Ok } else { ftern_ops::Status::Break };
+        r.set("clean", clean);
+        r.set("errors", errors);
+        r.set("warnings", warnings);
+        r.set("material_variances", material_variances);
+        r.set("checks_passed", passed);
+        r.set("checks_total", total);
+        Ok(r)
     }
 
     /// Detail rows of a stored run, paged.

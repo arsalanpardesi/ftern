@@ -48,7 +48,7 @@ fn the_operator_enum_is_the_registry() {
         .collect();
     let registry: Vec<&str> = OPERATORS.iter().map(|o| o.0).collect();
     assert_eq!(listed, registry);
-    assert_eq!(listed.len(), 27);
+    assert_eq!(listed.len(), 29);
 }
 
 #[test]

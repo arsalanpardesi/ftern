@@ -32,6 +32,11 @@ pub const VERBS: &[(&str, &str, bool)] = &[
     ("members", "Search a dimension's members (paged).", false),
     ("query", "Run a Tern query; summary plus a first page of rows.", false),
     ("explain", "Cell lineage tree with formulas and contributions.", false),
+    (
+        "diff",
+        "Compare two versions or two as_recorded instants: changed inputs, formulas and measure impacts.",
+        false,
+    ),
     ("run", "Run an operator by name with arguments.", true),
     ("detail", "Page through a run's detail rows.", false),
     ("lineage", "Lineage rows of a run.", false),
@@ -240,6 +245,14 @@ impl Agent {
                 let version = so(a, "version").map(String::from).or_else(|| e.default_version()).unwrap_or_default();
                 let x = e.explain(s(a, "measure")?, &version, &map_ss(a, "cell"), depth, maxc)?;
                 Ok(json!({"summary": {"value": e.node_value_text(&x.node, &x.cell, &x.value), "version": version}, "tree": explain_json(&x, e)}))
+            }
+            "diff" => {
+                let left = s(a, "left")?;
+                let right = so(a, "right");
+                let ar_left = so(a, "as_recorded_left");
+                let ar_right = so(a, "as_recorded_right");
+                let limit = uint_arg(a, "limit")?.unwrap_or(100) as usize;
+                self.ws.diff(left, right, ar_left, ar_right, limit)
             }
             "run" => {
                 let op = s(a, "operator")?;

@@ -39,6 +39,8 @@ ftern --ws plan.ftern run balance_sheet_v1 --args '{"book": "mgmt", "period": "2
 | `variance_explain_v1` | Σ contributions = total variance | `{"measure": "Revenue", "left": "Fcst06", "right": "Budget26", "dim": "Product"}` |
 | `pvm_v1` | volume + rate + cross = total | `{"volume": "Units", "rate": "Price", "left": "Actual", "right": "Budget26", "mix": "Product"}` |
 | `waterfall_v1` | opening + steps = close | `{"opening": "100", "steps": [["a", "10"]], "currency": "USD"}` |
+| `sensitivity_v1` | grid: base + delta = value; tornado: swing = \|high − low\| | `{"measure": "Revenue", "version": "Budget", "drivers": [{"input": "SeatPrice", "mode": "adjust", "values": ["-10%", "0%", "10%"]}]}` |
+| `review_v1` | close & plan health pack: checks, audit chain, three-statement ties, and material variances | `{"book": "mgmt", "from": "2026-01", "to": "2026-12", "version": "Budget"}` |
 | `rolling_forecast_v1` | horizon total = actual part + forecast part | `{"measure": "Revenue", "actual": "Actual", "forecast": "Fcst06"}` |
 
 ## Allocation
