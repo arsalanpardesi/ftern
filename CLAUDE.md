@@ -57,6 +57,10 @@ Rules for every change. They are not optional:
 - **Do not weaken a test to make it pass.** If a conformance case or an
   identity test fails, the code is wrong until shown otherwise. Never change
   an expected value in `conformance/corpus` to match output.
+- **Do not trigger GitHub Actions rebuilds on each push.** Keep `.github/workflows/`
+  off `push`/`pull_request` triggers and do not dispatch CI runs per push. Run
+  the test, lint, and security gates locally; CI rebuilds are triggered
+  periodically or manually when the maintainer is ready.
 
 ## Finance invariants (spec 01 §3)
 

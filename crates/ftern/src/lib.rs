@@ -2,14 +2,17 @@
 //! [`Workspace`] opens a `.ftern` file, loads a Tern model, writes inputs, posts journals,
 //! runs operators and answers queries.
 
+pub mod arrow_io;
 pub mod functions;
 pub mod json;
 pub mod run;
 pub mod templates;
 pub mod workspace;
 
+pub use arrow_io::ArrowMoneyMode;
 pub use ftern_engine::{CalcBackend, Engine, SpreadBy, Val, WriteMode, WriteOutcome, WriteReq};
 pub use ftern_ops::{Entry, Line, RunResult};
+pub use ftern_store::arrow;
 pub use ftern_types::{Code, Dec, Error, Result, SPEC_VERSION};
 pub use run::OPERATORS;
 pub use workspace::{Workspace, entry_from_json};

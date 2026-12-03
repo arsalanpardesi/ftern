@@ -142,26 +142,27 @@ fn no_verb_sets_the_calc_backend() {
     ws.load_model(vec![("model.tern".into(), MODEL.into())]).unwrap();
     let mut agent = Agent::new(ws, false);
     let evil = json!({
-        "calc_backend": "auto", "pushdown_min_rows": 0, "key": "calc_backend", "value": "auto",
-        "settings": {"calc_backend": "auto"}, "kind": "settings", "name": "calc_backend",
+        "calc_backend": "native", "pushdown_min_rows": 0, "key": "calc_backend", "value": "native",
+        "settings": {"calc_backend": "native"}, "kind": "settings", "name": "calc_backend",
     });
     for (verb, _, _) in ftern_agent::VERBS {
         let _ = agent.call(verb, &evil);
     }
     // A model cannot set it either: it is not a pack setting.
-    let src = format!("{MODEL}set calc_backend = \"auto\"\n");
+    let src = format!("{MODEL}set calc_backend = \"native\"\n");
     let r = agent.call("model_check", &json!({"files": [{"path": "model.tern", "content": src}]}));
     assert_eq!(r.pointer("/scratch/error/code"), Some(&json!("FTERN_POLICY")), "{r}");
     let r = agent.call("model_apply", &json!({"files": [{"path": "model.tern", "content": src}]}));
     assert_eq!(r["ok"], json!(false), "{r}");
-    assert_eq!(agent.ws.calc.0, CalcBackend::Native);
+    assert_eq!(agent.ws.calc.0, CalcBackend::Auto);
+    assert_eq!(agent.ws.calc.1, ftern_engine::pushdown::DEFAULT_MIN_ROWS);
     let rows = agent
         .ws
         .store
         .rows("SELECT count(*) FROM ftern.setting WHERE key IN ('calc_backend', 'pushdown_min_rows')", &[])
         .unwrap();
     assert_eq!(rows[0][0], json!(0));
-    assert_eq!(agent.ws.engine().unwrap().calc_backend(), CalcBackend::Native);
+    assert_eq!(agent.ws.engine().unwrap().calc_backend(), CalcBackend::Auto);
 }
 
 #[test]

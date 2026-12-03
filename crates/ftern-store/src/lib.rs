@@ -11,6 +11,7 @@ use serde_json::{Value as J, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+pub use duckdb::arrow;
 pub mod ftfn;
 pub mod pushdown;
 
@@ -598,6 +599,86 @@ impl Store {
         }
         Ok(Self::EXPORT_TABLES.len())
     }
+
+    /// Bulk-import Arrow record batches into a `staging.<table>` table (spec 14 §6, host only).
+    /// Target name must be `staging.<ident>` or `<ident>` where `<ident>` matches
+    /// `[A-Za-z_][A-Za-z0-9_]{0,63}`. Replaces the staging table and appends batches zero-copy
+    /// through DuckDB's Arrow appender. Never writes canonical `ftern*` schemas.
+    pub fn import_arrow_staging(
+        &self,
+        into: &str,
+        schema: &arrow::datatypes::SchemaRef,
+        batches: &[arrow::record_batch::RecordBatch],
+    ) -> Result<(String, usize)> {
+        let ident = into.strip_prefix("staging.").unwrap_or(into);
+        if ident.is_empty()
+            || ident.len() > 64
+            || !ident.as_bytes()[0].is_ascii_alphabetic() && ident.as_bytes()[0] != b'_'
+            || !ident.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(Error::new(
+                Code::Parse,
+                format!("invalid staging table name {into:?}: use staging.<name> with ASCII letters, digits and underscores"),
+            ));
+        }
+        if schema.fields().is_empty() {
+            return Err(Error::new(Code::Schema, "cannot import an Arrow table with zero columns"));
+        }
+        let mut cols = Vec::with_capacity(schema.fields().len());
+        for f in schema.fields() {
+            let name = f.name();
+            if name.is_empty() || name.chars().any(|c| c.is_control()) {
+                return Err(Error::new(Code::Parse, format!("invalid column name {name:?}")));
+            }
+            let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+            let ty = arrow_type_to_duckdb(f.data_type())?;
+            cols.push(format!("{quoted} {ty}"));
+        }
+        let ddl = format!(
+            "CREATE SCHEMA IF NOT EXISTS staging; CREATE OR REPLACE TABLE staging.\"{ident}\" ({});",
+            cols.join(", ")
+        );
+        self.conn.execute_batch(&ddl).map_err(db)?;
+        let mut total = 0usize;
+        if !batches.is_empty() {
+            let mut app = self.conn.appender_to_db(ident, "staging").map_err(db)?;
+            for b in batches {
+                if b.num_rows() > 0 {
+                    app.append_record_batch(b.clone()).map_err(db)?;
+                    total += b.num_rows();
+                }
+            }
+            app.flush().map_err(db)?;
+        }
+        Ok((format!("staging.{ident}"), total))
+    }
+}
+
+fn arrow_type_to_duckdb(dt: &arrow::datatypes::DataType) -> Result<String> {
+    use arrow::datatypes::DataType;
+    Ok(match dt {
+        DataType::Boolean => "BOOLEAN".into(),
+        DataType::Int8 => "TINYINT".into(),
+        DataType::Int16 => "SMALLINT".into(),
+        DataType::Int32 => "INTEGER".into(),
+        DataType::Int64 => "BIGINT".into(),
+        DataType::UInt8 => "UTINYINT".into(),
+        DataType::UInt16 => "USMALLINT".into(),
+        DataType::UInt32 => "UINTEGER".into(),
+        DataType::UInt64 => "UBIGINT".into(),
+        DataType::Float32 => "FLOAT".into(),
+        DataType::Float64 => "DOUBLE".into(),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => "VARCHAR".into(),
+        DataType::Binary | DataType::LargeBinary => "BLOB".into(),
+        DataType::Date32 | DataType::Date64 => "DATE".into(),
+        DataType::Timestamp(_, _) => "TIMESTAMP".into(),
+        DataType::Decimal128(p, s) if *p >= 1 && *p <= 38 && *s >= 0 && (*s as u8) <= *p => {
+            format!("DECIMAL({p}, {s})")
+        }
+        other => {
+            return Err(Error::new(Code::Type, format!("unsupported Arrow column type for staging import: {other}")));
+        }
+    })
 }
 
 #[cfg(test)]

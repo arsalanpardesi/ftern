@@ -334,7 +334,7 @@ ftern conformance [OPTIONS]
 | Option | Meaning |
 |---|---|
 | `--corpus <corpus>` | [default: conformance/corpus] |
-| `--backend <backend>` | Run with SQL pushdown: `auto` (every eligible node pushed) or `shadow` (also checked against native cell by cell) [default: native] |
+| `--backend <backend>` | Run with SQL pushdown: `auto` (every eligible node pushed), `native`, or `shadow` (also checked against native cell by cell) [default: auto] |
 
 ### `ftern calc-backend`
 
@@ -463,7 +463,7 @@ ftern bench [OPTIONS]
 | Option | Meaning |
 |---|---|
 | `--size <size>` | [default: s] |
-| `--backend <backend>` | `native`, or `auto` for SQL pushdown [default: native] |
+| `--backend <backend>` | `auto` (default, hybrid native + SQL pushdown) or `native` [default: auto] |
 | `--min-rows <min_rows>` | `pushdown_min_rows` for `--backend auto` (default 10000) |
 
 ### `ftern stdlib`

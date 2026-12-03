@@ -30,6 +30,8 @@ classifiers = [
 
 [project.optional-dependencies]
 pandas = ["pandas>=2"]
+arrow = ["pyarrow>=14"]
+polars = ["polars>=1"]
 
 [project.urls]
 Homepage = "https://github.com/arsalanpardesi/ftern"

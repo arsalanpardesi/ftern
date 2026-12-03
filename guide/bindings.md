@@ -7,8 +7,8 @@ ever carries money.
 ## Python
 
 ```sh
-pip install ftern              # pandas support: pip install "ftern[pandas]"
-uv add ftern                   # the same with uv: uv add "ftern[pandas]"
+pip install ftern              # optional extras: ftern[pandas], ftern[arrow], ftern[polars]
+uv add ftern                   # the same with uv
 ```
 
 ```python
@@ -23,9 +23,15 @@ r = ws.query("query Sales by Region where Time = @FY26", versions=["Budget"])
 r.rows[0]["Sales"]                          # Money(amount=Decimal('…'), currency='USD')
 df = r.to_pandas()                          # amounts stay Decimal
 
+# Zero-copy Arrow / Polars interchange (exact Decimal128, no JSON, no floats)
+tbl = ws.query_arrow("query Sales by Region where Time = @FY26", versions=["Budget"])
+pl_df = ws.query_polars("query Sales by Region where Time = @FY26", versions=["Budget"])
+stream = ws.query_stream("query Sales by Region where Time = @FY26", versions=["Budget"])
+ws.import_arrow(pl_df, into="staging.sales_snapshot")  # host-only staging load
+
 bs = ws.run("balance_sheet_v1", book="mgmt", period="2026-12", version="Budget")
 assert bs.identity_ok
-bs.summary, bs.detail(), bs.lineage()
+bs.summary, bs.detail(), bs.lineage(), bs.to_polars()
 
 ws.explain("Sales", {"Region": "North", "Time": "2026-03"}, version="Budget")
 ws.sql("SELECT entry_type, count(*) AS n FROM ftern.journal_entry GROUP BY 1")

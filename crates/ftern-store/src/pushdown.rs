@@ -25,9 +25,17 @@ fn db(e: duckdb::Error) -> Error {
 /// the workspace file. A private database keeps engines apart (an `as_recorded` view never
 /// writes the live engine's cache tables) and never writes the workspace file, so a
 /// read-only workspace stays untouched.
+///
+/// The DuckDB connection is opened lazily on first SQL execution, so small models that keep
+/// every node native under `calc_backend = auto` pay no startup or memory cost.
 pub struct StoreBackend {
-    conn: Connection,
+    cfg: DbConfig,
+    live: std::cell::OnceCell<LiveConn>,
     programs: ftfn::Programs,
+}
+
+struct LiveConn {
+    conn: Connection,
     /// The spill directory this backend created, removed when it is dropped.
     own_temp: Option<std::path::PathBuf>,
     /// The database file under a memory limit, removed when the backend is dropped.
@@ -51,8 +59,30 @@ impl StoreBackend {
     }
 
     pub fn with_config(cfg: &DbConfig) -> Result<StoreBackend> {
+        if let Some(t) = &cfg.temp_dir
+            && t.to_str().is_none()
+        {
+            return Err(Error::new(Code::Io, "the pushdown spill directory is not valid UTF-8"));
+        }
+        Ok(StoreBackend {
+            cfg: cfg.clone(),
+            live: std::cell::OnceCell::new(),
+            programs: ftfn::Programs::default(),
+        })
+    }
+
+    fn conn(&self) -> Result<&Connection> {
+        if let Some(live) = self.live.get() {
+            return Ok(&live.conn);
+        }
+        let live = self.open()?;
+        let _ = self.live.set(live);
+        Ok(&self.live.get().expect("initialized").conn)
+    }
+
+    fn open(&self) -> Result<LiveConn> {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let (temp, own_temp) = match &cfg.temp_dir {
+        let (temp, own_temp) = match &self.cfg.temp_dir {
             Some(t) => (t.clone(), None),
             None => {
                 let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -73,7 +103,7 @@ impl StoreBackend {
             .with("temp_directory", &temp_s)
             .and_then(|c| c.with("preserve_insertion_order", "false"))
             .map_err(db)?;
-        if let Some(m) = cfg.memory_limit {
+        if let Some(m) = self.cfg.memory_limit {
             // Heuristic (Q4, measured with tests/pushdown_memory.rs): each DuckDB thread needs
             // working memory that does not spill, so allow one thread per 64 MiB of limit.
             let cores = std::thread::available_parallelism().map(|n| n.get() as u64).unwrap_or(1);
@@ -87,7 +117,7 @@ impl StoreBackend {
         // Under a memory limit the database is a file in the spill directory: DuckDB can evict
         // a file database's table blocks, while an in-memory database's tables must fit (Q4).
         // It is never the workspace file, and it is deleted with the directory.
-        let conn = if cfg.memory_limit.is_some() {
+        let conn = if self.cfg.memory_limit.is_some() {
             std::fs::create_dir_all(&temp).map_err(|e| Error::new(Code::Io, format!("pushdown spill directory: {e}")))?;
             let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let file = temp.join(format!("pushdown-{}-{n}.duckdb", std::process::id()));
@@ -96,30 +126,27 @@ impl StoreBackend {
         } else {
             Connection::open_in_memory_with_flags(config).map_err(db)?
         };
-        let programs = ftfn::Programs::default();
-        ftfn::register_with(&conn, &programs)?;
+        ftfn::register_with(&conn, &self.programs)?;
         conn.execute_batch("CREATE SCHEMA IF NOT EXISTS ftern_calc; CREATE SCHEMA IF NOT EXISTS ftern_calc_aux;")
             .map_err(db)?;
         let own_file = conn.path().map(|p| p.to_path_buf()).filter(|p| p.starts_with(&temp));
         // Plans are reused across edits: a node's statements are the same text each time.
         conn.set_prepared_statement_cache_capacity(4096);
-        Ok(StoreBackend {
-            conn,
-            programs,
-            own_temp,
-            own_file,
-        })
+        Ok(LiveConn { conn, own_temp, own_file })
     }
 
     /// Bytes DuckDB has spilled to the temporary directory right now (Q4 tests).
     pub fn spilled_bytes(&self) -> Result<i64> {
-        self.conn
+        let Some(live) = self.live.get() else {
+            return Ok(0);
+        };
+        live.conn
             .query_row("SELECT coalesce(sum(size), 0)::BIGINT FROM duckdb_temporary_files()", [], |r| r.get(0))
             .map_err(db)
     }
 }
 
-impl Drop for StoreBackend {
+impl Drop for LiveConn {
     fn drop(&mut self) {
         if let Some(f) = &self.own_file {
             let _ = std::fs::remove_file(f);
@@ -149,17 +176,19 @@ fn sql_val(c: Option<i128>, s: Option<u8>) -> Result<SqlVal> {
 
 impl SqlBackend for StoreBackend {
     fn exec(&self, sql: &CompiledSql, ps: &[Param]) -> Result<usize> {
+        let conn = self.conn()?;
         if ps.is_empty() {
             // Compiled DDL may be several statements; it never carries a parameter.
-            self.conn.execute_batch(sql.text()).map_err(db)?;
+            conn.execute_batch(sql.text()).map_err(db)?;
             return Ok(0);
         }
-        let mut st = self.conn.prepare_cached(sql.text()).map_err(db)?;
+        let mut st = conn.prepare_cached(sql.text()).map_err(db)?;
         st.execute(duckdb::params_from_iter(params(ps).iter())).map_err(db)
     }
 
     fn rows(&self, sql: &CompiledSql, ps: &[Param], nkeys: usize) -> Result<Vec<(Coord, SqlVal)>> {
-        let mut st = self.conn.prepare_cached(sql.text()).map_err(db)?;
+        let conn = self.conn()?;
+        let mut st = conn.prepare_cached(sql.text()).map_err(db)?;
         let mut rs = st.query(duckdb::params_from_iter(params(ps).iter())).map_err(db)?;
         let mut out = vec![];
         while let Some(r) = rs.next().map_err(db)? {
@@ -179,7 +208,8 @@ impl SqlBackend for StoreBackend {
         if rows.is_empty() {
             return Ok(());
         }
-        let mut app = self.conn.appender_to_db(table.name(), table.schema()).map_err(db)?;
+        let conn = self.conn()?;
+        let mut app = conn.appender_to_db(table.name(), table.schema()).map_err(db)?;
         let mut vals: Vec<DV> = vec![];
         for r in rows {
             vals.clear();
@@ -219,7 +249,8 @@ impl SqlBackend for StoreBackend {
             })
             .collect();
         let batch = RecordBatch::try_from_iter(arrays).map_err(|e| Error::new(Code::Internal, e.to_string()))?;
-        let mut app = self.conn.appender_to_db(table.name(), table.schema()).map_err(db)?;
+        let conn = self.conn()?;
+        let mut app = conn.appender_to_db(table.name(), table.schema()).map_err(db)?;
         app.append_record_batch(batch).map_err(db)?;
         app.flush().map_err(db)
     }
@@ -237,6 +268,6 @@ impl SqlBackend for StoreBackend {
     }
 
     fn single_thread(&self, on: bool) -> Result<()> {
-        self.conn.execute_batch(if on { "SET threads = 1" } else { "RESET threads" }).map_err(db)
+        self.conn()?.execute_batch(if on { "SET threads = 1" } else { "RESET threads" }).map_err(db)
     }
 }
