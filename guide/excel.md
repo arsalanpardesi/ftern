@@ -26,16 +26,42 @@ steps are in [`addin/README.md`](../addin/README.md).
 
 | Tab | What it does |
 |---|---|
-| Statements | Historical and forecast income statement, balance sheet and cash flow in one click: dates across, lines down, identity checked |
-| Pivot | A pivot-style builder over every measure, metric and input, with no query typing |
-| Plan | Staged writeback: a dry-run preview, then an all-or-none batch commit. If someone else changed the workspace, it reports `FTERN_CONFLICT`, so you can refresh and replay. |
-| Inspect | `Explain` lineage for the active cell, drill-down, Refresh All and a pack stamp |
+| Statements | Historical and forecast Income Statement (P&L), Balance Sheet and Indirect Cash Flow in one click—or **Insert Full 3-Statement Board Pack** to build all three tabs plus the `_ftern_pack_stamp` provenance sheet together. Dates across columns, line items down rows, every identity verified. |
+| Pivot | Visual pivot builder over every model measure, metric and input with quick presets (`P&L`, `Breakdown`, `KPIs`), version comparison, period filters, optional `as_recorded` time travel, and Flat Excel Table export. |
+| Plan | Staged writeback (`set`, `spread`, `adjust`, `clear`): edit a cell on the grid and click **Stage Active Cell** (reads coordinates from `_ftern_keys` automatically), or enter coordinates manually. Supports **Hold Cell / Release Hold**, dry-run **Preview**, all-or-none **Commit**, and `FTERN_CONFLICT` **Refresh & Replay**. |
+| Analyze | **1D/2D Sensitivity & Tornado** (`sensitivity_v1`, base cell highlighted), **Scenario & Time-Travel Diff** (`diff`: summary, measure impacts, changed inputs), and **Close & Plan Health Review** (`review_v1`: live pass/fail status in the pane plus a full `Close Review` sheet). |
+| Inspect | `Explain` formula lineage for the active cell, **Drill Down** across periods, **Refresh All & Stamp Pack**, and an Advanced Tern Query runner. |
 
 | Custom function | Returns |
 |---|---|
 | `=FTERN.VALUE(measure, version, "Dim=Key", ...)` | One exact cell value. It is a number up to 15 significant digits, otherwise text, so precision is never lost silently. |
 | `=FTERN.QUERY(tern_query, [version])` | A spilled table with headers |
 | `=FTERN.STAMP()` | The workspace model hash and audit sequence number |
+
+### End-to-end Excel workflow
+
+1. **Build the board pack:** Open the **Statements** tab, pick your book, forecast version and horizon (Annual or Quarterly), and click **Insert Full 3-Statement Board Pack**.
+2. **Slice and pivot:** Switch to **Pivot**, pick measures or a preset, choose Rows/Columns and optional **Compare To** version, and click **Insert Pivot Grid**.
+3. **Edit drivers safely:** Change an input cell in Excel, open **Plan**, click **Stage Active Cell** (and **Hold Cell** on any cell you want locked during top-down spreading), run **Preview** to inspect downstream impacts, then **Commit** with an audit reason.
+4. **Stress-test and audit:** Open **Analyze** to insert a 2D **Sensitivity** matrix or **Tornado** ranking, run **Scenario Diff** (`Fcst` vs `Budget`, or against an `as_recorded` timestamp), and run **Close & Plan Health Review** to confirm every model check, audit hash and statement tie passes.
+5. **Trace and refresh:** Select any value cell and click **Explain Active Cell** on **Inspect** to see its formula tree and source document. After loading new actuals (from CSV/xlsx or `ftern connect sync`), click **Refresh All & Stamp Pack** to update every saved grid in the workbook.
+
+### Testing the add-in against live ERP sandboxes
+
+You can test the full pipeline (**QuickBooks Online or Xero → ftern ledger → live Excel add-in**) at zero cost using the vendors' free developer sandboxes (see [ERP connectors](connectors.md#testing-live-with-free-developer-sandboxes)):
+
+```sh
+# 1. Sync actuals from your free QuickBooks Online Sandbox or Xero Demo Company
+ftern --ws plan.ftern allow-remote-sources true
+ftern --ws plan.ftern connect sync connectors/qbo_sandbox.toml --periods 2026-01..2026-03 --save-snapshot ./snaps/q1
+
+# 2. Serve the workspace to Excel over loopback HTTPS
+export FTERN_ADDIN_TLS_CERT=./localhost.pem
+export FTERN_ADDIN_TLS_KEY=./localhost-key.pem
+ftern --ws plan.ftern serve --http 127.0.0.1:7471 --addin
+```
+
+In Excel, click **Insert Full 3-Statement Board Pack** on **Statements**, then run **Close & Plan Health Review** on **Analyze** to confirm the synced actuals tie through Trial Balance, P&L, Balance Sheet and Cash Flow.
 
 **Security.** The add-in has no privileges beyond the agent verbs. Member names
 and memos are inserted as text, so a member named `=HYPERLINK(…)` stays text. A
