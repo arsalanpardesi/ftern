@@ -92,6 +92,7 @@ pub fn typed_val(te: Option<&TypeExpr>, raw: &Val) -> Result<Val> {
     })
 }
 
+#[derive(Clone, Debug)]
 pub struct Data {
     pub dims: Vec<DimData>,
     pub by_name: BTreeMap<String, DimId>,

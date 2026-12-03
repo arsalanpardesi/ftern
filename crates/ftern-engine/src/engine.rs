@@ -215,6 +215,32 @@ pub struct RecalcReport {
 }
 
 impl Engine {
+    /// Clone this engine into an isolated scratch copy (no SQL pushdown, empty cache) for
+    /// read-only what-if sweeps such as `sensitivity_v1`.
+    pub fn clone_scratch(&self) -> Engine {
+        Engine {
+            model: self.model.clone(),
+            data: self.data.clone(),
+            time_id: self.time_id,
+            versions: self.versions.clone(),
+            inputs: self.inputs.clone(),
+            holds: self.holds.clone(),
+            relations: self.relations.clone(),
+            rates: self.rates.clone(),
+            settings: self.settings.clone(),
+            cache: RefCell::new(Cache::default()),
+            pushdown: None,
+            edges: RefCell::new(std::collections::HashMap::new()),
+            complete: RefCell::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// Clear all cached cell values (used by scratch evaluations after input overrides).
+    pub fn invalidate_all(&self) {
+        self.cache.borrow_mut().clear();
+        self.complete.borrow_mut().clear();
+    }
+
     pub fn new(model: CheckedModel) -> Result<Engine> {
         let settings = Settings::for_pack(&model.pack, &model.settings)?;
         let data = Data::from_model(&model)?;

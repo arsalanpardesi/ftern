@@ -83,6 +83,11 @@ pub const OPERATORS: &[(&str, &str, &str)] = &[
         r#"{"opening":"100","steps":[["a","10"]],"currency":"USD"}"#,
     ),
     (
+        "sensitivity_v1",
+        "grid: base + delta = value; tornado: swing = |high - low|",
+        r#"{"measure":"Revenue","version":"Budget","drivers":[{"input":"SeatPrice","mode":"adjust","values":["-10%","0%","10%"]}]}"#,
+    ),
+    (
         "allocate_v1",
         "Σ parts = pool (largest remainder)",
         r#"{"pool":"100.00","targets":{"a":"1","b":"2"},"currency":"USD"}"#,
@@ -382,6 +387,41 @@ impl Workspace {
                     steps.push((label, dec_of(x.get(1).unwrap_or(&J::Null), "step amount")?));
                 }
                 ftern_ops::planning::waterfall(d(a, "opening")?, &steps, d_opt(a, "close")?, so(a, "currency").unwrap_or(""))?
+            }
+            "sensitivity_v1" => {
+                let e = self.engine()?;
+                let measure = s(a, "measure")?;
+                let version = so(a, "version")
+                    .map(String::from)
+                    .or_else(|| e.default_version())
+                    .ok_or_else(|| Error::new(Code::Name, "no version specified"))?;
+                let kind = so(a, "kind").unwrap_or("grid");
+                let filter = map_ss(a, "filter");
+                let mut drivers = Vec::new();
+                for item in a.get("drivers").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    let input = item
+                        .get("input")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| Error::new(Code::Type, "each sensitivity driver requires an \"input\" string"))?
+                        .to_string();
+                    let mode = item.get("mode").and_then(|v| v.as_str()).unwrap_or("adjust").to_string();
+                    let cell = map_ss(&item, "cell");
+                    let values: Vec<String> = if let Some(arr) = item.get("values").and_then(|v| v.as_array()) {
+                        arr.iter()
+                            .map(|v| match v {
+                                J::String(s) => Ok(s.clone()),
+                                J::Number(n) if n.is_i64() => Ok(n.to_string()),
+                                _ => Err(Error::new(Code::Type, "sensitivity values must be exact strings (e.g. \"-10%\", \"100.00\")")),
+                            })
+                            .collect::<Result<_>>()?
+                    } else if let (Some(lo), Some(hi)) = (item.get("low").and_then(|v| v.as_str()), item.get("high").and_then(|v| v.as_str())) {
+                        vec![lo.to_string(), hi.to_string()]
+                    } else {
+                        vec![]
+                    };
+                    drivers.push(ftern_ops::planning::SensitivityDriver { input, cell, mode, values });
+                }
+                ftern_ops::planning::sensitivity(e, measure, &version, &filter, kind, &drivers)?
             }
             "allocate_v1" => {
                 let targets: Vec<(String, Dec)> = a

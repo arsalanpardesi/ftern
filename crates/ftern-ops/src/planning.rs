@@ -889,3 +889,292 @@ pub fn fx_variance(actual_local: Dec, plan_local: Dec, actual_rate: Dec, plan_ra
     r.set("fx", money(fx, ccy));
     Ok(r)
 }
+
+/// One driver axis for `sensitivity_v1`.
+#[derive(Clone, Debug)]
+pub struct SensitivityDriver {
+    pub input: String,
+    pub cell: BTreeMap<String, String>,
+    /// `"adjust"` (percentage like `"-10%"` or additive delta) or `"set"` (absolute value).
+    pub mode: String,
+    /// Grid sweep values (1D/2D grid) or `[low, high]` (tornado).
+    pub values: Vec<String>,
+}
+
+const MAX_SENSITIVITY_CELLS: usize = 400;
+
+fn parse_step(s: &str) -> Result<(Dec, bool)> {
+    let t = s.trim();
+    if let Some(p) = t.strip_suffix('%') {
+        let d = Dec::parse(p.trim())?;
+        Ok((d.div(&Dec::from_i64(100))?, true))
+    } else {
+        Ok((Dec::parse(t)?, false))
+    }
+}
+
+fn eval_measure_total(e: &Engine, measure: &str, version: &str, filter: &BTreeMap<String, String>) -> Result<Dec> {
+    let cells = e.cells(measure, version)?;
+    let mut allowed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (dim, lit) in filter {
+        let Some(did) = e.data.dim_id(dim) else {
+            return Err(Error::new(Code::Domain, format!("unknown filter dimension {dim}")));
+        };
+        let leaves = e.resolve_members(did, lit)?;
+        let dd = &e.data.dims[did as usize];
+        let keys: BTreeSet<String> = leaves.into_iter().map(|i| dd.key(i).to_string()).collect();
+        allowed.insert(dim.clone(), keys);
+    }
+    let mut total = Dec::ZERO;
+    for (keys, val) in &cells {
+        let ok = allowed.iter().all(|(dim, set)| keys.iter().any(|(d, k)| d == dim && set.contains(k)));
+        if ok && let Some(d) = val.num() {
+            total = total.add(d)?;
+        }
+    }
+    Ok(total)
+}
+
+fn apply_driver_override(e: &mut Engine, version: &str, drv: &SensitivityDriver, step: &str) -> Result<()> {
+    let (val, is_pct) = parse_step(step)?;
+    let mode = drv.mode.as_str();
+    if mode != "adjust" && mode != "set" {
+        return Err(Error::new(
+            Code::Type,
+            format!("sensitivity driver mode must be \"adjust\" or \"set\", got {mode:?}"),
+        ));
+    }
+    if !e.model.nodes.get(&drv.input).is_some_and(|n| n.is_input()) {
+        return Err(Error::new(Code::Name, format!("{} is not an input", drv.input)));
+    }
+    let current = e.cells(&drv.input, version)?;
+    let mut allowed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (dim, lit) in &drv.cell {
+        let Some(did) = e.data.dim_id(dim) else {
+            return Err(Error::new(Code::Domain, format!("unknown driver dimension {dim}")));
+        };
+        let leaves = e.resolve_members(did, lit)?;
+        let dd = &e.data.dims[did as usize];
+        let keys: BTreeSet<String> = leaves.into_iter().map(|i| dd.key(i).to_string()).collect();
+        allowed.insert(dim.clone(), keys);
+    }
+    let dims = e.shape_dims(&drv.input);
+    let mut writes: Vec<(Vec<u32>, Val)> = Vec::new();
+    for (keys, cur_val) in &current {
+        let ok = allowed.iter().all(|(dim, set)| keys.iter().any(|(d, k)| d == dim && set.contains(k)));
+        if !ok {
+            continue;
+        }
+        let new_dec = match mode {
+            "set" => val,
+            "adjust" => {
+                let Some(cur) = cur_val.num() else {
+                    continue;
+                };
+                if is_pct { cur.mul(&Dec::ONE.add(&val)?)? } else { cur.add(&val)? }
+            }
+            _ => unreachable!(),
+        };
+        let mut coord = Vec::with_capacity(dims.len());
+        for (did, _) in &dims {
+            let dname = &e.data.dims[*did as usize].name;
+            let k = keys
+                .iter()
+                .find(|(d, _)| d == dname)
+                .map(|(_, k)| k.as_str())
+                .ok_or_else(|| Error::new(Code::Internal, format!("missing dim {dname} in cell")))?;
+            let idx = e.data.dims[*did as usize]
+                .find(k)
+                .ok_or_else(|| Error::new(Code::Domain, format!("unknown member {k} in {dname}")))?;
+            coord.push(idx);
+        }
+        writes.push((coord, Val::Num(new_dec)));
+    }
+    let entry = e.inputs.entry((drv.input.clone(), version.to_string())).or_default();
+    for (coord, v) in writes {
+        entry.insert(coord, v);
+    }
+    e.invalidate_all();
+    Ok(())
+}
+
+/// `sensitivity_v1`: 1D/2D driver sensitivity grid or tornado ranking over isolated scratch
+/// evaluations. Read-only: never mutates the live workspace.
+///
+/// Identities:
+/// - Grid: `delta == value - base` for every combination.
+/// - Tornado: `swing == |high - low|` for every driver, sorted descending by swing.
+pub fn sensitivity(
+    e: &Engine,
+    measure: &str,
+    version: &str,
+    filter: &BTreeMap<String, String>,
+    kind: &str,
+    drivers: &[SensitivityDriver],
+) -> Result<RunResult> {
+    if !e.versions.contains_key(version) {
+        return Err(Error::new(Code::Name, format!("unknown version {version}")));
+    }
+    if !e.model.nodes.contains_key(measure) {
+        return Err(Error::new(Code::Name, format!("unknown measure {measure}")));
+    }
+    if drivers.is_empty() {
+        return Err(Error::new(Code::Type, "sensitivity_v1 requires at least one driver"));
+    }
+    let ccy = measure_ccy(e, measure);
+    let base = eval_measure_total(e, measure, version, filter)?;
+
+    match kind {
+        "grid" => {
+            if drivers.len() > 2 {
+                return Err(Error::new(
+                    Code::Type,
+                    "sensitivity_v1 grid mode supports 1 or 2 drivers; use kind=\"tornado\" for more",
+                ));
+            }
+            let n0 = drivers[0].values.len();
+            let n1 = drivers.get(1).map(|d| d.values.len()).unwrap_or(1);
+            if n0 == 0 || n1 == 0 {
+                return Err(Error::new(Code::Type, "each sensitivity driver needs at least one value"));
+            }
+            let total_cells = n0.saturating_mul(n1);
+            if total_cells > MAX_SENSITIVITY_CELLS {
+                return Err(Error::new(
+                    Code::Limit,
+                    format!("sensitivity grid has {total_cells} cells (limit {MAX_SENSITIVITY_CELLS})"),
+                ));
+            }
+
+            let cols: Vec<&str> = if drivers.len() == 1 {
+                vec![drivers[0].input.as_str(), "value", "delta"]
+            } else {
+                vec![drivers[0].input.as_str(), drivers[1].input.as_str(), "value", "delta"]
+            };
+            let mut r = RunResult::new("sensitivity", &cols)
+                .arg("measure", measure)
+                .arg("version", version)
+                .arg("kind", "grid");
+
+            let (mut min_v, mut max_v) = (base, base);
+            if drivers.len() == 1 {
+                for v0 in &drivers[0].values {
+                    let mut scratch = e.clone_scratch();
+                    apply_driver_override(&mut scratch, version, &drivers[0], v0)?;
+                    let out = eval_measure_total(&scratch, measure, version, filter)?;
+                    let delta = out.sub(&base)?;
+                    if base.add(&delta)? != out {
+                        return Err(identity("sensitivity_v1", "base + delta = value", &base.add(&delta)?, &out));
+                    }
+                    if out < min_v {
+                        min_v = out;
+                    }
+                    if out > max_v {
+                        max_v = out;
+                    }
+                    r.row(vec![v0.as_str().into(), money(out, &ccy), money(delta, &ccy)]);
+                }
+            } else {
+                for v0 in &drivers[0].values {
+                    for v1 in &drivers[1].values {
+                        let mut scratch = e.clone_scratch();
+                        apply_driver_override(&mut scratch, version, &drivers[0], v0)?;
+                        apply_driver_override(&mut scratch, version, &drivers[1], v1)?;
+                        let out = eval_measure_total(&scratch, measure, version, filter)?;
+                        let delta = out.sub(&base)?;
+                        if base.add(&delta)? != out {
+                            return Err(identity("sensitivity_v1", "base + delta = value", &base.add(&delta)?, &out));
+                        }
+                        if out < min_v {
+                            min_v = out;
+                        }
+                        if out > max_v {
+                            max_v = out;
+                        }
+                        r.row(vec![v0.as_str().into(), v1.as_str().into(), money(out, &ccy), money(delta, &ccy)]);
+                    }
+                }
+            }
+            r.set("base", money(base, &ccy));
+            r.set("min", money(min_v, &ccy));
+            r.set("max", money(max_v, &ccy));
+            r.set("cells", total_cells as i64);
+            Ok(r)
+        }
+        "tornado" => {
+            if drivers.len() * 2 > MAX_SENSITIVITY_CELLS {
+                return Err(Error::new(
+                    Code::Limit,
+                    format!("tornado has too many drivers (limit {})", MAX_SENSITIVITY_CELLS / 2),
+                ));
+            }
+            let mut ranked: Vec<(Dec, String, String, String, Dec, Dec, Dec, Dec)> = Vec::new();
+            for drv in drivers {
+                if drv.values.len() != 2 {
+                    return Err(Error::new(
+                        Code::Type,
+                        format!("tornado driver {} needs exactly 2 values [low, high]", drv.input),
+                    ));
+                }
+                let mut s_low = e.clone_scratch();
+                apply_driver_override(&mut s_low, version, drv, &drv.values[0])?;
+                let low_v = eval_measure_total(&s_low, measure, version, filter)?;
+
+                let mut s_high = e.clone_scratch();
+                apply_driver_override(&mut s_high, version, drv, &drv.values[1])?;
+                let high_v = eval_measure_total(&s_high, measure, version, filter)?;
+
+                let low_d = low_v.sub(&base)?;
+                let high_d = high_v.sub(&base)?;
+                let swing = high_v.sub(&low_v)?.abs();
+                let diff_abs = high_v.sub(&low_v)?.abs();
+                if swing != diff_abs {
+                    return Err(identity("sensitivity_v1", "swing = |high - low|", &swing, &diff_abs));
+                }
+                ranked.push((
+                    swing,
+                    drv.input.clone(),
+                    drv.values[0].clone(),
+                    drv.values[1].clone(),
+                    low_v,
+                    high_v,
+                    low_d,
+                    high_d,
+                ));
+            }
+            // Deterministic descending sort by swing, ties broken by driver name ascending.
+            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+            let mut r = RunResult::new(
+                "sensitivity",
+                &["driver", "low_step", "high_step", "low_value", "high_value", "low_delta", "high_delta", "swing"],
+            )
+            .arg("measure", measure)
+            .arg("version", version)
+            .arg("kind", "tornado");
+
+            let top_driver = ranked.first().map(|x| x.1.clone()).unwrap_or_default();
+            let top_swing = ranked.first().map(|x| x.0).unwrap_or(Dec::ZERO);
+            for (swing, name, ls, hs, lv, hv, ld, hd) in ranked {
+                r.row(vec![
+                    name.into(),
+                    ls.into(),
+                    hs.into(),
+                    money(lv, &ccy),
+                    money(hv, &ccy),
+                    money(ld, &ccy),
+                    money(hd, &ccy),
+                    money(swing, &ccy),
+                ]);
+            }
+            r.set("base", money(base, &ccy));
+            r.set("top_driver", top_driver);
+            r.set("top_swing", money(top_swing, &ccy));
+            r.set("drivers", drivers.len() as i64);
+            Ok(r)
+        }
+        other => Err(Error::new(
+            Code::Type,
+            format!("unknown sensitivity kind {other:?}: use \"grid\" or \"tornado\""),
+        )),
+    }
+}
