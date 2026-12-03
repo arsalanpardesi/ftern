@@ -101,3 +101,41 @@ fn sensitivity_tornado_ranks_by_swing_and_enforces_limit() {
         .unwrap_err();
     assert_eq!(err.code, Code::Limit);
 }
+
+#[test]
+fn diff_compares_versions_and_as_recorded_instants() {
+    let mut ws = saas_ws();
+    ws.create_version("Upside", "scenario", Some("Budget")).unwrap();
+    let (_, _, t_before) = ws.head().unwrap();
+    let ts_before = t_before.unwrap();
+
+    // Wait 2ms so the recorded timestamp advances cleanly.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    ws.write(
+        &ftern::WriteReq {
+            version: "Upside".into(),
+            target: "SeatPrice".into(),
+            cell: [("Product".into(), "Core".into())].into(),
+            value: Some(ftern::Dec::parse("99.00").unwrap()),
+            mode: ftern::WriteMode::Set,
+            by: ftern::SpreadBy::Even,
+            via: None,
+            dry_run: false,
+            preview: vec![],
+        },
+        Some("upside pricing"),
+    )
+    .unwrap();
+
+    // 1. Version-to-version diff: Upside vs Budget
+    let d = ws.diff("Upside", Some("Budget"), None, None, 100).unwrap();
+    assert_eq!(d.pointer("/summary/model_changed"), Some(&json!(false)));
+    assert_eq!(d.pointer("/summary/input_changes"), Some(&json!(1)));
+    assert!(d.pointer("/summary/measure_changes").and_then(|v| v.as_u64()).unwrap() >= 1);
+    assert_eq!(d.pointer("/input_changes/0/input"), Some(&json!("SeatPrice")));
+
+    // 2. Time-travel diff: Upside now vs Upside before write
+    let dt = ws.diff("Upside", None, None, Some(&ts_before), 100).unwrap();
+    assert_eq!(dt.pointer("/summary/input_changes"), Some(&json!(1)));
+    assert_eq!(dt.pointer("/input_changes/0/input"), Some(&json!("SeatPrice")));
+}

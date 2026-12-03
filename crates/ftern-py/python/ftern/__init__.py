@@ -284,6 +284,26 @@ class Workspace:
     def explain(self, measure: str, cell: Dict[str, str], version: Optional[str] = None, depth: int = 2) -> Dict[str, Any]:
         return _convert(self.call("explain", measure=measure, cell=cell, version=version, depth=depth))
 
+    def diff(
+        self,
+        left: str,
+        right: Optional[str] = None,
+        as_recorded_left: Optional[str] = None,
+        as_recorded_right: Optional[str] = None,
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        """Compare two versions (`left` vs `right`) or two `as_recorded` instants."""
+        return _convert(
+            self.call(
+                "diff",
+                left=left,
+                right=right,
+                as_recorded_left=as_recorded_left,
+                as_recorded_right=as_recorded_right,
+                limit=limit,
+            )
+        )
+
     def sql(self, select: str, limit: int = 1000) -> List[Dict[str, Any]]:
         r = self.call("sql", sql=select, limit=limit)
         return [dict(zip(r["columns"], row)) for row in r["rows"]]

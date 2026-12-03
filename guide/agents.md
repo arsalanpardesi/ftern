@@ -55,6 +55,7 @@ CORS headers are sent.
 | `members` | Search a dimension's members (paged) | no |
 | `query` | Run a Tern query: summary plus a first page of rows | no |
 | `explain` | Cell lineage tree with formulas and contributions | no |
+| `diff` | Compare two versions or two `as_recorded` instants: changed inputs, formulas and measure impacts | no |
 | `run` | Run an operator by name with arguments | per operator |
 | `detail` | Page through a run's detail rows | no |
 | `lineage` | Lineage rows of a run | no |

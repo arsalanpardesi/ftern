@@ -44,6 +44,17 @@ pub fn input_schema(verb: &str) -> Option<J> {
             &["name"],
             json!({"name": "Revenue"}),
         ),
+        "diff" => obj(
+            json!({
+                "left": {"type": "string", "description": "Left version name (delta = left - right)."},
+                "right": {"type": "string", "description": "Right version name (defaults to left when comparing as_recorded instants)."},
+                "as_recorded_left": {"type": "string", "description": "Optional UTC ISO-8601 instant for the left side."},
+                "as_recorded_right": {"type": "string", "description": "Optional UTC ISO-8601 instant for the right side."},
+                "limit": {"type": "integer", "description": "Maximum rows returned per section (default 100)."}
+            }),
+            &["left"],
+            json!({"left": "Fcst", "right": "Budget"}),
+        ),
         "members" => obj(
             json!({
                 "dim": {"type": "string", "description": "Dimension name."},

@@ -3,6 +3,7 @@
 //! runs operators and answers queries.
 
 pub mod arrow_io;
+pub mod diff;
 pub mod functions;
 pub mod json;
 pub mod run;
