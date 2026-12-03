@@ -36,6 +36,10 @@ pub struct Workspace {
     /// Memory limit and spill directory of the pushdown database (sql_pushdown_spec Q4).
     /// Host only.
     pub pushdown_db: DbConfig,
+    /// Whether host-side connectors/remote sources may open network sockets (SECURITY.md,
+    /// connectors_spec §8). Defaults to `false`. Set by the host only; agents can never
+    /// turn it on.
+    pub allow_remote_sources: bool,
 }
 
 fn hi(d: &Dec) -> DV {
@@ -107,9 +111,11 @@ impl Workspace {
             as_recorded: None,
             calc: (CalcBackend::Auto, DEFAULT_MIN_ROWS),
             pushdown_db: DbConfig::default(),
+            allow_remote_sources: false,
         };
         ws.calc = ws.stored_calc()?;
         ws.pushdown_db = ws.stored_db()?;
+        ws.allow_remote_sources = ws.stored_allow_remote_sources()?;
         ws.reload()?;
         Ok(ws)
     }
@@ -130,6 +136,7 @@ impl Workspace {
             as_recorded: Some(t),
             calc: self.calc,
             pushdown_db: self.pushdown_db.clone(),
+            allow_remote_sources: false,
         };
         ws.reload()?;
         Ok(ws)
@@ -167,6 +174,40 @@ impl Workspace {
             }
         }
         Ok(out)
+    }
+
+    /// The stored `allow_remote_sources` setting (default `false`).
+    fn stored_allow_remote_sources(&self) -> Result<bool> {
+        let mut out = false;
+        for r in self
+            .store
+            .rows("SELECT value FROM ftern.setting WHERE key = 'allow_remote_sources' ORDER BY seq", &[])?
+        {
+            out = j_str(&r[0]) == "true";
+        }
+        Ok(out)
+    }
+
+    /// Set and persist `allow_remote_sources` (host only; no agent verb reaches this).
+    pub fn set_allow_remote_sources(&mut self, allow: bool) -> Result<()> {
+        self.writable()?;
+        let at = now_us();
+        let val = if allow { "true" } else { "false" };
+        self.store.tx(|s| {
+            let seq = s.next_seq()?;
+            s.exec(
+                "INSERT INTO ftern.setting VALUES (?, ?, make_timestamp(?), ?)",
+                &[txt("allow_remote_sources"), txt(val), DV::BigInt(at), DV::BigInt(seq)],
+            )?;
+            s.audit(&self.actor, "set_allow_remote_sources", val, val)
+        })?;
+        self.allow_remote_sources = allow;
+        Ok(())
+    }
+
+    /// Override `allow_remote_sources` for this session only (host only).
+    pub fn use_allow_remote_sources(&mut self, allow: bool) {
+        self.allow_remote_sources = allow;
     }
 
     /// The stored memory limit and spill directory of the pushdown database.
@@ -293,6 +334,7 @@ impl Workspace {
             as_recorded: None,
             calc: (CalcBackend::Auto, DEFAULT_MIN_ROWS),
             pushdown_db: DbConfig::default(),
+            allow_remote_sources: false,
         };
         trial.install(cm.clone())?;
         let seq = self.store.next_seq()?;

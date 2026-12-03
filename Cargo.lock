@@ -720,12 +720,28 @@ dependencies = [
  "clap",
  "ftern",
  "ftern-agent",
+ "ftern-connect",
  "ftern-engine",
  "ftern-lang",
  "ftern-types",
  "ftern-xlsx",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "ftern-connect"
+version = "0.1.1"
+dependencies = [
+ "ftern",
+ "ftern-ops",
+ "ftern-store",
+ "ftern-types",
+ "hex",
+ "serde_json",
+ "sha2",
+ "toml",
+ "ureq",
 ]
 
 [[package]]

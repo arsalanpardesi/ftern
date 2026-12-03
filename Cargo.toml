@@ -10,6 +10,7 @@ members = [
     "crates/ftern-agent",
     "crates/ftern-cli",
     "crates/ftern-xlsx",
+    "crates/ftern-connect",
     "crates/ftern-py",
     "crates/ftern-node",
     "crates/ftern-wasm",
@@ -42,6 +43,8 @@ toml = "1.2.1"
 # xlsx (spec 14 §8): pure Rust, MIT / MIT-or-Apache. Pinned to releases past the cooldown.
 calamine = { version = "=0.38.0", default-features = false }
 rust_xlsxwriter = { version = "=0.103.0", default-features = false }
+# connectors (connectors_spec §8): reuses ureq + rustls already locked in Cargo.lock.
+ureq = { version = "=3.5.1", default-features = false, features = ["rustls"] }
 # Python bindings (spec 14 §2): built into a wheel by maturin.
 pyo3 = { version = "=0.30.1", default-features = false, features = ["macros", "extension-module", "abi3-py39"] }
 pyo3-build-config = { version = "=0.30.1", features = ["resolve-config"] }
@@ -60,6 +63,7 @@ ftern-store = { path = "crates/ftern-store", version = "=0.1.1" }
 ftern = { path = "crates/ftern", version = "=0.1.1" }
 ftern-agent = { path = "crates/ftern-agent", version = "=0.1.1" }
 ftern-xlsx = { path = "crates/ftern-xlsx", version = "=0.1.1" }
+ftern-connect = { path = "crates/ftern-connect", version = "=0.1.1" }
 
 [profile.dev]
 opt-level = 1

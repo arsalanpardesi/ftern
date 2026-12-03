@@ -49,6 +49,7 @@ pub enum Code {
     Tamper,
     Schema,
     Io,
+    Connect,
     Guard,
     Internal,
 }
@@ -99,6 +100,7 @@ impl Code {
         Code::Tamper,
         Code::Schema,
         Code::Io,
+        Code::Connect,
         Code::Guard,
         Code::Internal,
     ];
@@ -149,6 +151,7 @@ impl Code {
             Code::Tamper => "FTERN_TAMPER",
             Code::Schema => "FTERN_SCHEMA",
             Code::Io => "FTERN_IO",
+            Code::Connect => "FTERN_CONNECT",
             Code::Guard => "FTERN_GUARD",
             Code::Internal => "FTERN_INTERNAL",
         }

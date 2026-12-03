@@ -66,5 +66,6 @@ Exit codes: 0 ok, 1 an ftern error, 2 a usage error.
 | `FTERN_TAMPER` | audit | Audit chain or row hash mismatch |
 | `FTERN_SCHEMA` | storage | Workspace version incompatible |
 | `FTERN_IO` | storage | File or source unreadable |
+| `FTERN_CONNECT` | source | Connector authentication, rate limit, or API failure |
 | `FTERN_GUARD` | agent | SQL or request rejected by the guard |
 | `FTERN_INTERNAL` | engine | A bug. It always includes a report id and is never expected. |
