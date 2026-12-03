@@ -73,3 +73,61 @@ unmapped accounts or members) and commits nothing.
 - **Hard-closed periods:** changes in a `hard_closed` period fail with
   `FTERN_PERIOD_LOCK` unless the model's policy pack enables
   `allow_restatement = true` (`status: "restated"`).
+
+## Testing live with free developer sandboxes
+
+Both **QuickBooks Online** and **Xero** provide free developer sandboxes with
+pre-populated sample accounting data—no paid ERP license is required.
+
+### QuickBooks Online (free Intuit Sandbox Company)
+
+1. Sign up at `https://developer.intuit.com` (free) and create an app with the
+   `Accounting` scope.
+2. Add `http://127.0.0.1:8787/callback` to the app's **Redirect URIs**, and
+   copy your **Client ID**, **Client Secret**, and **Sandbox Realm ID**
+   (Company ID).
+3. Run the end-to-end sync:
+
+```sh
+ftern init mymodel --template saas
+ftern --ws plan.ftern load mymodel
+ftern --ws plan.ftern allow-remote-sources true
+ftern connect add quickbooks --name qbo_sandbox --account <REALM_ID> --env sandbox
+
+export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json
+export FTERN_QBO_CLIENT_ID=<CLIENT_ID>
+export FTERN_QBO_CLIENT_SECRET=<CLIENT_SECRET>
+
+ftern connect auth connectors/qbo_sandbox.toml
+ftern --ws plan.ftern connect test connectors/qbo_sandbox.toml
+ftern --ws plan.ftern connect propose connectors/qbo_sandbox.toml --periods 2026-01..2026-03
+# Add account_map rows for the proposed accounts, then:
+ftern --ws plan.ftern connect sync connectors/qbo_sandbox.toml --periods 2026-01..2026-03 --dry-run
+ftern --ws plan.ftern connect sync connectors/qbo_sandbox.toml --periods 2026-01..2026-03 --save-snapshot ./snaps/qbo_q1
+```
+
+### Xero (free Demo Company)
+
+1. Sign up at `https://developer.xero.com` (free), enable the **Demo Company**,
+   and create a Web App with Redirect URI `http://127.0.0.1:8787/callback`.
+2. Copy your **Client ID**, **Client Secret**, and **Tenant ID** (available
+   from `https://api.xero.com/connections` after authorizing).
+3. Run the end-to-end sync:
+
+```sh
+ftern connect add xero --name xero_demo --account <TENANT_ID> --env sandbox
+
+export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json
+export FTERN_XERO_CLIENT_ID=<CLIENT_ID>
+export FTERN_XERO_CLIENT_SECRET=<CLIENT_SECRET>
+
+ftern connect auth connectors/xero_demo.toml
+ftern --ws plan.ftern connect test connectors/xero_demo.toml
+ftern --ws plan.ftern connect propose connectors/xero_demo.toml --periods 2026-01..2026-03
+ftern --ws plan.ftern connect sync connectors/xero_demo.toml --periods 2026-01..2026-03 --dry-run
+ftern --ws plan.ftern connect sync connectors/xero_demo.toml --periods 2026-01..2026-03 --save-snapshot ./snaps/xero_q1
+```
+
+Once synced, start `ftern --ws plan.ftern serve --http 127.0.0.1:7471 --addin`
+to inspect the live synced statements, run sensitivity/diff/health checks, and
+refresh your Excel board pack (see [Excel and files](excel.md)).
