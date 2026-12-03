@@ -52,16 +52,17 @@ ftern builds the guarantees into the engine:
 The [guide](guide/) covers each feature in depth:
 - [getting started](guide/getting-started.md) and [the Tern language](guide/tern-language.md);
 - [planning](guide/planning.md), [ledger and statements](guide/ledger-and-statements.md) and [operators](guide/operators.md);
-- [templates](guide/templates.md), [Excel and files](guide/excel.md), and [agents, MCP and HTTP](guide/agents.md);
+- [templates](guide/templates.md), [Excel and files](guide/excel.md), [ERP connectors](guide/connectors.md), and [agents, MCP and HTTP](guide/agents.md);
 - [bindings](guide/bindings.md), [audit and time travel](guide/audit.md), [errors](guide/errors.md), the [function reference](guide/functions.md) and the [CLI reference](guide/cli.md).
 
 ## Features
 
-- **Exact Money & Dimensional Driver Models (`Tern`)** — Typed currencies (`money<USD>`), units (`quantity<seat>`), explicit aggregation, replication safety (never silently duplicates across dimensions), blank ≠ zero, and pure user/workspace KPI functions.
+- **Exact Money & Dimensional Driver Models (`Tern`)** — Typed currencies (`money<USD>`), units (`quantity<seat>`), explicit aggregation, replication safety (never silently duplicates across dimensions), blank ≠ zero, and pure user/workspace KPI functions. Runs on a hybrid engine by default (`calc_backend = auto`): small nodes stay native in Rust while large eligible nodes push down to DuckDB with exact decimal arithmetic.
 - **Double-Entry Ledger & Three-Statement Plans** — Load multi-year trial balances (`load-tb`), post balanced journals, run `plan_postings_v1` to turn driver forecasts into double-entry plan entries, and produce tying **Income Statement**, **Balance Sheet**, **Direct & Indirect Cash Flow**, and **Cash Forecast**.
 - **27 Built-in Financial Operators** — Close, subledger tie-outs, ASC 606 revenue recognition, prepaid/accrual/depreciation schedules, variance explain, Price-Volume-Mix (PVM), waterfalls, rolling forecasts, direct/stepdown/reciprocal allocations, SaaS ARR bridges & cohort retention, headcount rosters, debt schedules, FX remeasurement/translation (CTA), and multi-entity consolidation.
 - **Versions, Scenarios & Safe Writeback** — Inherited scenarios (`Budget`, `Fcst`, `Downside`, `Upside`), `set` / exact largest-remainder `spread` / `adjust` / `clear` / `breakback`, cell `hold`s, atomic batch writes, optimistic concurrency (`if_seq` → `FTERN_CONFLICT`), `dry_run` previews, and version locks.
-- **Live Excel Add-in & `.xlsx` / Parquet I/O** — Thin Office.js add-in (`ftern serve --addin`) with 1-click Historical + Forecast Three Statements, a visual Pivot Builder (dates across columns, line items as rows), staged writeback, cell lineage `Explain`, and custom functions (`FTERN.VALUE`, `FTERN.QUERY`, `FTERN.STAMP`). Plus host-side Excel/CSV/Parquet export and import.
+- **Host-Only ERP Connectors** — Pull actuals and reference data from **QuickBooks Online** and **Xero** (`ftern connect`) through immutable SHA-256 snapshots, three-way exact tie-outs against ERP control totals, idempotent re-syncs, and append-only period reloads. Gated behind `allow_remote_sources` and never reachable by agents.
+- **Live Excel Add-in, `.xlsx` / Parquet & Zero-Copy Arrow I/O** — Thin Office.js add-in (`ftern serve --addin`) with 1-click Historical + Forecast Three Statements, a visual Pivot Builder (dates across columns, line items as rows), staged writeback, cell lineage `Explain`, and custom functions (`FTERN.VALUE`, `FTERN.QUERY`, `FTERN.STAMP`). Plus host-side Excel/CSV/Parquet import/export and zero-copy Arrow / Polars interchange with exact `Decimal128` columns.
 - **Agent-First & Auditable** — One audited `Agent::call(verb, args)` entrypoint shared by the CLI, **MCP** (`ftern mcp --read-only`), **HTTP** (`ftern serve`), Python, Node, and Excel. Append-only storage, SHA-256 hash-chained audit log (`ftern verify`), bi-temporal time travel (`--as-recorded`), and guarded read-only SQL.
 
 ---
@@ -109,7 +110,7 @@ $B --ws plan.ftern --as-recorded 2026-11-21T10:00:00Z query "query Revenue by Pr
 $B --ws plan.ftern verify
 ```
 
-Guided walkthrough notebooks are in [`notebooks/`](notebooks/): a CLI tour from a public 10-K, a three-statement SaaS plan, ASC 606 revenue recognition, price-volume-mix, and SaaS ARR and retention.
+Guided walkthrough notebooks are in [`notebooks/`](notebooks/): a CLI tour from a public 10-K, a three-statement SaaS plan, ASC 606 revenue recognition, price-volume-mix, SaaS ARR and retention, and host-only ERP connectors with zero-copy Arrow interchange.
 
 ---
 
@@ -174,7 +175,7 @@ Every surface calls the exact same `Agent::call(verb, args)` interface, with ide
 |---|---|
 | **MCP (AI Assistants)** | `ftern --ws plan.ftern mcp --read-only`. Every tool carries its argument schema and a worked example; `ftern_run` lists all 27 operators |
 | **JSON over HTTP(S)** | `ftern --ws plan.ftern serve --http 127.0.0.1:7470 --read-only` (loopback default; `--allow-remote` requires `FTERN_SERVE_TOKEN`) |
-| **Python** (`crates/ftern-py`) | `pip install ftern` or `uv add ftern` (or `cd crates/ftern-py && maturin develop` from a clone). Returns exact `Decimal` amounts and pandas frames |
+| **Python** (`crates/ftern-py`) | `pip install ftern` or `uv add ftern` (or `cd crates/ftern-py && maturin develop` from a clone). Exact `Decimal` amounts, pandas frames, and zero-copy Arrow / Polars interchange (`Decimal128`) |
 | **Node** (`crates/ftern-node`) | Development build from a clone (not on npm yet): see [Node binding](#node-binding-development-build) below. Exact string/decimal `Money` values |
 | **WebAssembly** (`crates/ftern-wasm`) | `cargo build -p ftern-wasm --target wasm32-unknown-unknown --release` — Tern compiler + in-memory engine in the browser |
 | **Rust** (`crates/ftern`) | Embed `ftern::Workspace` directly in Rust applications |

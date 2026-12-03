@@ -350,6 +350,93 @@ ftern calc-backend [OPTIONS] [MODE]
 | `--memory-limit <memory_limit>` | Memory limit of the pushdown database, in bytes (default: DuckDB's, 80 % of RAM) |
 | `--temp-dir <temp_dir>` | Where the pushdown database spills (default: a fresh directory under the system temporary directory, removed on exit) |
 
+### `ftern allow-remote-sources`
+
+Show or set whether host-side connectors may open network sockets (`true` or `false`, default `false`). Host only: agents can never turn it on
+
+```
+ftern allow-remote-sources [VALUE]
+```
+
+### `ftern connect`
+
+Host-only ERP and accounting connectors (QuickBooks Online and Xero): add mappings, authenticate, propose account maps, sync snapshots or live extracts into the ledger, and inspect sync status
+
+```
+ftern connect <COMMAND>
+```
+
+#### `ftern connect add`
+
+Write a starter `connectors/<name>.toml` mapping file (contains no secrets)
+
+```
+ftern connect add [OPTIONS] --name <name> --account <account> <CONNECTOR>
+```
+
+| Option | Meaning |
+|---|---|
+| `--name <name>` | Connector instance name |
+| `--account <account>` | ERP realm or tenant id (`[A-Za-z0-9_-]+`) |
+| `--dir <dir>` | Target directory [default: connectors] |
+| `--env <env>` | `sandbox` or `production` [default: sandbox] |
+
+#### `ftern connect auth`
+
+Run the OAuth 2.0 loopback authorization flow and save tokens to `FTERN_CONNECT_CREDENTIALS`
+
+```
+ftern connect auth [OPTIONS] <CONFIG>
+```
+
+| Option | Meaning |
+|---|---|
+| `--port <port>` | Loopback callback port [default: 8787] |
+
+#### `ftern connect test`
+
+Authenticate and read one reference object from the ERP (requires `allow_remote_sources = true`)
+
+```
+ftern connect test <CONFIG>
+```
+
+#### `ftern connect propose`
+
+Propose candidate account and member mappings from a snapshot or live extract (writes nothing)
+
+```
+ftern connect propose [OPTIONS] <CONFIG>
+```
+
+| Option | Meaning |
+|---|---|
+| `--snapshot <snapshot>` | Snapshot directory (`manifest.json` + `data.json`); omit to extract live |
+| `--periods <periods>` | Inclusive period range `FROM..TO` when extracting live |
+
+#### `ftern connect sync`
+
+Map, tie out, and incrementally sync a snapshot or live extract into the workspace ledger
+
+```
+ftern connect sync [OPTIONS] <CONFIG>
+```
+
+| Option | Meaning |
+|---|---|
+| `--snapshot <snapshot>` | Snapshot directory (`manifest.json` + `data.json`); omit to extract live |
+| `--save-snapshot <save_snapshot>` | Optional directory to archive the extracted immutable snapshot |
+| `--periods <periods>` | Inclusive period range `FROM..TO` (e.g. `2026-01..2026-06`) |
+| `--dry-run` | Run full mapping and tie-out without committing |
+
+#### `ftern connect status`
+
+Show recorded sync status per connector, entity and period
+
+```
+ftern connect status [NAME]
+```
+
 ### `ftern mcp`
 
 Serve the agent verbs over MCP (stdio)

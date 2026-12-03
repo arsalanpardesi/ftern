@@ -14,10 +14,12 @@ error. Nothing is plugged silently.
 ```sh
 pip install ftern
 pip install "ftern[pandas]"   # adds QueryResult.to_pandas()
+pip install "ftern[arrow]"    # adds pyarrow for ws.query_arrow() / run.to_arrow()
+pip install "ftern[polars]"   # adds polars for ws.query_polars() / run.to_polars()
 
 # or with uv
 uv add ftern                  # in a uv project; `uv pip install ftern` in any environment
-uv add "ftern[pandas]"
+uv add "ftern[polars]"
 ```
 
 ```python
@@ -29,6 +31,10 @@ ws.load_model("model")
 
 r = ws.query("query Revenue by Product where Time = @FY26", versions=["Budget"])
 r.rows[0]["Revenue"]          # Money(amount=Decimal('…'), currency='USD')
+
+# Zero-copy Arrow / Polars interchange (exact Decimal128, no JSON, no floats)
+df = ws.query_polars("query Revenue by Product where Time = @FY26", versions=["Budget"])
+ws.import_arrow(df, into="staging.revenue_snapshot")
 
 run = ws.run("balance_sheet_v1", book="mgmt", period="2026-12", version="Budget")
 run.identity_ok               # True, or the call raised ftern.FternError

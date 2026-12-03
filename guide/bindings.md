@@ -44,6 +44,15 @@ ws.export_statement("income_statement_v1", "is.xlsx", book="mgmt",
   `ftern.Quantity`.
 - Passing a float raises `TypeError`. Use a `Decimal` or a string.
 - Errors raise `ftern.FternError`, which carries the full error envelope.
+- `ws.query_stream` / `ws.query_arrow` / `ws.query_polars` and
+  `run.to_stream()` / `to_arrow()` / `to_polars()` export exact
+  `Decimal128(38, scale)` columns over the Arrow PyCapsule interface without
+  JSON serialization; `ws.import_arrow(table, into="staging.<name>")` loads
+  any Arrow-compatible table (Polars, PyArrow, DuckDB, `ArrowStream`) into a
+  staging table (host only).
+- `ws.calc_backend` defaults to `("auto", 10_000)` (hybrid native + DuckDB SQL
+  pushdown); override with `ws.use_calc_backend(mode, min_rows)` or persist
+  with `ws.set_calc_backend(mode, min_rows)`.
 - `ws.call(verb, **args)` reaches any agent verb directly.
 - Template functions: `templates`, `add_template`, `test_template`,
   `remove_template` (see [templates](templates.md)).
@@ -105,4 +114,5 @@ let reply = agent.call("query", &json!({"query": "query Revenue by Product", "ve
 ```
 
 `Workspace` also has direct methods (`write`, `run`, `post`, `lock_version`,
-`recalc`, `verify`), and `engine()` gives `query` and `explain`.
+`recalc`, `verify`, `query_arrow`, `run_arrow`, `import_arrow`), and `engine()`
+gives `query` and `explain`.
