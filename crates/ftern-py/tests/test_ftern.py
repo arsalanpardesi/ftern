@@ -109,3 +109,41 @@ def test_run_detail_pages_beyond_the_first_page(tmp_path):
     assert len(run.detail(limit=10)) == 10
     assert run.detail(offset=50, limit=1000) == every[50:]
     assert len(w.sql("SELECT unnest(generate_series(1, 300)) AS n", limit=250)) == 250
+
+
+def test_default_calc_backend_is_auto(ws):
+    assert ws.calc_backend == ("auto", 10_000)
+    ws.use_calc_backend("native")
+    assert ws.calc_backend == ("native", 10_000)
+    ws.set_calc_backend("auto", 5_000)
+    assert ws.calc_backend == ("auto", 5_000)
+
+
+def test_arrow_stream_roundtrip_without_optional_deps(ws):
+    stream = ws.query_stream("query Revenue, Seats by Product where Time = @2026-01", versions=["Budget"])
+    assert stream.num_rows == 2
+    assert stream.column_names == ["version", "Product", "Revenue", "Seats"]
+    # Zero-copy PyCapsule import directly from ArrowStream into staging.*
+    n = ws.import_arrow(stream, "staging.rev_snapshot")
+    assert n == 2
+    rows = ws.sql("SELECT Product, Revenue::VARCHAR AS rev FROM staging.rev_snapshot ORDER BY Product")
+    assert len(rows) == 2
+    assert rows[0]["Product"] == "Core"
+    assert ws.verify() > 0
+
+
+def test_arrow_pyarrow_optional(ws):
+    pa = pytest.importorskip("pyarrow")
+    tbl = ws.query_arrow("query Revenue by Product where Time = @2026-01", versions=["Budget"])
+    assert tbl.num_rows == 2
+    assert pa.types.is_decimal128(tbl.schema.field("Revenue").type)
+    assert tbl.schema.field("Revenue").metadata.get(b"ftern:currency") == b"USD"
+    assert ws.import_arrow(tbl, "staging.from_pa") == 2
+
+
+def test_arrow_polars_optional(ws):
+    pl = pytest.importorskip("polars")
+    df = ws.query_polars("query Revenue by Product where Time = @2026-01", versions=["Budget"])
+    assert df.height == 2
+    assert isinstance(df.schema["Revenue"], pl.Decimal)
+    assert ws.import_arrow(df, "staging.from_pl") == 2

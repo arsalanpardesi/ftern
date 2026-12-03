@@ -26,9 +26,11 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tu
 from . import _ftern
 
 __all__ = [
-    "FternError", "Money", "Quantity", "Workspace", "QueryResult", "Run",
+    "ArrowStream", "FternError", "Money", "Quantity", "Workspace", "QueryResult", "Run",
     "open", "memory", "init", "templates", "add_template", "remove_template", "test_template", "spec_version", "value",
 ]
+
+ArrowStream = _ftern.ArrowStream
 
 
 class FternError(Exception):
@@ -171,6 +173,22 @@ class Run:
     def lineage(self, key: Optional[str] = None) -> List[Dict[str, Any]]:
         return _convert(self._ws.call("lineage", run_id=self.run_id, key=key)["rows"])
 
+    def to_stream(self) -> "ArrowStream":
+        """All detail rows of this run as a zero-copy Arrow PyCapsule stream."""
+        return self._ws._native(self._ws._w.run_arrow, self.run_id, self.columns)
+
+    def to_arrow(self):
+        """All detail rows of this run as a zero-copy `pyarrow.Table` (exact `decimal128`)."""
+        import pyarrow as pa  # optional dependency
+
+        return pa.table(self.to_stream())
+
+    def to_polars(self):
+        """All detail rows of this run as a zero-copy `polars.DataFrame` (exact `Decimal`)."""
+        import polars as pl  # optional dependency
+
+        return pl.from_arrow(self.to_stream())
+
     def __repr__(self) -> str:
         return f"Run({self.run_id}, identity_ok={self.identity_ok}, status={self.status!r})"
 
@@ -226,6 +244,42 @@ class Workspace:
     # -- reads -------------------------------------------------------------------------
     def query(self, text: str, versions: Optional[Iterable[str]] = None, as_recorded: Optional[str] = None) -> QueryResult:
         return QueryResult(self.call("query", query=text, versions=list(versions or []), as_recorded=as_recorded, page_rows=1_000_000))
+
+    def query_stream(
+        self,
+        text: str,
+        versions: Optional[Iterable[str]] = None,
+        as_recorded: Optional[str] = None,
+        money_as: str = "decimal",
+    ) -> "ArrowStream":
+        """Run a Tern query and return a zero-copy Arrow PyCapsule stream (`__arrow_c_stream__`).
+        `money_as="decimal"` (default) uses exact `Decimal128(38, scale)` with currency/unit
+        field metadata; `"triple"` adds `<col>_unit`; `"text"` keeps canonical strings."""
+        return self._native(self._w.query_arrow, text, list(versions or []), as_recorded, money_as)
+
+    def query_arrow(
+        self,
+        text: str,
+        versions: Optional[Iterable[str]] = None,
+        as_recorded: Optional[str] = None,
+        money_as: str = "decimal",
+    ):
+        """Run a Tern query and return a zero-copy `pyarrow.Table` (exact `decimal128`)."""
+        import pyarrow as pa  # optional dependency
+
+        return pa.table(self.query_stream(text, versions=versions, as_recorded=as_recorded, money_as=money_as))
+
+    def query_polars(
+        self,
+        text: str,
+        versions: Optional[Iterable[str]] = None,
+        as_recorded: Optional[str] = None,
+        money_as: str = "decimal",
+    ):
+        """Run a Tern query and return a zero-copy `polars.DataFrame` (exact `Decimal`)."""
+        import polars as pl  # optional dependency
+
+        return pl.from_arrow(self.query_stream(text, versions=versions, as_recorded=as_recorded, money_as=money_as))
 
     def explain(self, measure: str, cell: Dict[str, str], version: Optional[str] = None, depth: int = 2) -> Dict[str, Any]:
         return _convert(self.call("explain", measure=measure, cell=cell, version=version, depth=depth))
@@ -311,6 +365,24 @@ class Workspace:
 
     def export_parquet(self, directory: Union[str, os.PathLike]) -> int:
         return self._native(self._w.export_parquet, os.fspath(directory))
+
+    def import_arrow(self, table: Any, into: str) -> int:
+        """Bulk-import an Arrow-compatible table (Polars DataFrame, PyArrow Table/RecordBatch,
+        DuckDB relation, or ArrowStream) into `staging.<table>` (host only). Returns row count."""
+        return self._native(self._w.import_arrow, table, into)
+
+    @property
+    def calc_backend(self) -> Tuple[str, int]:
+        """Current `(calc_backend, pushdown_min_rows)`."""
+        return self._w.calc_backend
+
+    def set_calc_backend(self, mode: str, min_rows: int = 10_000) -> None:
+        """Set and persist the workspace calculation backend (`"auto"`, `"native"`, `"shadow"`)."""
+        self._native(self._w.set_calc_backend, mode, min_rows)
+
+    def use_calc_backend(self, mode: str, min_rows: int = 10_000) -> None:
+        """Override the calculation backend for this session only."""
+        self._native(self._w.use_calc_backend, mode, min_rows)
 
     def __repr__(self) -> str:
         return f"<ftern.Workspace model={self.model_hash and self.model_hash[:12]} read_only={self.read_only}>"

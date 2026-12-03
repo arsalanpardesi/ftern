@@ -187,7 +187,7 @@ enum Cmd {
         corpus: String,
         /// Run with SQL pushdown: `auto` (every eligible node pushed) or `shadow` (also
         /// checked against native cell by cell).
-        #[arg(long, default_value = "native")]
+        #[arg(long, default_value = "auto")]
         backend: String,
     },
     /// Show or set the workspace's calculation backend: `native`,
@@ -237,8 +237,8 @@ enum Cmd {
     Bench {
         #[arg(long, default_value = "s")]
         size: String,
-        /// `native`, or `auto` for SQL pushdown.
-        #[arg(long, default_value = "native")]
+        /// `auto` (default, hybrid native + SQL pushdown) or `native`.
+        #[arg(long, default_value = "auto")]
         backend: String,
         /// `pushdown_min_rows` for `--backend auto` (default 10000).
         #[arg(long)]
@@ -913,7 +913,7 @@ fn main() -> ExitCode {
             }
             Cmd::Conformance { corpus, backend } => {
                 let mode = ftern::CalcBackend::parse(backend).ok_or_else(|| format!("unknown backend {backend}"))?;
-                let calc = (mode != ftern::CalcBackend::Native).then_some((mode, 0));
+                let calc = Some((mode, 0));
                 let results = ftern_agent::conformance::run_corpus_with(std::path::Path::new(corpus), calc);
                 let failed: Vec<_> = results.iter().filter(|r| !r.passed).collect();
                 for f in &failed {

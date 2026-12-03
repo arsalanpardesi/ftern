@@ -21,6 +21,11 @@ fn corpus() {
 }
 
 #[test]
+fn corpus_native() {
+    run(Some((CalcBackend::Native, 0)));
+}
+
+#[test]
 fn corpus_with_pushdown() {
     run(Some((CalcBackend::Auto, 0)));
 }

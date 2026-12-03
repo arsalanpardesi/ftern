@@ -105,7 +105,7 @@ impl Workspace {
             model_hash: None,
             sources: vec![],
             as_recorded: None,
-            calc: (CalcBackend::Native, DEFAULT_MIN_ROWS),
+            calc: (CalcBackend::Auto, DEFAULT_MIN_ROWS),
             pushdown_db: DbConfig::default(),
         };
         ws.calc = ws.stored_calc()?;
@@ -153,16 +153,16 @@ impl Workspace {
     }
 
     /// The workspace's stored `calc_backend` and `pushdown_min_rows` (sql_pushdown_spec §9),
-    /// the latest recorded value of each; `native` and 100 000 when never set.
+    /// the latest recorded value of each; `auto` and 10 000 when never set.
     fn stored_calc(&self) -> Result<(CalcBackend, u64)> {
-        let mut out = (CalcBackend::Native, DEFAULT_MIN_ROWS);
+        let mut out = (CalcBackend::Auto, DEFAULT_MIN_ROWS);
         for r in self.store.rows(
             "SELECT key, value FROM ftern.setting WHERE key IN ('calc_backend', 'pushdown_min_rows') ORDER BY seq",
             &[],
         )? {
             let v = j_str(&r[1]);
             match j_str(&r[0]).as_str() {
-                "calc_backend" => out.0 = CalcBackend::parse(&v).unwrap_or(CalcBackend::Native),
+                "calc_backend" => out.0 = CalcBackend::parse(&v).unwrap_or(CalcBackend::Auto),
                 _ => out.1 = v.parse().unwrap_or(DEFAULT_MIN_ROWS),
             }
         }
@@ -291,7 +291,7 @@ impl Workspace {
             model_hash: None,
             sources: vec![],
             as_recorded: None,
-            calc: (CalcBackend::Native, DEFAULT_MIN_ROWS),
+            calc: (CalcBackend::Auto, DEFAULT_MIN_ROWS),
             pushdown_db: DbConfig::default(),
         };
         trial.install(cm.clone())?;

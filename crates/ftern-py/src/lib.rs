@@ -4,7 +4,10 @@
 //! The `ftern` Python package builds the idiomatic API on top and turns amounts into
 //! `decimal.Decimal`: no float crosses this boundary.
 
-use ftern::Workspace as Ws;
+mod arrow;
+
+use arrow::ArrowStream;
+use ftern::{ArrowMoneyMode, CalcBackend, Workspace as Ws};
 use ftern_agent::Agent;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
@@ -119,6 +122,63 @@ impl Workspace {
         self.agent.ws.store.export(dir).map_err(err)
     }
 
+    /// Run a Tern query and return an Arrow PyCapsule stream (zero-copy for Polars/PyArrow).
+    #[pyo3(signature = (query, versions = vec![], as_recorded = None, money_as = "decimal"))]
+    fn query_arrow(&self, query: &str, versions: Vec<String>, as_recorded: Option<&str>, money_as: &str) -> PyResult<ArrowStream> {
+        let mode = ArrowMoneyMode::parse(money_as).map_err(err)?;
+        let batch = self.agent.ws.query_arrow(query, &versions, as_recorded, mode).map_err(err)?;
+        Ok(ArrowStream::from_batch(batch))
+    }
+
+    /// Return all detail rows of an operator run as an Arrow PyCapsule stream.
+    fn run_arrow(&self, run_id: &str, columns: Vec<String>) -> PyResult<ArrowStream> {
+        let batch = self.agent.ws.run_arrow(run_id, &columns).map_err(err)?;
+        Ok(ArrowStream::from_batch(batch))
+    }
+
+    /// Bulk-import an Arrow-compatible table (Polars DataFrame, PyArrow Table/RecordBatch,
+    /// DuckDB relation, or `ArrowStream`) into `staging.<table>` (host only).
+    fn import_arrow(&mut self, table: &Bound<'_, PyAny>, into: &str) -> PyResult<usize> {
+        if self.agent.read_only {
+            return Err(err(ftern_types::Error::new(ftern_types::Code::Guard, "workspace is read-only")));
+        }
+        let (schema, batches) = arrow::read_arrow_input(table)?;
+        self.agent.ws.import_arrow(into, &schema, &batches).map_err(err)
+    }
+
+    /// Current calculation backend (`"auto"`, `"native"` or `"shadow"`) and `pushdown_min_rows`.
+    #[getter]
+    fn calc_backend(&self) -> (String, u64) {
+        (self.agent.ws.calc.0.as_str().to_string(), self.agent.ws.calc.1)
+    }
+
+    /// Set and persist the workspace calculation backend (host only).
+    #[pyo3(signature = (mode, min_rows = 10000))]
+    fn set_calc_backend(&mut self, mode: &str, min_rows: u64) -> PyResult<()> {
+        if self.agent.read_only {
+            return Err(err(ftern_types::Error::new(ftern_types::Code::Guard, "workspace is read-only")));
+        }
+        let m = CalcBackend::parse(mode).ok_or_else(|| {
+            err(ftern_types::Error::new(
+                ftern_types::Code::Type,
+                format!("unknown calc_backend {mode:?}: use \"auto\", \"native\" or \"shadow\""),
+            ))
+        })?;
+        self.agent.ws.set_calc_backend(m, min_rows).map_err(err)
+    }
+
+    /// Override the calculation backend for this session only (host only).
+    #[pyo3(signature = (mode, min_rows = 10000))]
+    fn use_calc_backend(&mut self, mode: &str, min_rows: u64) -> PyResult<()> {
+        let m = CalcBackend::parse(mode).ok_or_else(|| {
+            err(ftern_types::Error::new(
+                ftern_types::Code::Type,
+                format!("unknown calc_backend {mode:?}: use \"auto\", \"native\" or \"shadow\""),
+            ))
+        })?;
+        self.agent.ws.use_calc_backend(m, min_rows).map_err(err)
+    }
+
     #[getter]
     fn model_hash(&self) -> Option<String> {
         self.agent.ws.model_hash.clone()
@@ -193,6 +253,7 @@ fn spec_version() -> &'static str {
 #[pymodule]
 fn _ftern(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Workspace>()?;
+    m.add_class::<ArrowStream>()?;
     m.add_function(wrap_pyfunction!(init, m)?)?;
     m.add_function(wrap_pyfunction!(templates, m)?)?;
     m.add_function(wrap_pyfunction!(add_template, m)?)?;
