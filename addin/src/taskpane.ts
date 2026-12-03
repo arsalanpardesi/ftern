@@ -13,6 +13,7 @@ import {
   PivotSpec,
   StatementSpec,
   buildPivotQuery,
+  diffResultToTables,
   formatValueForExcel,
   gridId,
   mergeKeyRows,
@@ -23,6 +24,8 @@ import {
   presetFields,
   queryColumns,
   rebaseKeyRows,
+  reviewResultToTable,
+  sensitivityResultToMatrix,
   statementColumns,
   statementLineKind,
 } from "./core.js";
@@ -602,6 +605,7 @@ async function refreshStatus(): Promise<void> {
 
     const books = ((orient.books as string[]) ?? ["mgmt"]).map((b) => ({ value: b, label: b }));
     populateSelect("stmt-book", books);
+    populateSelect("rev-book", books);
     if (books.some((b) => b.value === "US.mgmt")) (el("stmt-book") as HTMLSelectElement).value = "US.mgmt";
 
     const versionsRaw = (orient.versions as Array<any>) ?? [];
@@ -619,6 +623,11 @@ async function refreshStatus(): Promise<void> {
     populateSelect("pivot-version", verOpts);
     populateSelect("pivot-compare", [{ value: "", label: "None" }, ...verOpts]);
     populateSelect("write-version", verOpts);
+    populateSelect("sens-version", verOpts);
+    populateSelect("diff-left", verOpts);
+    populateSelect("diff-right", verOpts);
+    populateSelect("rev-version", fcstOpts.length ? fcstOpts : verOpts);
+    populateSelect("rev-compare", [{ value: "", label: "None" }, ...verOpts]);
     for (const id of ["stmt-version", "pivot-version", "write-version"]) {
       if (verOpts.some((v) => v.value === "Fcst")) (el(id) as HTMLSelectElement).value = "Fcst";
     }
@@ -626,6 +635,12 @@ async function refreshStatus(): Promise<void> {
     allNodes = ((orient.nodes as OrientNode[]) ?? []);
     const inputOpts = allNodes.filter((n) => n.kind === "input").map((n) => ({ value: n.name, label: `${n.name} ${n.over}` }));
     populateSelect("write-input", inputOpts);
+    const measOpts = allNodes
+      .filter((n) => n.kind === "measure")
+      .map((n) => ({ value: n.name, label: n.name }));
+    populateSelect("sens-measure", measOpts.length ? measOpts : inputOpts);
+    populateSelect("sens-driver1", inputOpts);
+    populateSelect("sens-driver2", [{ value: "", label: "None (1D)" }, ...inputOpts]);
 
     const dims = (orient.dimensions as Array<{ name: string; levels: string[]; time: boolean }>) ?? [];
     const timeDim = dims.find((d) => d.time)?.name;
@@ -745,6 +760,17 @@ function wireEvents(): void {
   el("btn-stmt-is").addEventListener("click", () => { void insertStatement("is"); });
   el("btn-stmt-bs").addEventListener("click", () => { void insertStatement("bs"); });
   el("btn-stmt-cf").addEventListener("click", () => { void insertStatement("cf"); });
+  el("btn-stmt-pack").addEventListener("click", async () => {
+    try {
+      await insertStatement("is");
+      await insertStatement("bs");
+      await insertStatement("cf");
+      await refreshAll();
+      showOk("Inserted full 3-Statement Board Pack (P&L, Balance Sheet, Cash Flow + stamp).");
+    } catch (err) {
+      showError(String(err));
+    }
+  });
 
   // Tab 2: Pivot Builder
   el("field-search").addEventListener("input", () => {
@@ -812,6 +838,201 @@ function wireEvents(): void {
     el("conflict-banner").classList.add("hidden");
     setText("write-output", "");
   });
+  el("btn-stage-active").addEventListener("click", async () => {
+    try {
+      const activeKey = await lookupActiveCellKey();
+      if (!activeKey) {
+        showError("Select an edited cell inside an ftern grid first.");
+        return;
+      }
+      let rawVal: unknown = "";
+      if (typeof Excel !== "undefined" && Excel.run) {
+        rawVal = await Excel.run(async (ctx: any) => {
+          const rng = ctx.workbook.getSelectedRange();
+          rng.load("values");
+          await ctx.sync();
+          return rng.values?.[0]?.[0];
+        });
+      }
+      const decStr = typeof rawVal === "number" ? numberToDecimalString(rawVal) : String(rawVal ?? "").trim();
+      if (!decStr) {
+        showError("Active cell is empty; enter a number before staging.");
+        return;
+      }
+      queue.add({
+        version: activeKey.version,
+        input: activeKey.measure,
+        cell: activeKey.cell,
+        mode: "set",
+        value: decStr,
+      });
+      updatePendingUi();
+      showOk(`Staged ${activeKey.measure} = ${decStr} (${activeKey.version}).`);
+    } catch (err) {
+      showError(String(err));
+    }
+  });
+  const doHold = async (held: boolean) => {
+    try {
+      const activeKey = await lookupActiveCellKey();
+      const version = activeKey?.version || (el("write-version") as HTMLSelectElement).value;
+      const input = activeKey?.measure || (el("write-input") as HTMLSelectElement).value;
+      const cell = activeKey?.cell && Object.keys(activeKey.cell).length > 0
+        ? activeKey.cell
+        : parseCoords((el("write-cell") as HTMLInputElement).value);
+      const r = await client.call("hold", { version, input, cell, held });
+      setText("write-output", JSON.stringify(r, null, 2));
+      if (r.ok) showOk(`${held ? "Held" : "Released"} ${input} in ${version}.`);
+      else showError(`${r.error?.code}: ${r.error?.message}`);
+    } catch (err) {
+      showError(String(err));
+    }
+  };
+  el("btn-hold-cell").addEventListener("click", () => { void doHold(true); });
+  el("btn-release-hold").addEventListener("click", () => { void doHold(false); });
+
+  // Tab 4: Analyze (Sensitivity, Diff & Health Review)
+  el("btn-run-sens").addEventListener("click", async () => {
+    try {
+      showError(null);
+      const measure = (el("sens-measure") as HTMLSelectElement).value;
+      const version = (el("sens-version") as HTMLSelectElement).value;
+      const kind = (el("sens-kind") as HTMLSelectElement).value as "grid" | "tornado";
+      const d1 = (el("sens-driver1") as HTMLSelectElement).value;
+      const d2 = (el("sens-driver2") as HTMLSelectElement).value;
+      const steps = (el("sens-steps") as HTMLInputElement).value
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (steps.length === 0) {
+        showError("Enter at least one step (e.g. -10%, 0%, 10%).");
+        return;
+      }
+      const drivers: Array<Record<string, unknown>> = [];
+      if (kind === "tornado") {
+        const lo = steps[0];
+        const hi = steps[steps.length - 1];
+        drivers.push({ input: d1, mode: "adjust", low: lo, high: hi });
+        if (d2 && d2 !== d1) drivers.push({ input: d2, mode: "adjust", low: lo, high: hi });
+      } else {
+        drivers.push({ input: d1, mode: "adjust", values: steps });
+        if (d2 && d2 !== d1) drivers.push({ input: d2, mode: "adjust", values: steps });
+      }
+      const reply = await client.call("run", {
+        operator: "sensitivity_v1",
+        args: { measure, version, kind, drivers },
+      });
+      if (!reply.ok) {
+        showError(`${reply.error?.code}: ${reply.error?.message}`);
+        return;
+      }
+      const mat = sensitivityResultToMatrix(reply as unknown as Record<string, unknown>, kind);
+      await writeMatrixToSheet({
+        sheetName: kind === "tornado" ? "Tornado" : "Sensitivity",
+        title: `${currentModel} — ${mat.title} (${measure}, ${version})`,
+        headers: mat.headers,
+        rows: mat.rows,
+        rowKinds: mat.rows.map((_, i) => (i === mat.baseRow ? "subtotal" : "normal")),
+        footnote: `ftern sensitivity_v1 · identity_ok · model ${currentHash?.slice(0, 12) ?? ""} · seq ${currentSeq}`,
+        keyRows: [],
+      });
+      showOk(`Inserted ${mat.title}.`);
+    } catch (err) {
+      showError(String(err));
+    }
+  });
+
+  el("btn-run-diff").addEventListener("click", async () => {
+    try {
+      showError(null);
+      const left = (el("diff-left") as HTMLSelectElement).value;
+      const right = (el("diff-right") as HTMLSelectElement).value;
+      const asRecordedRight = (el("diff-as-recorded") as HTMLInputElement).value.trim() || undefined;
+      const reply = await client.call("diff", {
+        left,
+        right,
+        as_recorded_right: asRecordedRight,
+        limit: 100,
+      });
+      if (!reply.ok) {
+        showError(`${reply.error?.code}: ${reply.error?.message}`);
+        return;
+      }
+      const tables = diffResultToTables(reply as unknown as Record<string, unknown>);
+      const rows: Array<Array<number | string>> = [
+        ...tables.summaryRows.map(([k, v]) => [k, v, "", "", ""]),
+        ["", "", "", "", ""],
+        tables.impactHeaders.concat([""]),
+        ...tables.impactRows.map((r) => [...r, ""]),
+        ["", "", "", "", ""],
+        tables.inputHeaders,
+        ...tables.inputRows,
+      ];
+      const kinds: LineKind[] = rows.map((_, i) =>
+        i === tables.summaryRows.length + 1 || i === tables.summaryRows.length + 3 + tables.impactRows.length
+          ? "subtotal"
+          : "normal",
+      );
+      await writeMatrixToSheet({
+        sheetName: "Scenario Diff",
+        title: `${currentModel} — Diff: ${left} vs ${right}${asRecordedRight ? ` (${asRecordedRight})` : ""}`,
+        headers: ["Item", "Cell / Left", "Left / Right", "Right / Delta", "Delta"],
+        rows,
+        rowKinds: kinds,
+        footnote: `ftern diff (delta = left - right) · model ${currentHash?.slice(0, 12) ?? ""} · seq ${currentSeq}`,
+        keyRows: [],
+      });
+      showOk(`Inserted Scenario Diff (${tables.inputRows.length} input change(s), ${tables.impactRows.length} measure impact(s)).`);
+    } catch (err) {
+      showError(String(err));
+    }
+  });
+
+  const executeReview = async (insertSheet: boolean) => {
+    try {
+      showError(null);
+      const book = (el("rev-book") as HTMLSelectElement).value;
+      const version = (el("rev-version") as HTMLSelectElement).value;
+      const compare = (el("rev-compare") as HTMLSelectElement).value || undefined;
+      const materiality = (el("rev-materiality") as HTMLInputElement).value.trim() || undefined;
+      const periodKeys = fiscalPeriods.map((p) => p.key);
+      const from = periodKeys[0] ?? "2026-01";
+      const to = periodKeys[periodKeys.length - 1] ?? "2026-12";
+      const args: Record<string, unknown> = { book, from, to, version };
+      if (compare) args.compare = compare;
+      if (materiality) args.materiality = materiality;
+      const reply = await client.call("run", { operator: "review_v1", args });
+      if (!reply.ok) {
+        showError(`${reply.error?.code}: ${reply.error?.message}`);
+        return;
+      }
+      const rev = reviewResultToTable(reply as unknown as Record<string, unknown>);
+      const statusLine = rev.clean
+        ? `CLEAN: ${rev.checksPassed}/${rev.checksTotal} checks passed · ${rev.warnings} warn · ${rev.materialVariances} material variance(s)`
+        : `ISSUES FOUND: ${rev.errors} error(s) · ${rev.warnings} warn · ${rev.checksPassed}/${rev.checksTotal} passed`;
+      setText(
+        "review-output",
+        [statusLine, "", ...rev.rows.map((r) => `[${r[0]}] ${r[1]}/${r[2]}: ${r[3]} — ${r[4]}`)].join("\n"),
+      );
+      if (rev.clean) showOk(statusLine);
+      else showError(statusLine);
+      if (insertSheet) {
+        await writeMatrixToSheet({
+          sheetName: "Close Review",
+          title: `${currentModel} — Close & Plan Health Review (${version})`,
+          headers: rev.headers,
+          rows: rev.rows,
+          rowKinds: rev.rows.map((r) => (r[0] === "error" ? "subtotal" : "normal")),
+          footnote: `ftern review_v1 · ${statusLine} · model ${currentHash?.slice(0, 12) ?? ""} · seq ${currentSeq}`,
+          keyRows: [],
+        });
+      }
+    } catch (err) {
+      showError(String(err));
+    }
+  };
+  el("btn-run-review").addEventListener("click", () => { void executeReview(false); });
+  el("btn-insert-review").addEventListener("click", () => { void executeReview(true); });
 
   // Tab 4: Inspect & Pack
   el("btn-explain").addEventListener("click", async () => {

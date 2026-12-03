@@ -33,6 +33,7 @@
     <button type="button" class="tab active" data-tab="statements">Statements</button>
     <button type="button" class="tab" data-tab="pivot">Pivot</button>
     <button type="button" class="tab" data-tab="plan">Plan</button>
+    <button type="button" class="tab" data-tab="analyze">Analyze</button>
     <button type="button" class="tab" data-tab="inspect">Inspect</button>
   </nav>
 
@@ -73,6 +74,10 @@
       <button id="btn-stmt-cf" type="button" class="stmt-card">
         <div class="stmt-name">Cash Flow Statement (Indirect)</div>
         <div class="stmt-desc">Operating, Investing &amp; Financing cash flows (strict cash tie-out)</div>
+      </button>
+      <button id="btn-stmt-pack" type="button" class="stmt-card primary">
+        <div class="stmt-name">Insert Full 3-Statement Board Pack</div>
+        <div class="stmt-desc">Generates P&amp;L, Balance Sheet, Cash Flow, and provenance stamp in one click</div>
       </button>
     </div>
   </main>
@@ -176,12 +181,110 @@
       <input id="write-reason" type="text" placeholder="Q4 AI infrastructure update"/>
       <div class="actions">
         <button id="btn-stage-edit" type="button">Stage Edit</button>
+        <button id="btn-stage-active" type="button">Stage Active Cell</button>
         <button id="btn-preview-batch" type="button">Preview</button>
         <button id="btn-commit-batch" type="button" class="primary">Commit</button>
         <button id="btn-clear-batch" type="button">Clear</button>
       </div>
+      <div class="actions">
+        <button id="btn-hold-cell" type="button">Hold Cell</button>
+        <button id="btn-release-hold" type="button">Release Hold</button>
+      </div>
       <div id="pending-summary" class="mono small">0 pending edit(s)</div>
       <pre id="write-output" class="output"></pre>
+    </div>
+  </main>
+
+  <!-- TAB 4: ANALYZE (SENSITIVITY, DIFF & HEALTH REVIEW) -->
+  <main id="tab-analyze" class="tab-panel hidden">
+    <div class="card">
+      <div class="card-title">Sensitivity &amp; Tornado Analysis</div>
+      <p class="hint">Sweep 1 or 2 drivers in isolated scratch evaluations and insert an exact matrix or tornado ranking.</p>
+      <div class="two-col">
+        <div>
+          <label for="sens-measure">Target Measure</label>
+          <select id="sens-measure"></select>
+        </div>
+        <div>
+          <label for="sens-version">Version</label>
+          <select id="sens-version"></select>
+        </div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label for="sens-driver1">Driver 1 (Rows)</label>
+          <select id="sens-driver1"></select>
+        </div>
+        <div>
+          <label for="sens-driver2">Driver 2 (Cols, optional)</label>
+          <select id="sens-driver2"></select>
+        </div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label for="sens-kind">Layout</label>
+          <select id="sens-kind">
+            <option value="grid">1D / 2D Sensitivity Grid</option>
+            <option value="tornado">Tornado Ranking</option>
+          </select>
+        </div>
+        <div>
+          <label for="sens-steps">Steps (comma-separated)</label>
+          <input id="sens-steps" type="text" value="-10%, -5%, 0%, 5%, 10%"/>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-run-sens" type="button" class="primary grow">Insert Sensitivity Table</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Scenario &amp; Time-Travel Diff</div>
+      <div class="two-col">
+        <div>
+          <label for="diff-left">Left Version</label>
+          <select id="diff-left"></select>
+        </div>
+        <div>
+          <label for="diff-right">Right Version</label>
+          <select id="diff-right"></select>
+        </div>
+      </div>
+      <label for="diff-as-recorded">Right as_recorded (optional UTC ISO-8601)</label>
+      <input id="diff-as-recorded" type="text" placeholder="Leave blank for live version comparison"/>
+      <div class="actions">
+        <button id="btn-run-diff" type="button" class="primary grow">Insert Scenario Diff</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Close &amp; Plan Health Review</div>
+      <p class="hint">Checks model assertions, audit hash chain, Trial Balance, P&amp;L, Balance Sheet, and strict Cash Flow ties.</p>
+      <div class="two-col">
+        <div>
+          <label for="rev-book">Book</label>
+          <select id="rev-book"></select>
+        </div>
+        <div>
+          <label for="rev-version">Version</label>
+          <select id="rev-version"></select>
+        </div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label for="rev-compare">Compare To (optional)</label>
+          <select id="rev-compare"></select>
+        </div>
+        <div>
+          <label for="rev-materiality">Materiality (optional)</label>
+          <input id="rev-materiality" type="text" placeholder="10000"/>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-run-review" type="button" class="primary">Run Health Check</button>
+        <button id="btn-insert-review" type="button">Insert Review Sheet</button>
+      </div>
+      <pre id="review-output" class="output"></pre>
     </div>
   </main>
 
