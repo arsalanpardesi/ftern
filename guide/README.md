@@ -13,6 +13,7 @@ feature. For a short overview, see the [project README](../README.md).
 | [Operators](operators.md) | The 27 built-in operators and their identities (generated) |
 | [Templates](templates.md) | Built-in templates, your own template library, template tests |
 | [Excel and files](excel.md) | The live Excel add-in, and xlsx, CSV and Parquet import and export |
+| [ERP connectors](connectors.md) | Host-only QuickBooks Online and Xero syncs, immutable snapshots, and tie-outs |
 | [Agents, MCP and HTTP](agents.md) | The agent verbs, MCP, JSON over HTTP, and what agents can and cannot do |
 | [Python, Node, browser and Rust](bindings.md) | Using ftern from code |
 | [Audit, lineage and time travel](audit.md) | Explain, the audit chain, `verify`, `--as-recorded`, guarded SQL |

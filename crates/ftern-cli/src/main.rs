@@ -283,21 +283,40 @@ enum ConnectCmd {
         #[arg(long, default_value = "sandbox")]
         env: String,
     },
-    /// Propose candidate account and member mappings from a snapshot (writes nothing).
+    /// Run the OAuth 2.0 loopback authorization flow and save tokens to FTERN_CONNECT_CREDENTIALS.
+    Auth {
+        /// Path to `connectors/<name>.toml`.
+        config: String,
+        /// Loopback callback port (default: 8787).
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+    },
+    /// Authenticate and read one reference object from the ERP (requires allow_remote_sources).
+    Test {
+        /// Path to `connectors/<name>.toml`.
+        config: String,
+    },
+    /// Propose candidate account and member mappings from a snapshot or live extract (writes nothing).
     Propose {
         /// Path to `connectors/<name>.toml`.
         config: String,
-        /// Snapshot directory (`manifest.json` + `data.json`).
+        /// Snapshot directory (`manifest.json` + `data.json`); omit to extract live.
         #[arg(long)]
-        snapshot: String,
+        snapshot: Option<String>,
+        /// Inclusive period range `FROM..TO` when extracting live.
+        #[arg(long)]
+        periods: Option<String>,
     },
-    /// Map, tie out, and incrementally sync a snapshot into the workspace ledger.
+    /// Map, tie out, and incrementally sync a snapshot or live extract into the workspace ledger.
     Sync {
         /// Path to `connectors/<name>.toml`.
         config: String,
-        /// Snapshot directory (`manifest.json` + `data.json`).
+        /// Snapshot directory (`manifest.json` + `data.json`); omit to extract live.
         #[arg(long)]
-        snapshot: String,
+        snapshot: Option<String>,
+        /// Optional directory to archive the extracted immutable snapshot.
+        #[arg(long)]
+        save_snapshot: Option<String>,
         /// Inclusive period range `FROM..TO` (e.g. `2026-01..2026-06`).
         #[arg(long)]
         periods: Option<String>,
@@ -926,10 +945,57 @@ fn main() -> ExitCode {
                     println!("wrote {}", path.display());
                     true
                 }
-                ConnectCmd::Propose { config, snapshot } => {
+                ConnectCmd::Auth { config, port } => {
+                    let cfg = ftern_connect::ConnectorConfig::load(std::path::Path::new(config)).map_err(|e| e.to_string())?;
+                    match cfg.connector {
+                        ftern_connect::ConnectorKind::QuickBooks => {
+                            ftern_connect::QuickBooks::new().auth_loopback(&cfg, *port).map_err(|e| e.to_string())?;
+                            println!("saved OAuth tokens for {}", cfg.name);
+                        }
+                        ftern_connect::ConnectorKind::Xero => {
+                            ftern_connect::Xero::new().auth_loopback(&cfg, *port).map_err(|e| e.to_string())?;
+                            println!("saved OAuth tokens for {}", cfg.name);
+                        }
+                    }
+                    true
+                }
+                ConnectCmd::Test { config } => {
+                    let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                    ftern_connect::require_remote_allowed(&ws).map_err(|e| e.to_string())?;
+                    let cfg = ftern_connect::ConnectorConfig::load(std::path::Path::new(config)).map_err(|e| e.to_string())?;
+                    let res = match cfg.connector {
+                        ftern_connect::ConnectorKind::QuickBooks => {
+                            use ftern_connect::Connector;
+                            ftern_connect::QuickBooks::new().test_connection(&cfg).map_err(|e| e.to_string())?
+                        }
+                        ftern_connect::ConnectorKind::Xero => {
+                            use ftern_connect::Connector;
+                            ftern_connect::Xero::new().test_connection(&cfg).map_err(|e| e.to_string())?
+                        }
+                    };
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                    true
+                }
+                ConnectCmd::Propose { config, snapshot, periods } => {
                     let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
                     let cfg = ftern_connect::ConnectorConfig::load(std::path::Path::new(config)).map_err(|e| e.to_string())?;
-                    let snap = ftern_connect::Snapshot::read_dir(std::path::Path::new(snapshot)).map_err(|e| e.to_string())?;
+                    let snap = match snapshot {
+                        Some(dir) => ftern_connect::Snapshot::read_dir(std::path::Path::new(dir)).map_err(|e| e.to_string())?,
+                        None => {
+                            ftern_connect::require_remote_allowed(&ws).map_err(|e| e.to_string())?;
+                            let range = parse_period_range(periods.as_deref())?;
+                            match cfg.connector {
+                                ftern_connect::ConnectorKind::QuickBooks => {
+                                    use ftern_connect::Connector;
+                                    ftern_connect::QuickBooks::new().extract(&cfg, range.as_ref()).map_err(|e| e.to_string())?
+                                }
+                                ftern_connect::ConnectorKind::Xero => {
+                                    use ftern_connect::Connector;
+                                    ftern_connect::Xero::new().extract(&cfg, range.as_ref()).map_err(|e| e.to_string())?
+                                }
+                            }
+                        }
+                    };
                     let prop = ftern_connect::propose(&ws, &cfg, &snap);
                     println!("{}", serde_json::to_string_pretty(&prop.to_json()).unwrap_or_default());
                     true
@@ -937,20 +1003,33 @@ fn main() -> ExitCode {
                 ConnectCmd::Sync {
                     config,
                     snapshot,
+                    save_snapshot,
                     periods,
                     dry_run,
                 } => {
                     let mut ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
                     ws.actor = cli.actor.clone();
                     let cfg = ftern_connect::ConnectorConfig::load(std::path::Path::new(config)).map_err(|e| e.to_string())?;
-                    let snap = ftern_connect::Snapshot::read_dir(std::path::Path::new(snapshot)).map_err(|e| e.to_string())?;
-                    let range = match periods {
-                        Some(r) => {
-                            let (a, b) = r.split_once("..").ok_or_else(|| format!("--periods must be FROM..TO, got {r}"))?;
-                            Some((a.to_string(), b.to_string()))
+                    let range = parse_period_range(periods.as_deref())?;
+                    let mut snap = match snapshot {
+                        Some(dir) => ftern_connect::Snapshot::read_dir(std::path::Path::new(dir)).map_err(|e| e.to_string())?,
+                        None => {
+                            ftern_connect::require_remote_allowed(&ws).map_err(|e| e.to_string())?;
+                            match cfg.connector {
+                                ftern_connect::ConnectorKind::QuickBooks => {
+                                    use ftern_connect::Connector;
+                                    ftern_connect::QuickBooks::new().extract(&cfg, range.as_ref()).map_err(|e| e.to_string())?
+                                }
+                                ftern_connect::ConnectorKind::Xero => {
+                                    use ftern_connect::Connector;
+                                    ftern_connect::Xero::new().extract(&cfg, range.as_ref()).map_err(|e| e.to_string())?
+                                }
+                            }
                         }
-                        None => None,
                     };
+                    if let Some(dir) = save_snapshot {
+                        snap.write_dir(std::path::Path::new(dir)).map_err(|e| e.to_string())?;
+                    }
                     let opts = ftern_connect::SyncOpts {
                         periods: range,
                         dry_run: *dry_run,
@@ -1191,5 +1270,15 @@ fn main() -> ExitCode {
             eprintln!("ftern: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+fn parse_period_range(periods: Option<&str>) -> std::result::Result<Option<(String, String)>, String> {
+    match periods {
+        Some(r) => {
+            let (a, b) = r.split_once("..").ok_or_else(|| format!("--periods must be FROM..TO, got {r}"))?;
+            Ok(Some((a.to_string(), b.to_string())))
+        }
+        None => Ok(None),
     }
 }
