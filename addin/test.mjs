@@ -9,6 +9,7 @@ import {
   PendingEditQueue,
   QueryBatcher,
   buildPivotQuery,
+  diffResultToTables,
   formatValueForExcel,
   isFormulaTrigger,
   numberToDecimalString,
@@ -19,6 +20,8 @@ import {
   presetFields,
   queryColumns,
   rebaseKeyRows,
+  reviewResultToTable,
+  sensitivityResultToMatrix,
   statementColumns,
   statementLineKind,
 } from "./dist/core.js";
@@ -224,4 +227,57 @@ test("queryColumns adds a version column only when rows span versions", () => {
   assert.deepEqual(queryColumns(one), ["Product", "Revenue"]);
   const two = { columns: ["Product", "Revenue"], first_page: [{ version: "Budget" }, { version: "Fcst" }] };
   assert.deepEqual(queryColumns(two), ["version", "Product", "Revenue"]);
+});
+
+test("sensitivityResultToMatrix builds 2D matrix with base highlight and tornado table", () => {
+  const reply2d = {
+    summary: { base: "1000.00 USD" },
+    detail: {
+      columns: ["SeatPrice", "Seats", "value", "delta"],
+      first_page: [
+        ["-10%", "-5%", "855.00 USD", "-145.00 USD"],
+        ["-10%", "0%", "900.00 USD", "-100.00 USD"],
+        ["0%", "-5%", "950.00 USD", "-50.00 USD"],
+        ["0%", "0%", "1000.00 USD", "0.00 USD"],
+      ],
+    },
+  };
+  const m = sensitivityResultToMatrix(reply2d, "grid");
+  assert.deepEqual(m.headers, ["SeatPrice \\ Seats", "-5%", "0%"]);
+  assert.equal(m.rows.length, 2);
+  assert.equal(m.baseRow, 1);
+  assert.equal(m.baseCol, 2);
+  assert.equal(m.rows[1][2], 1000);
+
+  const tornado = sensitivityResultToMatrix(
+    {
+      summary: { base: "1000.00 USD" },
+      detail: {
+        columns: ["driver", "low_step", "high_step", "low_value", "high_value", "low_delta", "high_delta", "swing"],
+        first_page: [["Seats", "-20%", "20%", "800.00 USD", "1200.00 USD", "-200.00 USD", "200.00 USD", "400.00 USD"]],
+      },
+    },
+    "tornado",
+  );
+  assert.deepEqual(tornado.headers, ["Driver", "Low", "High", "Low Value", "High Value", "Swing"]);
+  assert.equal(tornado.rows[0][5], 400);
+});
+
+test("diffResultToTables and reviewResultToTable shape Analyze tab outputs cleanly", () => {
+  const diff = diffResultToTables({
+    summary: { left_version: "Fcst", right_version: "Budget", model_changed: false, input_changes: 1, measure_changes: 1 },
+    input_changes: [{ input: "SeatPrice", cell: "Product=Core", left: "99.00 USD", right: "85.00 USD", delta: "14.00 USD" }],
+    measure_impacts: [{ measure: "Revenue", left: "1200.00 USD", right: "1000.00 USD", delta: "200.00 USD" }],
+  });
+  assert.equal(diff.inputRows.length, 1);
+  assert.equal(diff.inputRows[0][4], 14);
+  assert.equal(diff.impactRows[0][3], 200);
+
+  const rev = reviewResultToTable({
+    summary: { clean: true, errors: 0, warnings: 0, material_variances: 1, checks_passed: 6, checks_total: 6 },
+    detail: { first_page: [["ok", "statement", "balance_sheet_v1", "pass", "identity_ok"]] },
+  });
+  assert.equal(rev.clean, true);
+  assert.equal(rev.checksPassed, 6);
+  assert.equal(rev.rows[0][2], "balance_sheet_v1");
 });

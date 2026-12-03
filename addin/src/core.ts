@@ -562,3 +562,162 @@ export function pivotQueryToMatrix(
   return { headers, rows: matrixRows, rowKinds, keyRows };
 }
 
+export interface SensitivityMatrix {
+  title: string;
+  headers: string[];
+  rows: Array<Array<number | string>>;
+  baseRow?: number;
+  baseCol?: number;
+}
+
+/**
+ * Turn a `sensitivity_v1` operator reply into a 1D table, 2D Excel heatmap matrix, or
+ * tornado ranking table. Preserves exact `formatValueForExcel` precision rules.
+ */
+export function sensitivityResultToMatrix(
+  reply: Record<string, unknown>,
+  kind: "grid" | "tornado" = "grid",
+): SensitivityMatrix {
+  const summary = (reply.summary ?? {}) as Record<string, unknown>;
+  const detail = (reply.detail ?? {}) as Record<string, unknown>;
+  const cols = (detail.columns ?? []) as string[];
+  const rawRows = (detail.first_page ?? []) as Array<unknown[]>;
+
+  if (kind === "tornado") {
+    const rows = rawRows.map((r) => [
+      String(r[0] ?? ""),
+      String(r[1] ?? ""),
+      String(r[2] ?? ""),
+      formatValueForExcel(r[3]),
+      formatValueForExcel(r[4]),
+      formatValueForExcel(r[7]),
+    ]);
+    return {
+      title: `Tornado Sensitivity (Base: ${String(summary.base ?? "")})`,
+      headers: ["Driver", "Low", "High", "Low Value", "High Value", "Swing"],
+      rows,
+    };
+  }
+
+  // 2D Grid: [driver0, driver1, value, delta] -> true 2D matrix
+  if (cols.length >= 4) {
+    const rLabels: string[] = [];
+    const cLabels: string[] = [];
+    const grid = new Map<string, unknown>();
+    for (const r of rawRows) {
+      const rl = String(r[0] ?? "");
+      const cl = String(r[1] ?? "");
+      if (!rLabels.includes(rl)) rLabels.push(rl);
+      if (!cLabels.includes(cl)) cLabels.push(cl);
+      grid.set(`${rl}\0${cl}`, r[2]);
+    }
+    const headers = [`${cols[0]} \\ ${cols[1]}`, ...cLabels];
+    let baseRow: number | undefined;
+    let baseCol: number | undefined;
+    const rows: Array<Array<number | string>> = [];
+    for (let i = 0; i < rLabels.length; i++) {
+      const rl = rLabels[i];
+      const out: Array<number | string> = [rl];
+      for (let j = 0; j < cLabels.length; j++) {
+        const cl = cLabels[j];
+        if ((rl === "0%" || rl === "0") && (cl === "0%" || cl === "0")) {
+          baseRow = i;
+          baseCol = j + 1;
+        }
+        out.push(formatValueForExcel(grid.get(`${rl}\0${cl}`)));
+      }
+      rows.push(out);
+    }
+    return {
+      title: `2D Sensitivity: ${cols[0]} × ${cols[1]} (Base: ${String(summary.base ?? "")})`,
+      headers,
+      rows,
+      baseRow,
+      baseCol,
+    };
+  }
+
+  // 1D Grid: [driver0, value, delta]
+  const rows = rawRows.map((r) => [
+    String(r[0] ?? ""),
+    formatValueForExcel(r[1]),
+    formatValueForExcel(r[2]),
+  ]);
+  return {
+    title: `1D Sensitivity: ${cols[0] ?? "Driver"} (Base: ${String(summary.base ?? "")})`,
+    headers: [cols[0] ?? "Driver", "Value", "Delta vs Base"],
+    rows,
+  };
+}
+
+export interface DiffTables {
+  summaryRows: Array<[string, string | number]>;
+  inputHeaders: string[];
+  inputRows: Array<Array<number | string>>;
+  impactHeaders: string[];
+  impactRows: Array<Array<number | string>>;
+}
+
+/** Turn a `diff` verb reply into Excel-ready summary, input change, and measure impact tables. */
+export function diffResultToTables(reply: Record<string, unknown>): DiffTables {
+  const s = (reply.summary ?? {}) as Record<string, unknown>;
+  const summaryRows: Array<[string, string | number]> = [
+    ["Left Version", String(s.left_version ?? "")],
+    ["Right Version", String(s.right_version ?? "")],
+    ["Model Changed", s.model_changed ? "Yes" : "No"],
+    ["Changed Inputs", Number(s.input_changes ?? 0)],
+    ["Changed Measures", Number(s.measure_changes ?? 0)],
+  ];
+  const inputs = (reply.input_changes ?? []) as Array<Record<string, unknown>>;
+  const inputRows = inputs.map((r) => [
+    String(r.input ?? ""),
+    String(r.cell ?? ""),
+    formatValueForExcel(r.left),
+    formatValueForExcel(r.right),
+    formatValueForExcel(r.delta),
+  ]);
+  const impacts = (reply.measure_impacts ?? []) as Array<Record<string, unknown>>;
+  const impactRows = impacts.map((r) => [
+    String(r.measure ?? ""),
+    formatValueForExcel(r.left),
+    formatValueForExcel(r.right),
+    formatValueForExcel(r.delta),
+  ]);
+  return {
+    summaryRows,
+    inputHeaders: ["Input", "Cell", "Left", "Right", "Delta (L - R)"],
+    inputRows,
+    impactHeaders: ["Measure", "Left Total", "Right Total", "Delta (L - R)"],
+    impactRows,
+  };
+}
+
+export interface ReviewTable {
+  clean: boolean;
+  errors: number;
+  warnings: number;
+  materialVariances: number;
+  checksPassed: number;
+  checksTotal: number;
+  headers: string[];
+  rows: Array<Array<string>>;
+}
+
+/** Turn a `review_v1` operator reply into a status summary and Excel exception table. */
+export function reviewResultToTable(reply: Record<string, unknown>): ReviewTable {
+  const s = (reply.summary ?? {}) as Record<string, unknown>;
+  const detail = (reply.detail ?? {}) as Record<string, unknown>;
+  const rawRows = (detail.first_page ?? []) as Array<unknown[]>;
+  return {
+    clean: Boolean(s.clean),
+    errors: Number(s.errors ?? 0),
+    warnings: Number(s.warnings ?? 0),
+    materialVariances: Number(s.material_variances ?? 0),
+    checksPassed: Number(s.checks_passed ?? 0),
+    checksTotal: Number(s.checks_total ?? 0),
+    headers: ["Severity", "Category", "Item", "Status", "Detail"],
+    rows: rawRows.map((r) => r.slice(0, 5).map((c) => String(c ?? ""))),
+  };
+}
+
+
