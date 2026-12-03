@@ -139,3 +139,47 @@ fn diff_compares_versions_and_as_recorded_instants() {
     assert_eq!(dt.pointer("/summary/input_changes"), Some(&json!(1)));
     assert_eq!(dt.pointer("/input_changes/0/input"), Some(&json!("SeatPrice")));
 }
+
+#[test]
+fn review_v1_checks_three_statements_audit_and_material_variances() {
+    let mut ws = saas_ws();
+    ws.create_version("Upside", "scenario", Some("Budget")).unwrap();
+    ws.write(
+        &ftern::WriteReq {
+            version: "Upside".into(),
+            target: "SeatPrice".into(),
+            cell: [("Product".into(), "Core".into())].into(),
+            value: Some(ftern::Dec::parse("120.00").unwrap()),
+            mode: ftern::WriteMode::Set,
+            by: ftern::SpreadBy::Even,
+            via: None,
+            dry_run: false,
+            preview: vec![],
+        },
+        None,
+    )
+    .unwrap();
+    ws.run("plan_postings_v1", &json!({"version": "Upside", "book": "mgmt"})).unwrap();
+
+    let (_, rev) = ws
+        .run(
+            "review_v1",
+            &json!({
+                "book": "mgmt",
+                "from": "2026-01",
+                "to": "2026-12",
+                "version": "Upside",
+                "compare": "Budget",
+                "materiality": "1000.00"
+            }),
+        )
+        .unwrap();
+    assert!(rev.identity_ok);
+    assert_eq!(rev.summary.get("clean"), Some(&ftern_ops::SVal::Bool(true)));
+    assert_eq!(rev.summary.get("errors"), Some(&ftern_ops::SVal::Int(0)));
+    assert!(
+        matches!(rev.summary.get("material_variances"), Some(ftern_ops::SVal::Int(n)) if *n >= 1),
+        "expected material variance flagged: {:?}",
+        rev.summary
+    );
+}
