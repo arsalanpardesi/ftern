@@ -13,6 +13,7 @@ anything.
 | [`revenue-recognition/`](revenue-recognition/) | ASC 606 / IFRS 15: multi-element software contracts, SSP allocation, recognition schedules posted to the ledger |
 | [`price-volume-mix/`](price-volume-mix/) | Price, volume and mix decomposition of revenue across products and channels, Budget against Actual |
 | [`saas-arr/`](saas-arr/) | B2B SaaS ARR bridges and cohort retention across currencies |
+| [`erp-connectors/`](erp-connectors/) | Host-only ERP connectors (`ftern connect`), `allow_remote_sources` gate, 3-way tie-out, reloads, period locks, and zero-copy Arrow interchange |
 
 [`EXCEL_ADDIN_GUIDE.md`](EXCEL_ADDIN_GUIDE.md) shows how to open any of these workspaces
 live in Excel.
