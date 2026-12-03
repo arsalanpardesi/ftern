@@ -155,9 +155,13 @@
           <label for="write-version">Version</label>
           <select id="write-version"></select>
         </div>
-        <div>
+        <div id="write-input-wrap">
           <label for="write-input">Input</label>
           <select id="write-input"></select>
+        </div>
+        <div id="write-target-wrap" class="hidden">
+          <label for="write-target">Target Measure</label>
+          <select id="write-target"></select>
         </div>
       </div>
       <div class="two-col">
@@ -167,6 +171,7 @@
             <option value="set">set</option>
             <option value="spread">spread</option>
             <option value="adjust">adjust</option>
+            <option value="breakback">breakback (goal-seek)</option>
             <option value="clear">clear</option>
           </select>
         </div>
@@ -175,13 +180,17 @@
           <input id="write-value" type="text" placeholder="250000000"/>
         </div>
       </div>
+      <div id="write-via-wrap" class="hidden">
+        <label for="write-via">Breakback Driver (via input)</label>
+        <select id="write-via"></select>
+      </div>
       <label for="write-cell">Cell Coordinates (Dim=Member, comma-separated)</label>
       <input id="write-cell" type="text" placeholder="Time=@FY26.Q4"/>
       <label for="write-reason">Audit Reason</label>
       <input id="write-reason" type="text" placeholder="Q4 AI infrastructure update"/>
       <div class="actions">
         <button id="btn-stage-edit" type="button">Stage Edit</button>
-        <button id="btn-stage-active" type="button">Stage Active Cell</button>
+        <button id="btn-stage-active" type="button">Stage Selection</button>
         <button id="btn-preview-batch" type="button">Preview</button>
         <button id="btn-commit-batch" type="button" class="primary">Commit</button>
         <button id="btn-clear-batch" type="button">Clear</button>
@@ -190,9 +199,42 @@
         <button id="btn-hold-cell" type="button">Hold Cell</button>
         <button id="btn-release-hold" type="button">Release Hold</button>
       </div>
+      <label class="inline-check">
+        <input id="chk-auto-stage" type="checkbox"/>
+        <span>Auto-stage in-place edits on active sheet</span>
+      </label>
       <div id="pending-summary" class="mono small">0 pending edit(s)</div>
       <pre id="write-output" class="output"></pre>
     </div>
+
+    <details class="card">
+      <summary class="card-title clickable">Scenarios &amp; Version Locking</summary>
+      <div class="two-col">
+        <div>
+          <label for="ver-new-name">New Scenario Name</label>
+          <input id="ver-new-name" type="text" placeholder="Downside"/>
+        </div>
+        <div>
+          <label for="ver-new-kind">Kind</label>
+          <select id="ver-new-kind">
+            <option value="scenario">scenario</option>
+            <option value="forecast">forecast</option>
+            <option value="budget">budget</option>
+          </select>
+        </div>
+      </div>
+      <label for="ver-new-parent">Parent Version (optional)</label>
+      <select id="ver-new-parent"></select>
+      <div class="actions">
+        <button id="btn-ver-create" type="button" class="primary">Create Version</button>
+      </div>
+      <hr class="sep"/>
+      <label for="ver-lock-name">Lock Version (prevents further writes)</label>
+      <div class="inline-row">
+        <select id="ver-lock-name"></select>
+        <button id="btn-ver-lock" type="button">Lock</button>
+      </div>
+    </details>
   </main>
 
   <!-- TAB 4: ANALYZE (SENSITIVITY, DIFF & HEALTH REVIEW) -->
@@ -288,16 +330,38 @@
     </div>
   </main>
 
-  <!-- TAB 4: INSPECT, EXPLAIN & PACKS -->
+  <!-- TAB 5: INSPECT, EXPLAIN, CHARTS & PACKS -->
   <main id="tab-inspect" class="tab-panel hidden">
     <div class="card">
       <div class="card-title">Cell Lineage &amp; Drill-Down</div>
-      <p class="hint">Select any value cell in an ftern grid to inspect its exact formula tree or drill down by period.</p>
+      <p class="hint">Select any value cell in an ftern grid to inspect its interactive formula tree or drill down by period.</p>
       <div class="actions">
         <button id="btn-explain" type="button" class="primary">Explain Active Cell</button>
         <button id="btn-drill" type="button">Drill Down</button>
       </div>
-      <pre id="explain-output" class="output"></pre>
+      <div id="explain-tree" class="tree-box"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Quick Native Excel Chart</div>
+      <p class="hint">Insert a native Excel chart bound to the selected range (or the active ftern grid).</p>
+      <div class="two-col">
+        <div>
+          <label for="chart-type">Chart Type</label>
+          <select id="chart-type">
+            <option value="ColumnClustered">Clustered Column</option>
+            <option value="Line">Line Trend</option>
+            <option value="BarClustered">Clustered Bar</option>
+          </select>
+        </div>
+        <div>
+          <label for="chart-title">Title (optional)</label>
+          <input id="chart-title" type="text" placeholder="Auto from sheet"/>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-insert-chart" type="button" class="primary grow">Insert Chart</button>
+      </div>
     </div>
 
     <div class="card">
