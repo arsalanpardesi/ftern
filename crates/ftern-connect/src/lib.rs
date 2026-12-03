@@ -16,11 +16,13 @@ pub mod http;
 pub mod qbo;
 pub mod snapshot;
 pub mod sync;
+pub mod xero;
 
 pub use config::{ConnectorConfig, ConnectorKind, Environment, Grain, SegmentRule};
 pub use qbo::QuickBooks;
 pub use snapshot::{AccountRow, ControlTotalRow, FxRateRow, JournalRow, MemberRow, Snapshot, SnapshotManifest, TbRow};
 pub use sync::{PeriodSyncReport, Proposal, SyncOpts, SyncReport, propose, status, sync_snapshot};
+pub use xero::Xero;
 
 use ftern::Workspace;
 use ftern_types::{Code, Error, Result};

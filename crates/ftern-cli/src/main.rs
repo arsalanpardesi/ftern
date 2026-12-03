@@ -953,7 +953,8 @@ fn main() -> ExitCode {
                             println!("saved OAuth tokens for {}", cfg.name);
                         }
                         ftern_connect::ConnectorKind::Xero => {
-                            return Err("Xero OAuth auth flow lands in the next batch (C3)".into());
+                            ftern_connect::Xero::new().auth_loopback(&cfg, *port).map_err(|e| e.to_string())?;
+                            println!("saved OAuth tokens for {}", cfg.name);
                         }
                     }
                     true
@@ -968,7 +969,8 @@ fn main() -> ExitCode {
                             ftern_connect::QuickBooks::new().test_connection(&cfg).map_err(|e| e.to_string())?
                         }
                         ftern_connect::ConnectorKind::Xero => {
-                            return Err("Xero live test lands in the next batch (C3)".into());
+                            use ftern_connect::Connector;
+                            ftern_connect::Xero::new().test_connection(&cfg).map_err(|e| e.to_string())?
                         }
                     };
                     println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
@@ -988,7 +990,8 @@ fn main() -> ExitCode {
                                     ftern_connect::QuickBooks::new().extract(&cfg, range.as_ref()).map_err(|e| e.to_string())?
                                 }
                                 ftern_connect::ConnectorKind::Xero => {
-                                    return Err("Xero live extract lands in the next batch (C3)".into());
+                                    use ftern_connect::Connector;
+                                    ftern_connect::Xero::new().extract(&cfg, range.as_ref()).map_err(|e| e.to_string())?
                                 }
                             }
                         }
@@ -1018,7 +1021,8 @@ fn main() -> ExitCode {
                                     ftern_connect::QuickBooks::new().extract(&cfg, range.as_ref()).map_err(|e| e.to_string())?
                                 }
                                 ftern_connect::ConnectorKind::Xero => {
-                                    return Err("Xero live extract lands in the next batch (C3)".into());
+                                    use ftern_connect::Connector;
+                                    ftern_connect::Xero::new().extract(&cfg, range.as_ref()).map_err(|e| e.to_string())?
                                 }
                             }
                         }
