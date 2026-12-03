@@ -206,6 +206,18 @@ enum Cmd {
         #[arg(long)]
         temp_dir: Option<String>,
     },
+    /// Show or set whether host-side connectors may open network sockets (`true` or `false`,
+    /// default `false`). Host only: agents can never turn it on.
+    AllowRemoteSources {
+        /// `true` or `false`; omit to show the current value.
+        value: Option<String>,
+    },
+    /// Host-only ERP and accounting connectors: add mappings, propose account maps, sync
+    /// snapshots into the ledger, and inspect sync status.
+    Connect {
+        #[command(subcommand)]
+        action: ConnectCmd,
+    },
     /// Serve the agent verbs over MCP (stdio).
     Mcp {
         #[arg(long)]
@@ -252,6 +264,52 @@ enum Cmd {
     },
     /// List verbs and operators.
     Tools,
+}
+
+#[derive(Subcommand)]
+enum ConnectCmd {
+    /// Write a starter `connectors/<name>.toml` mapping file (contains no secrets).
+    Add {
+        /// Connector kind: `quickbooks` or `xero`.
+        connector: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        account: String,
+        /// Target directory (default: `connectors`).
+        #[arg(long, default_value = "connectors")]
+        dir: String,
+        /// Environment: `sandbox` (default) or `production`.
+        #[arg(long, default_value = "sandbox")]
+        env: String,
+    },
+    /// Propose candidate account and member mappings from a snapshot (writes nothing).
+    Propose {
+        /// Path to `connectors/<name>.toml`.
+        config: String,
+        /// Snapshot directory (`manifest.json` + `data.json`).
+        #[arg(long)]
+        snapshot: String,
+    },
+    /// Map, tie out, and incrementally sync a snapshot into the workspace ledger.
+    Sync {
+        /// Path to `connectors/<name>.toml`.
+        config: String,
+        /// Snapshot directory (`manifest.json` + `data.json`).
+        #[arg(long)]
+        snapshot: String,
+        /// Inclusive period range `FROM..TO` (e.g. `2026-01..2026-06`).
+        #[arg(long)]
+        periods: Option<String>,
+        /// Run full mapping and tie-out without committing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show recorded sync status per connector, entity and period.
+    Status {
+        /// Optional connector name filter.
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -833,6 +891,81 @@ fn main() -> ExitCode {
                 );
                 true
             }
+            Cmd::AllowRemoteSources { value } => {
+                let mut ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                ws.actor = cli.actor.clone();
+                if let Some(v) = value {
+                    let b = match v.as_str() {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(format!("expected true or false, got {v}")),
+                    };
+                    ws.set_allow_remote_sources(b).map_err(|e| e.to_string())?;
+                }
+                println!("allow_remote_sources = {}", ws.allow_remote_sources);
+                true
+            }
+            Cmd::Connect { action } => match action {
+                ConnectCmd::Add {
+                    connector,
+                    name,
+                    account,
+                    dir,
+                    env,
+                } => {
+                    let kind = ftern_connect::ConnectorKind::parse(connector).map_err(|e| e.to_string())?;
+                    let environment = ftern_connect::Environment::parse(env).map_err(|e| e.to_string())?;
+                    let text = ftern_connect::ConnectorConfig::starter_toml(kind, name, account, environment).map_err(|e| e.to_string())?;
+                    let out_dir = std::path::Path::new(dir);
+                    std::fs::create_dir_all(out_dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
+                    let path = out_dir.join(format!("{name}.toml"));
+                    if path.exists() {
+                        return Err(format!("{} already exists", path.display()));
+                    }
+                    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                    println!("wrote {}", path.display());
+                    true
+                }
+                ConnectCmd::Propose { config, snapshot } => {
+                    let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                    let cfg = ftern_connect::ConnectorConfig::load(std::path::Path::new(config)).map_err(|e| e.to_string())?;
+                    let snap = ftern_connect::Snapshot::read_dir(std::path::Path::new(snapshot)).map_err(|e| e.to_string())?;
+                    let prop = ftern_connect::propose(&ws, &cfg, &snap);
+                    println!("{}", serde_json::to_string_pretty(&prop.to_json()).unwrap_or_default());
+                    true
+                }
+                ConnectCmd::Sync {
+                    config,
+                    snapshot,
+                    periods,
+                    dry_run,
+                } => {
+                    let mut ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                    ws.actor = cli.actor.clone();
+                    let cfg = ftern_connect::ConnectorConfig::load(std::path::Path::new(config)).map_err(|e| e.to_string())?;
+                    let snap = ftern_connect::Snapshot::read_dir(std::path::Path::new(snapshot)).map_err(|e| e.to_string())?;
+                    let range = match periods {
+                        Some(r) => {
+                            let (a, b) = r.split_once("..").ok_or_else(|| format!("--periods must be FROM..TO, got {r}"))?;
+                            Some((a.to_string(), b.to_string()))
+                        }
+                        None => None,
+                    };
+                    let opts = ftern_connect::SyncOpts {
+                        periods: range,
+                        dry_run: *dry_run,
+                    };
+                    let rep = ftern_connect::sync_snapshot(&mut ws, &cfg, &snap, &opts).map_err(|e| e.to_string())?;
+                    println!("{}", serde_json::to_string_pretty(&rep.to_json()).unwrap_or_default());
+                    true
+                }
+                ConnectCmd::Status { name } => {
+                    let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                    let st = ftern_connect::status(&ws, name.as_deref()).map_err(|e| e.to_string())?;
+                    println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                    true
+                }
+            },
             Cmd::Verify => {
                 let mut a = open(&cli)?;
                 print_reply(&a.call("verify", &json!({})), cli.json)

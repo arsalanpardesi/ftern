@@ -22,6 +22,7 @@ toml.workspace = true
 ftern-lang.workspace = true
 ftern-engine.workspace = true
 ftern-xlsx.workspace = true
+ftern-connect.workspace = true
 
 [[bin]]
 name = "ftern"

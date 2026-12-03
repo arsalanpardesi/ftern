@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub use duckdb::arrow;
+pub use duckdb::types::Value as DuckValue;
 pub mod ftfn;
 pub mod pushdown;
 
