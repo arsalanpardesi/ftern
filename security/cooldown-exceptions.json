@@ -1,4 +1,17 @@
 {
   "comment": "A dependency release younger than seven days may be locked only if it is named here with a reason and an expiry date. Use this for a security fix that cannot wait.",
-  "exceptions": []
+  "exceptions": [
+    {
+      "name": "calamine",
+      "version": "0.39.0",
+      "reason": "Security fix for RUSTSEC-2026-0628 (crafted .xls/.xlsb/.ods files panic or allocate without bound in 0.38.0); the advisory fails the gate on main, and 0.39.0 is the only fixed release. Published 2026-11-29.",
+      "expires": "2026-12-06"
+    },
+    {
+      "name": "pin-project-lite",
+      "version": "0.2.19",
+      "reason": "Every earlier release (0.2.15 to 0.2.18, including the locked 0.2.17) is yanked, which fails cargo-deny; 0.2.19 is the only non-yanked release. Transitive (tokio/http stack). Published 2026-12-02.",
+      "expires": "2026-12-09"
+    }
+  ]
 }

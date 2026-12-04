@@ -41,7 +41,7 @@ num-integer = "0.1.47"
 num-traits = "0.2.19"
 toml = "1.2.1"
 # xlsx (spec 14 §8): pure Rust, MIT / MIT-or-Apache. Pinned to releases past the cooldown.
-calamine = { version = "=0.38.0", default-features = false }
+calamine = { version = "=0.39.0", default-features = false }
 rust_xlsxwriter = { version = "=0.103.0", default-features = false }
 # connectors (connectors_spec §8): reuses ureq + rustls already locked in Cargo.lock.
 ureq = { version = "=3.5.1", default-features = false, features = ["rustls"] }
