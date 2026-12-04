@@ -36,9 +36,8 @@ pub struct Workspace {
     /// Memory limit and spill directory of the pushdown database (sql_pushdown_spec Q4).
     /// Host only.
     pub pushdown_db: DbConfig,
-    /// Whether host-side connectors/remote sources may open network sockets (SECURITY.md,
-    /// connectors_spec §8). Defaults to `false`. Set by the host only; agents can never
-    /// turn it on.
+    /// Whether host-side connectors/remote sources may open network sockets (SECURITY.md).
+    /// Defaults to `false`. Set by the host only; agents can never turn it on.
     pub allow_remote_sources: bool,
 }
 
@@ -1220,9 +1219,14 @@ impl Workspace {
     }
 
     fn persist_entries(&self, entries: &[Entry]) -> Result<()> {
+        self.store.tx(|s| self.persist_entries_in(s, entries))
+    }
+
+    /// Write `entries` and their audit event inside the caller's open transaction.
+    fn persist_entries_in(&self, s: &Store, entries: &[Entry]) -> Result<()> {
         let at = now_us();
         let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
-        self.store.tx(|s| {
+        {
             let mut line_rows: Vec<Vec<DV>> = vec![];
             let mut dim_rows: Vec<Vec<DV>> = vec![];
             for e in entries {
@@ -1289,7 +1293,37 @@ impl Workspace {
             let target = ids.join(",");
             let h = s.entries_hash(&target)?;
             s.audit(&self.actor, "post_journal", &target, &h)
-        })
+        }
+    }
+
+    /// Post `entries` and run `after` in the same store transaction: either the entries and
+    /// every row `after` writes are committed together, or nothing is. `after` receives the
+    /// posted entry ids in input order. Host only (used by connector syncs).
+    pub fn post_atomic(&mut self, entries: Vec<Entry>, after: impl FnOnce(&Store, &[String]) -> Result<()>) -> Result<Vec<String>> {
+        self.writable()?;
+        let before = self.ledger.entries.len();
+        let seq_before = self.ledger.seq;
+        let ids = if entries.is_empty() {
+            vec![]
+        } else {
+            self.ledger.post_journals(entries, &self.actor.clone())?
+        };
+        let posted: Vec<Entry> = self.ledger.entries[before..].to_vec();
+        let res = self.store.tx(|s| {
+            if !posted.is_empty() {
+                self.persist_entries_in(s, &posted)?;
+            }
+            after(s, &ids)
+        });
+        if let Err(e) = res {
+            self.ledger.entries.truncate(before);
+            self.ledger.seq = seq_before;
+            return Err(e);
+        }
+        if !posted.is_empty() {
+            self.refresh_ledger_inputs()?;
+        }
+        Ok(ids)
     }
 
     /// post_journal / post_journals (spec 08 §2): validate all, commit all or none.

@@ -299,7 +299,8 @@ enum ConnectCmd {
         #[arg(long, default_value = "sandbox")]
         env: String,
     },
-    /// Run the OAuth 2.0 loopback authorization flow and save tokens to FTERN_CONNECT_CREDENTIALS.
+    /// Run the OAuth 2.0 loopback authorization flow and save tokens to FTERN_CONNECT_CREDENTIALS
+    /// (requires allow_remote_sources).
     Auth {
         /// Path to `connectors/<name>.toml`.
         config: String,
@@ -984,6 +985,9 @@ fn main() -> ExitCode {
                     true
                 }
                 ConnectCmd::Auth { config, port } => {
+                    let ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
+                    ftern_connect::require_remote_allowed(&ws).map_err(|e| e.to_string())?;
+                    drop(ws);
                     let cfg = ftern_connect::ConnectorConfig::load(std::path::Path::new(config)).map_err(|e| e.to_string())?;
                     match cfg.connector {
                         ftern_connect::ConnectorKind::QuickBooks => {

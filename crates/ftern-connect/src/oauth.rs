@@ -1,0 +1,325 @@
+//! Shared OAuth 2.0 plumbing for vendor connectors: token refresh and rotation, a bearer
+//! session that refreshes once on expiry or HTTP 401, and the one-shot loopback
+//! authorization-code flow.
+
+use crate::config::ConnectorConfig;
+use crate::creds::{self, OAuthCreds};
+use crate::http::{self, HttpClient};
+use ftern_types::{Code, Error, Result};
+use serde_json::Value as J;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+/// Vendor-specific OAuth endpoints and naming.
+pub(crate) struct OAuthSpec {
+    /// Human label used in messages (e.g. `"QuickBooks"`).
+    pub vendor: &'static str,
+    /// Environment variable prefix (e.g. `"FTERN_QBO"`).
+    pub env_prefix: &'static str,
+    /// Token endpoint path on the token host.
+    pub token_path: &'static str,
+}
+
+/// Exchange `form` at the token endpoint and persist the result. Returns the access token.
+fn token_request(
+    spec: &OAuthSpec,
+    token_client: &HttpClient,
+    cfg: &ConnectorConfig,
+    c: &OAuthCreds,
+    form: &[(&str, &str)],
+    save_to: Option<&std::path::Path>,
+) -> Result<String> {
+    if c.client_id.is_empty() || c.client_secret.is_empty() {
+        return Err(Error::new(
+            Code::Connect,
+            format!("{p}_CLIENT_ID and {p}_CLIENT_SECRET are required", p = spec.env_prefix),
+        ));
+    }
+    let basic = format!("Basic {}", base64_encode(format!("{}:{}", c.client_id, c.client_secret).as_bytes()));
+    let resp = token_client.post_form_json(spec.token_path, Some(&basic), form)?;
+    let access = resp
+        .get("access_token")
+        .and_then(J::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::new(Code::Connect, format!("{} token response missing access_token", spec.vendor)))?
+        .to_string();
+    let new_refresh = resp.get("refresh_token").and_then(J::as_str).filter(|s| !s.is_empty());
+    let expires_in = resp
+        .get("expires_in")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    if let Some(path) = save_to {
+        creds::save_oauth_tokens(path, &cfg.name, Some(&access), new_refresh, expires_in)?;
+    }
+    Ok(access)
+}
+
+/// A bearer-token session. Uses a live saved access token when there is one, otherwise
+/// refreshes. If a call fails with HTTP 401/403 it refreshes once and retries.
+pub(crate) struct Session<'a> {
+    spec: &'a OAuthSpec,
+    token_client: HttpClient,
+    cfg: &'a ConnectorConfig,
+    creds: OAuthCreds,
+    bearer: RefCell<Option<String>>,
+    refreshed: RefCell<bool>,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(spec: &'a OAuthSpec, token_client: HttpClient, cfg: &'a ConnectorConfig, creds: OAuthCreds) -> Self {
+        let bearer = creds.live_access_token().map(String::from);
+        Self {
+            spec,
+            token_client,
+            cfg,
+            creds,
+            bearer: RefCell::new(bearer),
+            refreshed: RefCell::new(false),
+        }
+    }
+
+    fn refresh(&self) -> Result<String> {
+        let refresh = self.creds.refresh_token.as_deref().ok_or_else(|| {
+            Error::new(
+                Code::Connect,
+                format!("no usable {} access token and no refresh token for {:?}", self.spec.vendor, self.cfg.name),
+            )
+            .fix(format!(
+                "Run `ftern connect auth <config>` or set {p}_REFRESH_TOKEN with {p}_CLIENT_ID and {p}_CLIENT_SECRET.",
+                p = self.spec.env_prefix
+            ))
+        })?;
+        let path = creds::credentials_file_path();
+        let tok = token_request(
+            self.spec,
+            &self.token_client,
+            self.cfg,
+            &self.creds,
+            &[("grant_type", "refresh_token"), ("refresh_token", refresh)],
+            path.as_deref(),
+        )?;
+        *self.refreshed.borrow_mut() = true;
+        *self.bearer.borrow_mut() = Some(tok.clone());
+        Ok(tok)
+    }
+
+    fn current(&self) -> Result<String> {
+        if let Some(t) = self.bearer.borrow().as_ref() {
+            return Ok(t.clone());
+        }
+        self.refresh()
+    }
+
+    /// Run `f` with the bearer token, refreshing once and retrying on an auth failure.
+    pub fn call<T>(&self, f: impl Fn(&str) -> Result<T>) -> Result<T> {
+        let tok = self.current()?;
+        match f(&tok) {
+            Err(e) if http::is_auth_failure(&e) && !*self.refreshed.borrow() && self.creds.refresh_token.is_some() => {
+                let tok = self.refresh()?;
+                f(&tok)
+            }
+            other => other,
+        }
+    }
+}
+
+/// Generate an unguessable OAuth `state` value (256 bits, hex).
+fn random_state() -> String {
+    let mut bytes = [0u8; 32];
+    let mut filled = false;
+    #[cfg(unix)]
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom")
+        && f.read_exact(&mut bytes).is_ok()
+    {
+        filled = true;
+    }
+    if !filled {
+        // Fallback: std's RandomState is seeded from the OS random source per process.
+        use std::hash::{BuildHasher, Hasher};
+        for (i, chunk) in bytes.chunks_mut(8).enumerate() {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0),
+            );
+            chunk.copy_from_slice(&h.finish().to_le_bytes());
+        }
+    }
+    hex::encode(bytes)
+}
+
+/// Run the one-shot loopback authorization-code flow on `127.0.0.1:port` and save the tokens.
+/// `authorize_url` builds the vendor's consent URL from `(client_id, redirect_uri, state)`.
+/// `check_callback` may reject the callback parameters (e.g. a QuickBooks realm mismatch).
+pub(crate) fn auth_loopback(
+    spec: &OAuthSpec,
+    token_client: &HttpClient,
+    cfg: &ConnectorConfig,
+    c: &OAuthCreds,
+    port: u16,
+    authorize_url: impl Fn(&str, &str, &str) -> String,
+    check_callback: impl Fn(&BTreeMap<String, String>) -> Result<()>,
+) -> Result<()> {
+    let cred_path = creds::credentials_file_path().ok_or_else(|| {
+        Error::new(
+            Code::Connect,
+            format!("FTERN_CONNECT_CREDENTIALS must be set to store rotated {} OAuth tokens", spec.vendor),
+        )
+        .fix("Export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json and retry.")
+    })?;
+    if c.client_id.is_empty() || c.client_secret.is_empty() {
+        return Err(Error::new(
+            Code::Connect,
+            format!("{p}_CLIENT_ID and {p}_CLIENT_SECRET must be set", p = spec.env_prefix),
+        ));
+    }
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let state = random_state();
+    let url = authorize_url(&c.client_id, &redirect_uri, &state);
+
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| Error::new(Code::Io, format!("cannot bind 127.0.0.1:{port}: {e}")))?;
+    eprintln!(
+        "Open this URL in your browser to authorize {}:\n  {url}\nWaiting on {redirect_uri} ...",
+        spec.vendor
+    );
+
+    // Ignore unrelated requests (e.g. /favicon.ico) until the callback arrives.
+    let params = loop {
+        let (mut stream, _) = listener.accept().map_err(|e| Error::new(Code::Io, format!("accept failed: {e}")))?;
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+        let mut buf = [0u8; 8192];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let head = String::from_utf8_lossy(&buf[..n]);
+        let req_line = head.lines().next().unwrap_or("");
+        let target = req_line.split_whitespace().nth(1).unwrap_or("");
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        if path != "/callback" {
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            continue;
+        }
+        let params = parse_query_params(query);
+        let ok = params.get("state").map(String::as_str) == Some(state.as_str()) && params.get("code").is_some_and(|c| !c.is_empty());
+        if !ok {
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 19\r\nConnection: close\r\n\r\nAuthorization error");
+            return Err(Error::new(Code::Connect, "OAuth callback missing valid code or state"));
+        }
+        if let Err(e) = check_callback(&params) {
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 19\r\nConnection: close\r\n\r\nAuthorization error");
+            return Err(e);
+        }
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 42\r\nConnection: close\r\n\r\nftern authorized. You may close this tab.\n",
+        );
+        break params;
+    };
+
+    let code = params.get("code").map(String::as_str).unwrap_or("");
+    token_request(
+        spec,
+        token_client,
+        cfg,
+        c,
+        &[("grant_type", "authorization_code"), ("code", code), ("redirect_uri", &redirect_uri)],
+        Some(&cred_path),
+    )?;
+    Ok(())
+}
+
+pub(crate) fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+pub(crate) fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Decode `application/x-www-form-urlencoded` text (`+` is a space, `%XX` a byte).
+/// Invalid escapes are kept literally.
+pub(crate) fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < b.len() => {
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(v) => {
+                        out.push(v);
+                        i += 3;
+                    }
+                    None => {
+                        out.push(b'%');
+                        i += 1;
+                    }
+                }
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub(crate) fn parse_query_params(q: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            map.insert(pct_decode(k), pct_decode(v));
+        }
+    }
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_params_are_decoded() {
+        let p = parse_query_params("code=AB%2Bc%3D&state=x+y&realmId=123&bad=%zz&tail=%4");
+        assert_eq!(p["code"], "AB+c=");
+        assert_eq!(p["state"], "x y");
+        assert_eq!(p["realmId"], "123");
+        assert_eq!(p["bad"], "%zz");
+        assert_eq!(p["tail"], "%4");
+    }
+
+    #[test]
+    fn state_is_random_and_long() {
+        let a = random_state();
+        let b = random_state();
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+    }
+}
