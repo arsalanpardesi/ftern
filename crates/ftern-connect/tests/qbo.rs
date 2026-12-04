@@ -1,14 +1,21 @@
 //! QuickBooks Online connector integration tests over a local loopback mock HTTP server
 //! (zero external network calls).
+//!
+//! The mock behaves like QuickBooks: report rows carry internal account ids (`Id`), which
+//! differ from account numbers (`AcctNum`); `TrialBalance` returns balances at the end date
+//! (cumulative); journals move one account on both sides within a month.
 
 use ftern::Workspace;
 use ftern_connect::creds::OAuthCreds;
 use ftern_connect::{Connector, ConnectorConfig, ConnectorKind, Environment, Grain, QuickBooks, SyncOpts, sync_snapshot};
 use ftern_ops::ledger::AccountMapRow;
-use serde_json::json;
+use ftern_types::Code;
+use serde_json::{Value as J, json};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MODEL: &str = r#"tern 1.0
 model qbo_test
@@ -23,19 +30,111 @@ dimension Account {
 version Actual kind actual
 "#;
 
-fn start_mock_qbo(expected_requests: usize) -> (String, std::thread::JoinHandle<()>) {
+#[derive(Default)]
+struct Counters {
+    token_calls: AtomicUsize,
+    unauthorized: AtomicUsize,
+    total_override: AtomicUsize,
+}
+
+fn tb_row(id: &str, name: &str, dr: &str, cr: &str) -> J {
+    json!({"ColData": [{"id": id, "value": name}, {"value": dr}, {"value": cr}]})
+}
+
+/// Trial balance at a period end (cumulative), in QuickBooks' report shape with the grand
+/// total in a `GrandTotal` section summary.
+fn trial_balance(end: &str, bad_total: bool) -> J {
+    let (rows, td, tc): (Vec<J>, &str, &str) = match end {
+        "2026-01-31" => (
+            vec![
+                tb_row("1", "Checking", "1,250.50", ""),
+                tb_row("3", "Payroll", "249.50", ""),
+                tb_row("2", "Services", "", "1,500.00"),
+            ],
+            "1,500.00",
+            "1,500.00",
+        ),
+        "2026-02-28" => (
+            vec![
+                tb_row("1", "Checking", "1,450.50", ""),
+                tb_row("3", "Payroll", "549.50", ""),
+                tb_row("2", "Services", "", "2,000.00"),
+            ],
+            "2,000.00",
+            "2,000.00",
+        ),
+        _ => (vec![], "0.00", "0.00"),
+    };
+    let td = if bad_total { "9,999.00" } else { td };
+    json!({
+        "Header": {"Currency": "USD"},
+        "Rows": {"Row": [{
+            "type": "Section",
+            "group": "GrandTotal",
+            "Rows": {"Row": rows},
+            "Summary": {"ColData": [{"value": "TOTAL"}, {"value": td}, {"value": tc}]}
+        }]}
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn jr(date: &str, txn: &str, num: &str, memo: &str, acct_id: &str, acct: &str, dr: &str, cr: &str) -> J {
+    json!({"ColData": [
+        {"value": date}, {"id": txn, "value": "Journal Entry"}, {"value": num}, {"value": ""},
+        {"value": memo}, {"id": acct_id, "value": acct}, {"value": dr}, {"value": cr}
+    ]})
+}
+
+/// Journal report for a period: cash moves on both sides each month.
+fn journal_report(start: &str) -> J {
+    let rows = match start {
+        "2026-01-01" => vec![
+            jr("2026-01-15", "101", "101", "Jan rev", "1", "Checking", "1,500.00", ""),
+            jr("", "", "", "Jan rev", "2", "Services", "", "1,500.00"),
+            jr("2026-01-28", "102", "102", "Payroll", "3", "Payroll", "249.50", ""),
+            jr("", "", "", "Payroll", "1", "Checking", "", "249.50"),
+        ],
+        "2026-02-01" => vec![
+            jr("2026-02-10", "103", "103", "Feb rev", "1", "Checking", "500.00", ""),
+            jr("", "", "", "Feb rev", "2", "Services", "", "500.00"),
+            jr("2026-02-25", "104", "104", "Payroll", "3", "Payroll", "300.00", ""),
+            jr("", "", "", "Payroll", "1", "Checking", "", "300.00"),
+        ],
+        _ => vec![],
+    };
+    json!({"Header": {"Currency": "USD"}, "Rows": {"Row": rows}})
+}
+
+fn query_param<'a>(path: &'a str, key: &str) -> &'a str {
+    path.split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+        .unwrap_or("")
+}
+
+/// Serve QuickBooks-like responses until the test process exits. A request bearing the token
+/// `stale_token` or `expired_token` is refused with HTTP 401.
+fn start_mock_qbo() -> (String, Arc<Counters>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let handle = std::thread::spawn(move || {
-        for _ in 0..expected_requests {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
+    let counters = Arc::new(Counters::default());
+    let c = counters.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = [0u8; 8192];
             let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
             let first = req.lines().next().unwrap_or("");
-            let path = first.split_whitespace().nth(1).unwrap_or("");
+            let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+            let lower = req.to_ascii_lowercase();
 
+            if !path.starts_with("/oauth2/") && (lower.contains("bearer stale_token") || lower.contains("bearer expired_token")) {
+                c.unauthorized.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+                continue;
+            }
             let body = if path.starts_with("/oauth2/v1/tokens/bearer") {
+                c.token_calls.fetch_add(1, Ordering::SeqCst);
                 json!({
                     "access_token": "mock_qbo_access_token",
                     "refresh_token": "mock_qbo_rotated_refresh",
@@ -59,28 +158,9 @@ fn start_mock_qbo(expected_requests: usize) -> (String, std::thread::JoinHandle<
             } else if path.contains("FROM%20Department") {
                 json!({"QueryResponse": {"Department": [{"Id": "D1", "Name": "Eng"}]}})
             } else if path.contains("/reports/TrialBalance") {
-                json!({
-                    "Header": {"Currency": "USD"},
-                    "Rows": {
-                        "Row": [
-                            {"ColData": [{"id": "1000", "value": "Checking"}, {"value": "1,250.50"}, {"value": ""}]},
-                            {"ColData": [{"id": "6000", "value": "Payroll"}, {"value": "249.50"}, {"value": ""}]},
-                            {"ColData": [{"id": "4000", "value": "Services"}, {"value": ""}, {"value": "1,500.00"}]},
-                            {"ColData": [{"value": "TOTAL"}, {"value": "1,500.00"}, {"value": "1,500.00"}]}
-                        ]
-                    }
-                })
+                trial_balance(query_param(&path, "end_date"), c.total_override.load(Ordering::SeqCst) > 0)
             } else if path.contains("/reports/JournalReport") {
-                json!({
-                    "Header": {"Currency": "USD"},
-                    "Rows": {
-                        "Row": [
-                            {"ColData": [{"value": "2026-01-15"}, {"id": "101", "value": "Invoice"}, {"value": "101"}, {"value": "Acme"}, {"value": "Jan rev"}, {"id": "1000", "value": "Checking"}, {"value": "1,250.50"}, {"value": ""}]},
-                            {"ColData": [{"value": ""}, {"value": ""}, {"value": ""}, {"value": ""}, {"value": "Payroll"}, {"id": "6000", "value": "Payroll"}, {"value": "249.50"}, {"value": ""}]},
-                            {"ColData": [{"value": ""}, {"value": ""}, {"value": ""}, {"value": ""}, {"value": "Services"}, {"id": "4000", "value": "Services"}, {"value": ""}, {"value": "1,500.00"}]}
-                        ]
-                    }
-                })
+                journal_report(query_param(&path, "start_date"))
             } else {
                 json!({})
             };
@@ -89,7 +169,7 @@ fn start_mock_qbo(expected_requests: usize) -> (String, std::thread::JoinHandle<
             let _ = stream.write_all(resp.as_bytes());
         }
     });
-    (format!("http://{addr}"), handle)
+    (format!("http://{addr}"), counters)
 }
 
 fn qbo_cfg(grain: Grain) -> ConnectorConfig {
@@ -110,78 +190,147 @@ fn qbo_cfg(grain: Grain) -> ConnectorConfig {
     }
 }
 
-#[test]
-fn qbo_mock_test_extract_tb_and_sync_ties() {
-    // 1 token refresh + 1 companyinfo + 1 token refresh + 3 queries (Account, Class, Dept) + 1 TB = 7
-    let (base, handle) = start_mock_qbo(7);
-    let creds = OAuthCreds {
+fn creds(access: Option<&str>, refresh: Option<&str>, expires_at: Option<u64>) -> OAuthCreds {
+    OAuthCreds {
         client_id: "cid".into(),
         client_secret: "csec".into(),
-        access_token: None,
-        refresh_token: Some("rtok".into()),
-    };
-    let qbo = QuickBooks::with_mock_urls(&base, &base, creds);
+        access_token: access.map(String::from),
+        refresh_token: refresh.map(String::from),
+        access_expires_at: expires_at,
+    }
+}
+
+fn ws_qbo() -> Workspace {
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(vec![("model.tern".into(), MODEL.into())]).unwrap();
+    // Mapped by account number: the connector translates QuickBooks' internal ids.
+    ws.add_account_map(
+        ["1000", "4000", "6000"]
+            .iter()
+            .map(|a| AccountMapRow {
+                book: "mgmt".into(),
+                source: (*a).into(),
+                account: (*a).into(),
+            })
+            .collect(),
+    )
+    .unwrap();
+    ws
+}
+
+/// Signed (debit positive) trial balance per account at a period end, from trial_balance_v1.
+fn tb_at(ws: &mut Workspace, period: &str) -> BTreeMap<String, String> {
+    let (_, tb) = ws.run("trial_balance_v1", &json!({"book": "mgmt", "period": period})).unwrap();
+    assert!(tb.identity_ok);
+    tb.rows
+        .iter()
+        .map(|r| {
+            let d = ftern_types::Dec::parse(r[3].to_string().split_whitespace().next().unwrap_or("0")).unwrap();
+            let c = ftern_types::Dec::parse(r[4].to_string().split_whitespace().next().unwrap_or("0")).unwrap();
+            (r[0].to_string(), d.sub(&c).unwrap().to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn qbo_tb_grain_multi_month_does_not_double_count_balances() {
+    let (base, counters) = start_mock_qbo();
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(None, Some("rtok"), None));
     let cfg = qbo_cfg(Grain::TrialBalance);
 
     let info = qbo.test_connection(&cfg).unwrap();
     assert_eq!(info["company_name"], json!("Sandbox Design Co"));
 
-    let snap = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-01".into()))).unwrap();
-    assert_eq!(snap.accounts.len(), 3);
-    assert_eq!(snap.members.len(), 2);
-    assert_eq!(snap.trial_balance.len(), 3);
-    assert_eq!(snap.control_totals.len(), 3);
+    let snap = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-02".into()))).unwrap();
+    // Internal ids are translated to account numbers everywhere.
+    let accts: Vec<&str> = snap.accounts.iter().map(|a| a.source_account.as_str()).collect();
+    assert_eq!(accts, ["1000", "4000", "6000"]);
+    assert!(snap.trial_balance.iter().all(|r| ["1000", "4000", "6000"].contains(&r.source_account.as_str())));
+    assert!(snap.trial_balance.iter().all(|r| r.basis == "balance"));
+    assert_eq!(snap.trial_balance.len(), 6);
 
-    let mut ws = Workspace::memory().unwrap();
-    ws.load_model(vec![("model.tern".into(), MODEL.into())]).unwrap();
-    ws.add_account_map(vec![
-        AccountMapRow {
-            book: "mgmt".into(),
-            source: "1000".into(),
-            account: "1000".into(),
-        },
-        AccountMapRow {
-            book: "mgmt".into(),
-            source: "4000".into(),
-            account: "4000".into(),
-        },
-        AccountMapRow {
-            book: "mgmt".into(),
-            source: "6000".into(),
-            account: "6000".into(),
-        },
-    ])
-    .unwrap();
-
+    let mut ws = ws_qbo();
     let rep = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
-    assert!(rep.identity_ok);
-    assert_eq!(rep.periods[0].status, "new");
-    let (_, tb) = ws.run("trial_balance_v1", &json!({"book": "mgmt", "period": "2026-01"})).unwrap();
-    assert!(tb.identity_ok);
-    let _ = handle.join();
+    assert_eq!(rep.periods.len(), 2);
+    assert!(rep.periods.iter().all(|p| p.status == "new"));
+
+    // The ledger equals QuickBooks' trial balance at each period end: no double counting.
+    let jan = tb_at(&mut ws, "2026-01");
+    assert_eq!(jan["1000"], "1250.50");
+    assert_eq!(jan["6000"], "249.50");
+    assert_eq!(jan["4000"], "-1500.00");
+    let feb = tb_at(&mut ws, "2026-02");
+    assert_eq!(feb["1000"], "1450.50");
+    assert_eq!(feb["6000"], "549.50");
+    assert_eq!(feb["4000"], "-2000.00");
+
+    // Re-extracting the same data is idempotent.
+    let snap2 = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-02".into()))).unwrap();
+    let rep2 = sync_snapshot(&mut ws, &cfg, &snap2, &SyncOpts::default()).unwrap();
+    assert!(rep2.periods.iter().all(|p| p.status == "unchanged"), "{:?}", rep2.periods);
+    assert!(counters.token_calls.load(Ordering::SeqCst) >= 2);
 }
 
 #[test]
-fn qbo_mock_journal_grain_ties_against_tb_controls() {
-    // 3 queries (Account, Class, Dept) + 1 TB (controls) + 1 JournalReport = 5
-    let (base, handle) = start_mock_qbo(5);
-    let creds = OAuthCreds {
-        client_id: "cid".into(),
-        client_secret: "csec".into(),
-        access_token: Some("direct_token".into()),
-        refresh_token: None,
-    };
-    let qbo = QuickBooks::with_mock_urls(&base, &base, creds);
+fn qbo_report_total_mismatch_fails_extract() {
+    let (base, counters) = start_mock_qbo();
+    counters.total_override.store(1, Ordering::SeqCst);
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("good"), None, None));
+    let e = qbo
+        .extract(&qbo_cfg(Grain::TrialBalance), Some(&("2026-01".into(), "2026-01".into())))
+        .unwrap_err();
+    assert_eq!(e.code, Code::Identity, "{e}");
+}
+
+#[test]
+fn qbo_journal_grain_ties_two_sided_accounts_to_tb_movement() {
+    let (base, _) = start_mock_qbo();
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("direct_token"), None, None));
     let cfg = qbo_cfg(Grain::Journals);
 
-    let snap = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-01".into()))).unwrap();
-    assert_eq!(snap.journals.len(), 3);
-    assert_eq!(snap.control_totals.len(), 3);
+    let snap = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-02".into()))).unwrap();
+    assert_eq!(snap.journals.len(), 8);
+    // Controls for the month before the range are extracted too.
+    assert_eq!(snap.manifest.control_periods, ["2025-12", "2026-01", "2026-02"]);
+    assert!(snap.journals.iter().all(|j| ["1000", "4000", "6000"].contains(&j.source_account.as_str())));
 
-    let mut ws = Workspace::memory().unwrap();
-    ws.load_model(vec![("model.tern".into(), MODEL.into())]).unwrap();
+    let mut ws = ws_qbo();
     let rep = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
     assert!(rep.identity_ok);
-    assert_eq!(rep.periods[0].status, "new");
-    let _ = handle.join();
+    assert_eq!(rep.periods.len(), 2);
+    assert_eq!(rep.periods[0].entries_posted, 2);
+    let feb = tb_at(&mut ws, "2026-02");
+    assert_eq!(feb["1000"], "1450.50");
+    assert_eq!(feb["4000"], "-2000.00");
+}
+
+#[test]
+fn qbo_refreshes_and_retries_once_on_401() {
+    let (base, counters) = start_mock_qbo();
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("stale_token"), Some("rtok"), None));
+    let info = qbo.test_connection(&qbo_cfg(Grain::TrialBalance)).unwrap();
+    assert_eq!(info["company_name"], json!("Sandbox Design Co"));
+    assert_eq!(counters.unauthorized.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.token_calls.load(Ordering::SeqCst), 1);
+
+    // Without a refresh token the 401 surfaces as an authentication error.
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("stale_token"), None, None));
+    let e = qbo.test_connection(&qbo_cfg(Grain::TrialBalance)).unwrap_err();
+    assert!(ftern_connect::http::is_auth_failure(&e), "{e}");
+}
+
+#[test]
+fn qbo_expired_saved_token_is_refreshed_before_use() {
+    let (base, counters) = start_mock_qbo();
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("expired_token"), Some("rtok"), Some(1)));
+    qbo.test_connection(&qbo_cfg(Grain::TrialBalance)).unwrap();
+    assert_eq!(counters.unauthorized.load(Ordering::SeqCst), 0, "expired token was sent");
+    assert_eq!(counters.token_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn qbo_authorize_url_is_encoded() {
+    let u = QuickBooks::authorize_url("id 1", "http://127.0.0.1:8787/callback", "abc");
+    assert!(u.contains("client_id=id%201"));
+    assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8787%2Fcallback"));
 }

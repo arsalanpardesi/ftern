@@ -1,4 +1,4 @@
-//! Host-only ERP and accounting connectors for `ftern` (connectors_spec).
+//! Host-only ERP and accounting connectors for `ftern`.
 //!
 //! Architecture:
 //! `ERP API ──extract──▶ immutable Snapshot ──map & tie-out──▶ existing ledger loaders`
@@ -13,6 +13,7 @@
 pub mod config;
 pub mod creds;
 pub mod http;
+mod oauth;
 pub mod qbo;
 pub mod snapshot;
 pub mod sync;
@@ -38,7 +39,7 @@ pub trait Connector {
     fn extract(&self, cfg: &ConnectorConfig, periods: Option<&(String, String)>) -> Result<Snapshot>;
 }
 
-/// Enforce the `allow_remote_sources` network gate before opening any socket (connectors_spec §8).
+/// Enforce the `allow_remote_sources` network gate before opening any socket.
 pub fn require_remote_allowed(ws: &Workspace) -> Result<()> {
     if !ws.allow_remote_sources {
         return Err(Error::new(

@@ -1,4 +1,4 @@
-//! Hardened HTTP client for ERP connectors (connectors_spec §8).
+//! Hardened HTTP client for ERP connectors.
 //!
 //! Enforces:
 //! - fixed allowed base URL (no arbitrary URLs, no following `links` or redirects);
@@ -19,6 +19,53 @@ pub const MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
 pub const MAX_JSON_DEPTH: usize = 64;
 /// Maximum retry attempts on HTTP 429 / 5xx.
 pub const MAX_RETRIES: u32 = 3;
+/// Longest `Retry-After` wait honoured (seconds); a longer server request is capped to this.
+pub const MAX_RETRY_AFTER_SECS: u64 = 60;
+/// Message prefix of the error returned on HTTP 401/403 (see [`is_auth_failure`]).
+pub const AUTH_FAILED: &str = "authentication failed";
+
+/// Whether `e` is the HTTP 401/403 error from [`HttpClient::get_json`], so a connector can
+/// refresh its access token once and retry.
+pub fn is_auth_failure(e: &Error) -> bool {
+    e.code == Code::Connect && e.message.starts_with(AUTH_FAILED)
+}
+
+/// Parse a `Retry-After` header given in delta-seconds, capped at [`MAX_RETRY_AFTER_SECS`].
+/// HTTP-date values are not parsed; the caller falls back to exponential backoff.
+fn parse_retry_after(v: &str) -> Option<Duration> {
+    let secs: u64 = v.trim().parse().ok()?;
+    Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)))
+}
+
+/// Check that `url` is `https://host[:port]` (or `http://` to the loopback host), with no
+/// user info, path, query or fragment, so a request can never reach another host.
+fn validate_base_url(url: &str) -> Result<()> {
+    let bad = |why: &str| Error::new(Code::Guard, format!("connector base URL {url:?} rejected: {why}"));
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| bad("missing scheme"))?;
+    if rest.is_empty() {
+        return Err(bad("missing host"));
+    }
+    if rest.contains(['/', '?', '#', '@', '\\']) || rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(bad("must be scheme://host[:port] only"));
+    }
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if let Some(p) = port
+        && (p.is_empty() || p.parse::<u16>().is_err())
+    {
+        return Err(bad("invalid port"));
+    }
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+        return Err(bad("invalid host"));
+    }
+    match scheme {
+        "https" => Ok(()),
+        "http" if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") => Ok(()),
+        _ => Err(bad("must use https://")),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct HttpClient {
@@ -30,13 +77,11 @@ pub struct HttpClient {
 
 impl HttpClient {
     /// Construct a client pinned to `base_url` (e.g. `https://sandbox-quickbooks.api.intuit.com`).
-    /// Only HTTPS URLs (or `http://127.0.0.1:...` for local mock testing) are accepted.
+    /// The URL must be exactly `scheme://host[:port]`: no user info, path, query or fragment.
+    /// Only HTTPS is accepted, except plain HTTP to the loopback host for local mock testing.
     pub fn new(base_url: &str) -> Result<Self> {
         let trimmed = base_url.trim_end_matches('/');
-        let ok = trimmed.starts_with("https://") || trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:");
-        if !ok {
-            return Err(Error::new(Code::Guard, format!("connector base URL must use https:// (got {trimmed:?})")));
-        }
+        validate_base_url(trimmed)?;
         Ok(Self {
             base_url: trimmed.to_string(),
             timeout: Duration::from_secs(30),
@@ -108,7 +153,14 @@ impl HttpClient {
             }
             if (status == 429 || (500..600).contains(&status)) && attempt < self.max_retries {
                 attempt += 1;
-                std::thread::sleep(Duration::from_millis(100 * (1u64 << attempt)));
+                let backoff = Duration::from_millis(100 * (1u64 << attempt));
+                let wait = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_retry_after)
+                    .map_or(backoff, |ra| ra.max(backoff));
+                std::thread::sleep(wait);
                 continue;
             }
 
@@ -126,7 +178,7 @@ impl HttpClient {
             let text = String::from_utf8_lossy(&buf);
 
             if status == 401 || status == 403 {
-                return Err(Error::new(Code::Connect, format!("authentication failed (HTTP {status})"))
+                return Err(Error::new(Code::Connect, format!("{AUTH_FAILED} (HTTP {status})"))
                     .fix("Re-run `ftern connect auth <name>` or refresh your connector credentials."));
             }
             if !(200..300).contains(&status) {

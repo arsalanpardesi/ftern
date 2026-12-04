@@ -1,4 +1,4 @@
-//! Connector core tests (connectors_spec §6–§10): snapshot replay, 3-way tie-out,
+//! Connector core tests: snapshot replay, 3-way tie-out,
 //! incremental idempotent sync, reloads, period locks, tamper detection, and HTTP security.
 
 use ftern::Workspace;
@@ -108,6 +108,7 @@ fn tb_snapshot(snap_id: &str, cash: &str, rev: &str, pay: &str) -> Snapshot {
             extracted_by: "quickbooks@0.1.1".into(),
             content_sha256: String::new(),
             row_counts: BTreeMap::new(),
+            control_periods: vec![],
         },
         accounts: vec![
             AccountRow {
@@ -175,6 +176,7 @@ fn tb_snapshot(snap_id: &str, cash: &str, rev: &str, pay: &str) -> Snapshot {
                 debit: cash_d,
                 credit: Dec::ZERO,
                 currency: "USD".into(),
+                basis: "activity".into(),
             },
             ControlTotalRow {
                 entity: "realm1".into(),
@@ -183,6 +185,7 @@ fn tb_snapshot(snap_id: &str, cash: &str, rev: &str, pay: &str) -> Snapshot {
                 debit: pay_d,
                 credit: Dec::ZERO,
                 currency: "USD".into(),
+                basis: "activity".into(),
             },
             ControlTotalRow {
                 entity: "realm1".into(),
@@ -191,6 +194,7 @@ fn tb_snapshot(snap_id: &str, cash: &str, rev: &str, pay: &str) -> Snapshot {
                 debit: Dec::ZERO,
                 credit: rev_d,
                 currency: "USD".into(),
+                basis: "activity".into(),
             },
         ],
     };
@@ -260,6 +264,7 @@ fn journal_grain_sync_ties() {
             extracted_by: "quickbooks@0.1.1".into(),
             content_sha256: String::new(),
             row_counts: BTreeMap::new(),
+            control_periods: vec![],
         },
         accounts: vec![],
         members: vec![],
@@ -303,6 +308,7 @@ fn journal_grain_sync_ties() {
                 debit: Dec::parse("500.00").unwrap(),
                 credit: Dec::ZERO,
                 currency: "USD".into(),
+                basis: "activity".into(),
             },
             ControlTotalRow {
                 entity: "realm1".into(),
@@ -311,6 +317,7 @@ fn journal_grain_sync_ties() {
                 debit: Dec::ZERO,
                 credit: Dec::parse("500.00").unwrap(),
                 currency: "USD".into(),
+                basis: "activity".into(),
             },
         ],
     };
@@ -442,4 +449,401 @@ fn security_network_gate_config_secrets_and_http_guards() {
     assert_eq!(err.code, Code::Connect);
     assert!(!err.message.contains("super_secret_token_999"), "token leaked: {}", err.message);
     let _ = handle.join();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Regression tests for the connector review fixes.
+// ---------------------------------------------------------------------------------------------
+
+const MODEL_FY: &str = r#"tern 1.0
+model connect_fy
+calendar Fiscal = monthly(start: 2025-12-01, end: 2027-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+dimension Entity { member US name "US" { currency: "USD" } }
+dimension Department { members ["Eng", "Sales"] }
+dimension Account {
+  member "1000" name "Cash"              { type: asset, cf_class: cash }
+  member "3100" name "Retained earnings" { type: equity, cf_class: financing, tags: "retained_earnings" }
+  member "4000" name "Revenue"           { type: revenue }
+  member "6000" name "Payroll"           { type: expense }
+}
+version Actual kind actual
+"#;
+
+fn ws_fy() -> Workspace {
+    let mut ws = ws_with_model(MODEL_FY);
+    ws.add_account_map(vec![AccountMapRow {
+        book: "mgmt".into(),
+        source: "QBO-RE".into(),
+        account: "3100".into(),
+    }])
+    .unwrap();
+    ws
+}
+
+fn d(s: &str) -> Dec {
+    Dec::parse(s).unwrap()
+}
+
+/// A snapshot whose trial balance and controls are the given signed amounts
+/// `(period, source_account, signed debit-positive amount)` on `basis`.
+fn snapshot_of(id: &str, grain: &str, basis: &str, rows: &[(&str, &str, &str)]) -> Snapshot {
+    let mut tb = vec![];
+    let mut ctrl = vec![];
+    for (p, a, v) in rows {
+        let v = d(v);
+        let (dr, cr) = if v.is_negative() { (Dec::ZERO, v.neg()) } else { (v, Dec::ZERO) };
+        tb.push(TbRow {
+            entity: "realm1".into(),
+            period_key: (*p).into(),
+            source_account: (*a).into(),
+            segments: BTreeMap::new(),
+            debit: dr,
+            credit: cr,
+            currency: "USD".into(),
+            basis: basis.into(),
+            source_locator: None,
+        });
+        ctrl.push(ControlTotalRow {
+            entity: "realm1".into(),
+            period_key: (*p).into(),
+            source_account: (*a).into(),
+            debit: dr,
+            credit: cr,
+            currency: "USD".into(),
+            basis: basis.into(),
+        });
+    }
+    let mut s = Snapshot {
+        manifest: SnapshotManifest {
+            snapshot_id: id.into(),
+            connector: "quickbooks".into(),
+            account: "realm1".into(),
+            grain: grain.into(),
+            extracted_at: "2026-12-02T00:00:00Z".into(),
+            extracted_by: "quickbooks@test".into(),
+            content_sha256: String::new(),
+            row_counts: BTreeMap::new(),
+            control_periods: vec![],
+        },
+        accounts: vec![],
+        members: vec![],
+        trial_balance: if grain == "trial_balance" { tb } else { vec![] },
+        journals: vec![],
+        fx_rates: vec![],
+        control_totals: ctrl,
+    };
+    s.seal();
+    s
+}
+
+fn jline(id: &str, period: &str, date: &str, acct: &str, v: &str) -> JournalRow {
+    let v = d(v);
+    let (dr, cr) = if v.is_negative() { (Dec::ZERO, v.neg()) } else { (v, Dec::ZERO) };
+    JournalRow {
+        source_entry_id: id.into(),
+        line_no: 1,
+        entity: "realm1".into(),
+        period_key: period.into(),
+        entry_date: date.into(),
+        source_account: acct.into(),
+        segments: BTreeMap::new(),
+        debit: dr,
+        credit: cr,
+        txn_ccy: "USD".into(),
+        memo: None,
+        source_locator: None,
+    }
+}
+
+/// Signed (debit positive) trial balance per account at a period end.
+fn tb_at(ws: &mut Workspace, period: &str) -> BTreeMap<String, String> {
+    let (_, tb) = ws.run("trial_balance_v1", &serde_json::json!({"book": "mgmt", "period": period})).unwrap();
+    assert!(tb.identity_ok);
+    tb.rows
+        .iter()
+        .map(|r| {
+            let dr = d(r[3].to_string().split_whitespace().next().unwrap_or("0"));
+            let cr = d(r[4].to_string().split_whitespace().next().unwrap_or("0"));
+            (r[0].to_string(), dr.sub(&cr).unwrap().to_string())
+        })
+        .filter(|(_, v)| v != "0" && v != "0.00")
+        .collect()
+}
+
+fn m(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect()
+}
+
+const DEC_JAN: &[(&str, &str, &str)] = &[
+    // FY2025 year to date at December.
+    ("2025-12", "QBO-CASH", "700.00"),
+    ("2025-12", "QBO-PAY", "300.00"),
+    ("2025-12", "QBO-REV", "-1000.00"),
+    // January: income statement restarts; FY2025 profit (700) is in retained earnings.
+    ("2026-01", "QBO-CASH", "900.00"),
+    ("2026-01", "QBO-RE", "-700.00"),
+    ("2026-01", "QBO-PAY", "50.00"),
+    ("2026-01", "QBO-REV", "-250.00"),
+];
+
+#[test]
+fn balance_tb_across_fiscal_year_closes_and_ties_every_period() {
+    let mut ws = ws_fy();
+    let cfg = base_cfg(Grain::TrialBalance);
+    let snap = snapshot_of("fy-1", "trial_balance", "balance", DEC_JAN);
+    let rep = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
+    assert_eq!(rep.periods.len(), 2);
+
+    // trial_balance_v1 equals the ERP trial balance at each period end.
+    assert_eq!(tb_at(&mut ws, "2025-12"), m(&[("1000", "700.00"), ("4000", "-1000.00"), ("6000", "300.00")]));
+    assert_eq!(
+        tb_at(&mut ws, "2026-01"),
+        m(&[("1000", "900.00"), ("3100", "-700.00"), ("4000", "-250.00"), ("6000", "50.00")])
+    );
+    assert!(
+        ws.ledger
+            .entries
+            .iter()
+            .any(|e| e.entry_type == ftern_ops::ledger::EntryType::Close && e.period == "2026-01")
+    );
+
+    // Idempotent.
+    let rep = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
+    assert!(rep.periods.iter().all(|p| p.status == "unchanged"));
+}
+
+#[test]
+fn balance_tb_change_reloads_dependent_periods_or_refuses() {
+    let mut ws = ws_fy();
+    let cfg = base_cfg(Grain::TrialBalance);
+    sync_snapshot(&mut ws, &cfg, &snapshot_of("fy-1", "trial_balance", "balance", DEC_JAN), &SyncOpts::default()).unwrap();
+
+    // December restated in the ERP (+50 cash, +50 revenue); January balances move with it.
+    let changed: Vec<(&str, &str, &str)> = vec![
+        ("2025-12", "QBO-CASH", "750.00"),
+        ("2025-12", "QBO-PAY", "300.00"),
+        ("2025-12", "QBO-REV", "-1050.00"),
+        ("2026-01", "QBO-CASH", "950.00"),
+        ("2026-01", "QBO-RE", "-750.00"),
+        ("2026-01", "QBO-PAY", "50.00"),
+        ("2026-01", "QBO-REV", "-250.00"),
+    ];
+    let snap2 = snapshot_of("fy-2", "trial_balance", "balance", &changed);
+
+    // Syncing December alone would leave January's load stale: refused, nothing written.
+    let n = ws.ledger.entries.len();
+    let only_dec = SyncOpts {
+        periods: Some(("2025-12".into(), "2025-12".into())),
+        dry_run: false,
+    };
+    let e = sync_snapshot(&mut ws, &cfg, &snap2, &only_dec).unwrap_err();
+    assert_eq!(e.code, Code::Domain, "{e}");
+    assert_eq!(ws.ledger.entries.len(), n);
+
+    // Syncing both reloads both, and every period still ties.
+    let rep = sync_snapshot(&mut ws, &cfg, &snap2, &SyncOpts::default()).unwrap();
+    assert!(rep.periods.iter().all(|p| p.status == "reloaded"), "{:?}", rep.periods);
+    assert_eq!(tb_at(&mut ws, "2025-12"), m(&[("1000", "750.00"), ("4000", "-1050.00"), ("6000", "300.00")]));
+    assert_eq!(
+        tb_at(&mut ws, "2026-01"),
+        m(&[("1000", "950.00"), ("3100", "-750.00"), ("4000", "-250.00"), ("6000", "50.00")])
+    );
+}
+
+#[test]
+fn journal_grain_ties_gross_lines_to_balance_controls_across_fiscal_year() {
+    let mut ws = ws_fy();
+    let cfg = base_cfg(Grain::Journals);
+    let mut snap = snapshot_of("fy-j", "journals", "balance", DEC_JAN);
+    // January journals: cash is debited and credited within the month.
+    snap.journals = vec![
+        jline("J1", "2026-01", "2026-01-10", "QBO-CASH", "250.00"),
+        jline("J1", "2026-01", "2026-01-10", "QBO-REV", "-250.00"),
+        jline("J2", "2026-01", "2026-01-20", "QBO-PAY", "50.00"),
+        jline("J2", "2026-01", "2026-01-20", "QBO-CASH", "-50.00"),
+    ];
+    snap.manifest.control_periods = vec!["2025-12".into(), "2026-01".into()];
+    snap.seal();
+    let jan = SyncOpts {
+        periods: Some(("2026-01".into(), "2026-01".into())),
+        dry_run: false,
+    };
+    let rep = sync_snapshot(&mut ws, &cfg, &snap, &jan).unwrap();
+    assert_eq!(rep.periods[0].entries_posted, 2);
+
+    // A dropped journal line breaks the tie.
+    let mut ws2 = ws_fy();
+    let mut bad = snap.clone();
+    bad.journals.truncate(2);
+    bad.seal();
+    let e = sync_snapshot(&mut ws2, &cfg, &bad, &jan).unwrap_err();
+    assert_eq!(e.code, Code::Identity, "{e}");
+    assert!(ws2.ledger.entries.is_empty());
+}
+
+#[test]
+fn journal_grain_with_activity_controls_nets_two_sided_accounts() {
+    let mut ws = ws_with_model(MODEL);
+    let cfg = base_cfg(Grain::Journals);
+    let mut snap = snapshot_of(
+        "j-act",
+        "journals",
+        "activity",
+        &[
+            ("2026-02", "QBO-CASH", "200.00"),
+            ("2026-02", "QBO-REV", "-500.00"),
+            ("2026-02", "QBO-PAY", "300.00"),
+        ],
+    );
+    snap.journals = vec![
+        jline("J1", "2026-02", "2026-02-03", "QBO-CASH", "500.00"),
+        jline("J1", "2026-02", "2026-02-03", "QBO-REV", "-500.00"),
+        jline("J2", "2026-02", "2026-02-27", "QBO-PAY", "300.00"),
+        jline("J2", "2026-02", "2026-02-27", "QBO-CASH", "-300.00"),
+    ];
+    snap.seal();
+    let rep = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
+    assert!(rep.identity_ok);
+}
+
+#[test]
+fn sync_is_all_or_nothing_across_periods() {
+    let mut ws = ws_with_model(MODEL);
+    let cfg = base_cfg(Grain::TrialBalance);
+    let rows = [
+        ("2026-01", "QBO-CASH", "100.00"),
+        ("2026-01", "QBO-REV", "-100.00"),
+        ("2026-02", "QBO-CASH", "40.00"),
+        ("2026-02", "QBO-REV", "-40.00"),
+    ];
+    let snap = snapshot_of("aon", "trial_balance", "activity", &rows);
+    // February is hard-closed before its first sync.
+    ws.set_period_status("mgmt", "2026-02", PeriodStatus::HardClosed).unwrap();
+    let e = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap_err();
+    assert_eq!(e.code, Code::PeriodLock);
+    assert!(ws.ledger.entries.is_empty(), "January was committed before February failed");
+    assert!(status(&ws, None).unwrap()["states"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn missing_prior_entry_refuses_reload() {
+    let mut ws = ws_with_model(MODEL);
+    let cfg = base_cfg(Grain::TrialBalance);
+    // A state row (legacy key form) that names an entry the ledger does not have.
+    let seq = ws.store.next_seq().unwrap();
+    ws.store
+        .exec(
+            "INSERT INTO ftern.setting VALUES (?, ?, make_timestamp(?), ?)",
+            &[
+                ftern_store::DuckValue::Text("connect_state.qbo_sandbox.US.2026-01".into()),
+                ftern_store::DuckValue::Text(r#"{"hash":"old","entry_ids":["JE-MISSING"]}"#.into()),
+                ftern_store::DuckValue::BigInt(0),
+                ftern_store::DuckValue::BigInt(seq),
+            ],
+        )
+        .unwrap();
+    let e = sync_snapshot(&mut ws, &cfg, &tb_snapshot("s", "700.00", "1000.00", "300.00"), &SyncOpts::default()).unwrap_err();
+    assert_eq!(e.code, Code::Reversal, "{e}");
+    assert!(ws.ledger.entries.is_empty());
+}
+
+#[test]
+fn snapshot_from_another_company_is_refused() {
+    let mut ws = ws_with_model(MODEL);
+    let cfg = base_cfg(Grain::TrialBalance);
+    let mut snap = tb_snapshot("s", "700.00", "1000.00", "300.00");
+    snap.manifest.account = "other-realm".into();
+    snap.seal();
+    assert_eq!(sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap_err().code, Code::Guard);
+}
+
+#[test]
+fn snapshot_without_hash_is_tampered() {
+    let dir = std::env::temp_dir().join(format!("ftern-snap-nohash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut snap = tb_snapshot("disk-2", "700.00", "1000.00", "300.00");
+    snap.write_dir(&dir).unwrap();
+    let mf = std::fs::read_to_string(dir.join("manifest.json")).unwrap();
+    let mf = mf.replace(&snap.manifest.content_sha256, "");
+    std::fs::write(dir.join("manifest.json"), mf).unwrap();
+    let data = std::fs::read_to_string(dir.join("data.json")).unwrap().replace("700.00", "9700.00");
+    std::fs::write(dir.join("data.json"), data).unwrap();
+    assert_eq!(Snapshot::read_dir(&dir).unwrap_err().code, Code::Tamper);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn credentials_file_is_private_and_keeps_rotated_tokens() {
+    let dir = std::env::temp_dir().join(format!("ftern-creds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("credentials.json");
+    ftern_connect::creds::save_oauth_tokens(&path, "q", Some("acc1"), Some("ref1"), Some(3600)).unwrap();
+    ftern_connect::creds::save_oauth_tokens(&path, "q", Some("acc2"), None, None).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["q"]["access_token"], "acc2");
+    assert_eq!(v["q"]["refresh_token"], "ref1");
+    assert!(v["q"].get("access_expires_at").is_none());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // No temporary files are left behind.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn http_base_url_cannot_smuggle_another_host() {
+    for bad in [
+        "http://localhost:1@evil.example.com",
+        "http://127.0.0.1:80@evil.example.com",
+        "https://api.xero.com@evil.example.com",
+        "https://api.xero.com/path",
+        "https://api.xero.com?x=1",
+        "http://evil.example.com",
+        "https://",
+        "https://api.xero.com:notaport",
+    ] {
+        assert_eq!(HttpClient::new(bad).unwrap_err().code, Code::Guard, "{bad}");
+    }
+    for good in [
+        "https://api.xero.com",
+        "https://api.xero.com:443/",
+        "http://127.0.0.1:8080",
+        "http://localhost:9",
+    ] {
+        assert!(HttpClient::new(good).is_ok(), "{good}");
+    }
+}
+
+#[test]
+fn http_honours_retry_after_on_429() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for (i, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let resp = if i == 0 {
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n".to_string()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{\"a\":1}\n".to_string()
+            };
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    let client = HttpClient::new(&format!("http://{addr}")).unwrap().with_max_retries(1);
+    let t0 = std::time::Instant::now();
+    let v = client.get_json("/x", "tok1234", &[]).unwrap();
+    assert_eq!(v["a"], 1);
+    assert!(t0.elapsed() >= std::time::Duration::from_millis(900), "Retry-After ignored");
+}
+
+#[test]
+fn config_rejects_nested_secrets() {
+    let t = "connector = \"quickbooks\"\nname = \"q\"\naccount = \"123\"\n[accounts]\nrefresh_token = \"x\"\n";
+    assert_eq!(ConnectorConfig::parse(t).unwrap_err().code, Code::Guard);
 }

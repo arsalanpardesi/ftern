@@ -1,4 +1,4 @@
-//! Connector security boundary tests (SECURITY.md, connectors_spec §8):
+//! Connector security boundary tests (SECURITY.md):
 //! - `ftern-agent` exposes no connector verb.
 //! - No agent verb and no model `set` can enable `allow_remote_sources`.
 

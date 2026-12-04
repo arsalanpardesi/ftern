@@ -9,16 +9,22 @@ offer free developer sandboxes).
 
 - **Host only.** Connectors run only from the CLI or Rust host API. AI agents
   (MCP, HTTP) cannot trigger syncs, read credentials, or change mappings.
-- **Network gate.** Live extraction requires `allow_remote_sources = true` on
-  the workspace (`ftern --ws plan.ftern allow-remote-sources true`). By default
-  it is `false`, and any live call refuses with `FTERN_GUARD` before opening a
-  socket. Agents can never enable it.
+- **Network gate.** Every command that talks to the ERP (`auth`, `test`, and
+  `propose`/`sync` without `--snapshot`) requires `allow_remote_sources = true`
+  on the workspace (`ftern --ws plan.ftern allow-remote-sources true`). By
+  default it is `false`, and the command refuses with `FTERN_GUARD` before
+  opening a socket. Agents can never enable it.
 - **No secrets in configs or workspaces.** Mapping files (`connectors/<name>.toml`)
   refuse secret keys. Credentials come from environment variables or an external
   credentials file pointed to by `FTERN_CONNECT_CREDENTIALS` (created with mode
-  `0600` on Unix and replaced atomically on token rotation).
+  `0600` on Unix and replaced atomically on token rotation). Saved access tokens
+  are refreshed automatically when they expire or are rejected, as long as a
+  refresh token and the client id and secret are available.
 - **Fixed endpoints, no redirects.** Base URLs are fixed per connector and
   environment; redirects and URLs in response payloads are never followed.
+  Rate limits are respected: HTTP 429 and 5xx responses are retried a bounded
+  number of times, waiting as long as the server's `Retry-After` asks (up to
+  60 seconds).
 
 ## Quick start (QuickBooks Online or Xero)
 
@@ -35,7 +41,7 @@ ftern --ws plan.ftern allow-remote-sources true
 export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json
 export FTERN_QBO_CLIENT_ID=...
 export FTERN_QBO_CLIENT_SECRET=...
-ftern connect auth connectors/qbo_prod.toml
+ftern --ws plan.ftern connect auth connectors/qbo_prod.toml
 
 # 4. Verify connection and inspect unmapped accounts/segments (writes nothing)
 ftern --ws plan.ftern connect test connectors/qbo_prod.toml
@@ -52,27 +58,62 @@ ftern --ws plan.ftern connect sync connectors/qbo_prod.toml --snapshot ./snapsho
 ftern --ws plan.ftern connect status
 ```
 
+## What is extracted
+
+- **Trial balance grain** (default): the ERP's trial balance report at each
+  period end. These are *balances*: balance sheet accounts cumulative, income
+  statement accounts year to date (for Xero, the report's YTD columns). `ftern`
+  turns them into each period's activity against the ledger's balance at the
+  end of the prior period, and at a fiscal-year start first closes the prior
+  year's income statement to the account tagged `retained_earnings`, exactly
+  as `load trial-balance` does. After a sync, `trial_balance_v1` at every
+  synced period end equals the ERP's trial balance.
+- **Journal grain**: one entry per ERP transaction. The extract also reads the
+  trial balance at each period end and at the end of the period before the
+  range, so each period's journals can be tied to the movement in the trial
+  balance.
+- Account keys are the ERP's account numbers or codes when it has them, and its
+  internal account ids otherwise, consistently across accounts, trial balances
+  and journals.
+- Each trial balance report's own total row must equal the sum of its account
+  rows, or the extract fails with `FTERN_IDENTITY`. Paged reference data is
+  read in full; an extract that would exceed its row cap fails with
+  `FTERN_LIMIT` rather than being truncated.
+
 ## Tie-out and incremental reloads
 
-Every sync proves three identities before committing anything:
+Every sync proves these identities before writing anything:
 
-1. **Snapshot tie:** extracted totals by source account equal the ERP's own
-   control totals exactly.
-2. **Segment tie:** segmented rows sum to the unsegmented control total per
-   account.
-3. **Load tie:** mapped ledger lines balance (`debits == credits`) and match
-   the mapped control totals exactly.
+1. **Snapshot and segment tie:** the extracted rows, summed over every segment,
+   equal the ERP's control total per entity, period and source account
+   exactly (net debit minus credit).
+2. **Load tie:** every entry balances (`debits == credits`), and the mapped
+   result equals the mapped ERP controls exactly: for a trial balance, the
+   ledger balance at period end; for journals, the movement in the trial
+   balance over the period.
 
 Any failure returns `FTERN_IDENTITY` (or `FTERN_MAP` / `FTERN_DOMAIN` for
-unmapped accounts or members) and commits nothing.
+unmapped accounts or members) and commits nothing. A snapshot must also belong
+to the connector that syncs it (same connector, account and grain), or the sync
+refuses with `FTERN_GUARD`; a snapshot whose content hash is missing or wrong
+refuses with `FTERN_TAMPER`.
 
+- **All or nothing:** all mapping, tie-out and period-lock checks run first,
+  then every entry, the sync state and one `connect_sync` audit event are
+  written in a single transaction.
 - **Idempotent:** re-syncing unchanged data writes zero rows (`status: "unchanged"`).
 - **Open-period reloads:** when ERP numbers change in an open or soft-closed
-  period, `ftern` posts an append-only reversal of the prior sync entry and
-  posts the new entry (`status: "reloaded"`).
-- **Hard-closed periods:** changes in a `hard_closed` period fail with
-  `FTERN_PERIOD_LOCK` unless the model's policy pack enables
-  `allow_restatement = true` (`status: "restated"`).
+  period, `ftern` posts an append-only reversal of the prior sync entries and
+  posts the new ones (`status: "reloaded"`). If a prior sync entry is missing
+  from the ledger, the sync fails with `FTERN_REVERSAL` rather than post
+  without reversing.
+- **Dependent periods:** with a trial balance, each period's activity depends on
+  the period before it. If a change would alter a later period that was synced
+  before but is outside `--periods`, the sync fails with `FTERN_DOMAIN` and names
+  the periods to include.
+- **Hard-closed periods:** any write into a `hard_closed` period, including a
+  first sync, fails with `FTERN_PERIOD_LOCK` unless the model's policy pack
+  enables `allow_restatement = true` (`status: "restated"`).
 
 ## Testing live with free developer sandboxes
 
@@ -98,7 +139,7 @@ export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json
 export FTERN_QBO_CLIENT_ID=<CLIENT_ID>
 export FTERN_QBO_CLIENT_SECRET=<CLIENT_SECRET>
 
-ftern connect auth connectors/qbo_sandbox.toml
+ftern --ws plan.ftern connect auth connectors/qbo_sandbox.toml
 ftern --ws plan.ftern connect test connectors/qbo_sandbox.toml
 ftern --ws plan.ftern connect propose connectors/qbo_sandbox.toml --periods 2026-01..2026-03
 # Add account_map rows for the proposed accounts, then:
@@ -121,7 +162,7 @@ export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json
 export FTERN_XERO_CLIENT_ID=<CLIENT_ID>
 export FTERN_XERO_CLIENT_SECRET=<CLIENT_SECRET>
 
-ftern connect auth connectors/xero_demo.toml
+ftern --ws plan.ftern connect auth connectors/xero_demo.toml
 ftern --ws plan.ftern connect test connectors/xero_demo.toml
 ftern --ws plan.ftern connect propose connectors/xero_demo.toml --periods 2026-01..2026-03
 ftern --ws plan.ftern connect sync connectors/xero_demo.toml --periods 2026-01..2026-03 --dry-run

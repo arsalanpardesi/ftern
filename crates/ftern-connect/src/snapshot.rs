@@ -1,4 +1,4 @@
-//! Immutable raw snapshot & staging contract (connectors_spec §3, §4).
+//! Immutable raw snapshot & staging contract.
 //!
 //! Every connector extracts ERP data into a `Snapshot` whose amounts are exact `Dec` values
 //! (never floats). Snapshots are content-addressed by SHA-256 and serialized deterministically
@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Trial balance row in the staging contract (connectors_spec §4.1).
+/// Trial balance row in the staging contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TbRow {
     pub entity: String,
@@ -25,7 +25,7 @@ pub struct TbRow {
     pub source_locator: Option<String>,
 }
 
-/// Journal line row in the staging contract (connectors_spec §4.1).
+/// Journal line row in the staging contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalRow {
     pub source_entry_id: String,
@@ -42,7 +42,7 @@ pub struct JournalRow {
     pub source_locator: Option<String>,
 }
 
-/// ERP control total row for independent tie-out (connectors_spec §4.1, §6).
+/// ERP control total row for independent tie-out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlTotalRow {
     pub entity: String,
@@ -51,6 +51,9 @@ pub struct ControlTotalRow {
     pub debit: Dec,
     pub credit: Dec,
     pub currency: String,
+    /// `"activity"` (period movement, the default) or `"balance"` (balance at period end:
+    /// balance sheet cumulative, income statement fiscal year to date).
+    pub basis: String,
 }
 
 /// Source chart-of-accounts row (used by `ftern connect propose`).
@@ -93,11 +96,15 @@ pub struct SnapshotManifest {
     pub extracted_by: String,
     pub content_sha256: String,
     pub row_counts: BTreeMap<String, usize>,
+    /// Periods for which the extract holds a complete set of control totals (a period whose
+    /// control rows are all zero has none). Empty means: the periods that appear in
+    /// `control_totals`.
+    pub control_periods: Vec<String>,
 }
 
 impl SnapshotManifest {
     /// Provenance URI (`<connector>://<account>/<grain>/<snapshot-id>`).
-    /// Identifies the snapshot; never fetched or followed (connectors_spec §3).
+    /// Identifies the snapshot; never fetched or followed.
     pub fn uri(&self) -> String {
         format!("{}://{}/{}/{}", self.connector, self.account, self.grain, self.snapshot_id)
     }
@@ -198,14 +205,21 @@ impl Snapshot {
                 "valid_to": r.valid_to,
                 "price": dec_s(&r.price),
             })).collect::<Vec<_>>(),
-            "control_totals": self.control_totals.iter().map(|r| json!({
-                "entity": r.entity,
-                "period_key": r.period_key,
-                "source_account": r.source_account,
-                "debit": dec_s(&r.debit),
-                "credit": dec_s(&r.credit),
-                "currency": r.currency,
-            })).collect::<Vec<_>>(),
+            "control_totals": self.control_totals.iter().map(|r| {
+                let mut o = json!({
+                    "entity": r.entity,
+                    "period_key": r.period_key,
+                    "source_account": r.source_account,
+                    "debit": dec_s(&r.debit),
+                    "credit": dec_s(&r.credit),
+                    "currency": r.currency,
+                });
+                // Written only when not the default, so older snapshots keep their hash.
+                if r.basis != "activity" {
+                    o["basis"] = json!(r.basis);
+                }
+                o
+            }).collect::<Vec<_>>(),
         })
     }
 
@@ -243,6 +257,7 @@ impl Snapshot {
             "extracted_by": self.manifest.extracted_by,
             "content_sha256": self.manifest.content_sha256,
             "row_counts": self.manifest.row_counts,
+            "control_periods": self.manifest.control_periods,
         });
         let manifest_text = serde_json::to_string_pretty(&manifest_json).map_err(|e| Error::new(Code::Internal, e.to_string()))?;
         std::fs::write(dir.join("data.json"), data_text).map_err(|e| Error::new(Code::Io, format!("cannot write data.json: {e}")))?;
@@ -278,6 +293,11 @@ impl Snapshot {
             extracted_by: str_field(mo, "extracted_by")?,
             content_sha256: str_field(mo, "content_sha256")?,
             row_counts,
+            control_periods: mo
+                .get("control_periods")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default(),
         };
 
         let mut accounts = vec![];
@@ -330,7 +350,11 @@ impl Snapshot {
                 let o = item.as_object().ok_or_else(|| Error::new(Code::Parse, "journal row must be object"))?;
                 journals.push(JournalRow {
                     source_entry_id: str_field(o, "source_entry_id")?,
-                    line_no: o.get("line_no").and_then(|v| v.as_u64()).unwrap_or(1) as u32,
+                    line_no: o
+                        .get("line_no")
+                        .and_then(|v| v.as_u64())
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| Error::new(Code::Parse, "journal row needs an integer line_no"))?,
                     entity: str_field(o, "entity")?,
                     period_key: str_field(o, "period_key")?,
                     entry_date: str_field(o, "entry_date")?,
@@ -371,6 +395,7 @@ impl Snapshot {
                     debit: parse_dec(o.get("debit").unwrap_or(&J::Null), "debit")?,
                     credit: parse_dec(o.get("credit").unwrap_or(&J::Null), "credit")?,
                     currency: str_field(o, "currency")?,
+                    basis: opt_str(o, "basis").unwrap_or_else(|| "activity".into()),
                 });
             }
         }
@@ -385,21 +410,20 @@ impl Snapshot {
             fx_rates,
             control_totals,
         };
-        if !expected_hash.is_empty() {
-            snap.seal();
-            if snap.manifest.content_sha256 != expected_hash {
-                return Err(Error::new(
-                    Code::Tamper,
-                    format!(
-                        "snapshot {} content hash mismatch (expected {}, got {})",
-                        dir.display(),
-                        expected_hash,
-                        snap.manifest.content_sha256
-                    ),
-                ));
-            }
-        } else {
-            snap.seal();
+        if expected_hash.is_empty() {
+            return Err(Error::new(Code::Tamper, format!("snapshot {} has no content_sha256", dir.display())));
+        }
+        snap.seal();
+        if snap.manifest.content_sha256 != expected_hash {
+            return Err(Error::new(
+                Code::Tamper,
+                format!(
+                    "snapshot {} content hash mismatch (expected {}, got {})",
+                    dir.display(),
+                    expected_hash,
+                    snap.manifest.content_sha256
+                ),
+            ));
         }
         Ok(snap)
     }

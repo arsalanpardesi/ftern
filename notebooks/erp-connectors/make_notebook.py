@@ -126,9 +126,9 @@ Connectors extract ERP data into content-addressed snapshots (`manifest.json` + 
         "fx_rates": [],
         "control_totals": ctrl_rows,
     }
-    raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
-    # Seal using canonical pretty JSON matching Snapshot::seal
-    # Leave content_sha256 empty to let Snapshot::read_dir seal, or compute exact compact digest
+    # Seal exactly as Snapshot::seal does: SHA-256 of the compact JSON of `data`, keys in
+    # the order written above. A snapshot without a valid hash is refused (FTERN_TAMPER).
+    raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     manifest = {
         "snapshot_id": snap_id,
         "connector": connector,
@@ -136,7 +136,7 @@ Connectors extract ERP data into content-addressed snapshots (`manifest.json` + 
         "grain": "trial_balance",
         "extracted_at": "2026-12-02T00:00:00Z",
         "extracted_by": f"{connector}@0.1.1",
-        "content_sha256": "",
+        "content_sha256": hashlib.sha256(raw).hexdigest(),
         "row_counts": {"accounts": len(accounts), "trial_balance": len(tb_rows), "control_totals": len(ctrl_rows)},
     }
     (snap_dir / "data.json").write_text(json.dumps(data, indent=2))

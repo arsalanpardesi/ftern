@@ -1,4 +1,4 @@
-//! Connector mapping configuration (`connectors/<name>.toml`, connectors_spec §4.2).
+//! Connector mapping configuration (`connectors/<name>.toml`).
 //!
 //! Configuration files are trusted host files and hold **no secrets**. Credentials come
 //! from environment variables or the external credentials file (`creds.rs`).
@@ -140,12 +140,24 @@ impl ConnectorConfig {
             .as_table()
             .ok_or_else(|| Error::new(Code::Parse, "connector config must be a TOML table"))?;
 
-        // Reject any secret-looking keys in the mapping file.
-        for forbidden in ["client_secret", "access_token", "refresh_token", "password", "private_key", "token"] {
-            if tbl.contains_key(forbidden) {
-                return Err(Error::new(Code::Guard, format!("connector config must not contain secret key {forbidden:?}"))
-                    .fix("Store credentials in environment variables or FTERN_CONNECT_CREDENTIALS."));
+        // Reject any secret-looking key, at any depth, in the mapping file.
+        fn find_secret(t: &toml::Table) -> Option<String> {
+            const FORBIDDEN: [&str; 6] = ["client_secret", "access_token", "refresh_token", "password", "private_key", "token"];
+            for (k, v) in t {
+                if FORBIDDEN.contains(&k.to_ascii_lowercase().as_str()) {
+                    return Some(k.clone());
+                }
+                if let Some(sub) = v.as_table()
+                    && let Some(f) = find_secret(sub)
+                {
+                    return Some(f);
+                }
             }
+            None
+        }
+        if let Some(forbidden) = find_secret(tbl) {
+            return Err(Error::new(Code::Guard, format!("connector config must not contain secret key {forbidden:?}"))
+                .fix("Store credentials in environment variables or FTERN_CONNECT_CREDENTIALS."));
         }
 
         let str_req = |k: &str| -> Result<String> {

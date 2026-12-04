@@ -1,25 +1,40 @@
-//! QuickBooks Online (QBO) connector (connectors_spec §5.2).
+//! QuickBooks Online (QBO) connector.
 //!
 //! Free developer sandbox: `https://developer.intuit.com` (Sandbox Company + OAuth 2.0).
 //! Endpoints are fixed per environment (Sandbox or Production); only the validated realm ID
 //! is interpolated into the path.
+//!
+//! Trial balances come from the `TrialBalance` report, whose amounts are balances at period
+//! end (`basis = balance`); the report is also QuickBooks' own control total, and its
+//! `TOTAL` row is checked against the sum of its account rows. Journal-grain extracts also
+//! read the trial balance of the period before the range, so the sync can tie each period's
+//! journals to the change in the trial balance.
 
 use crate::Connector;
 use crate::config::{ConnectorConfig, ConnectorKind, Environment, Grain};
 use crate::creds::{self, OAuthCreds};
 use crate::http::HttpClient;
+use crate::oauth::{self, OAuthSpec, Session};
 use crate::snapshot::{AccountRow, ControlTotalRow, JournalRow, MemberRow, Snapshot, SnapshotManifest, TbRow};
 use ftern_types::{Code, Date, Dec, Error, Result};
 use serde_json::{Value as J, json};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 
 pub const QBO_SANDBOX_BASE: &str = "https://sandbox-quickbooks.api.intuit.com";
 pub const QBO_PROD_BASE: &str = "https://quickbooks.api.intuit.com";
 pub const QBO_TOKEN_BASE: &str = "https://oauth.platform.intuit.com";
 pub const QBO_AUTH_URL: &str = "https://appcenter.intuit.com/connect/oauth2";
 const QBO_MINOR: &str = "73";
+/// Page size of QBO query requests (the API maximum).
+const QBO_PAGE: usize = 1000;
+/// Most query pages read before the extract fails rather than truncating.
+const QBO_MAX_PAGES: usize = 100;
+
+const SPEC: OAuthSpec = OAuthSpec {
+    vendor: "QuickBooks",
+    env_prefix: "FTERN_QBO",
+    token_path: "/oauth2/v1/tokens/bearer",
+};
 
 /// QuickBooks Online connector implementation.
 #[derive(Clone, Debug, Default)]
@@ -64,206 +79,190 @@ impl QuickBooks {
         if let Some(c) = &self.creds_override {
             return Ok(c.clone());
         }
-        creds::load_oauth(&cfg.name, "FTERN_QBO")
+        creds::load_oauth(&cfg.name, SPEC.env_prefix)
     }
 
-    /// Obtain a valid bearer token: uses `access_token` if present, otherwise refreshes via
-    /// `refresh_token` and persists rotated tokens if `FTERN_CONNECT_CREDENTIALS` is set.
-    fn bearer(&self, cfg: &ConnectorConfig) -> Result<String> {
-        let c = self.creds(cfg)?;
-        if let Some(tok) = c.access_token
-            && !tok.is_empty()
-        {
-            return Ok(tok);
-        }
-        let refresh = c.refresh_token.as_deref().ok_or_else(|| {
-            Error::new(Code::Connect, format!("no QuickBooks access_token or refresh_token for {:?}", cfg.name))
-                .fix("Set FTERN_QBO_ACCESS_TOKEN or run `ftern connect auth <config>`.")
-        })?;
-        self.refresh_tokens(cfg, &c.client_id, &c.client_secret, refresh)
-    }
-
-    /// Exchange a refresh token for a new access + refresh token pair.
-    pub fn refresh_tokens(&self, cfg: &ConnectorConfig, client_id: &str, client_secret: &str, refresh_token: &str) -> Result<String> {
-        if client_id.is_empty() || client_secret.is_empty() {
-            return Err(Error::new(
-                Code::Connect,
-                "FTERN_QBO_CLIENT_ID and FTERN_QBO_CLIENT_SECRET are required to refresh tokens",
-            ));
-        }
-        let client = self.token_client()?;
-        let basic = format!("Basic {}", base64_encode(format!("{client_id}:{client_secret}").as_bytes()));
-        let resp = client.post_form_json(
-            "/oauth2/v1/tokens/bearer",
-            Some(&basic),
-            &[("grant_type", "refresh_token"), ("refresh_token", refresh_token)],
-        )?;
-        let access = resp
-            .get("access_token")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| Error::new(Code::Connect, "QuickBooks token response missing access_token"))?
-            .to_string();
-        let new_refresh = resp.get("refresh_token").and_then(|v| v.as_str());
-        if let Some(path) = creds::credentials_file_path() {
-            creds::save_oauth_tokens(&path, &cfg.name, Some(&access), new_refresh)?;
-        }
-        Ok(access)
+    fn session<'a>(&self, cfg: &'a ConnectorConfig) -> Result<Session<'a>> {
+        Ok(Session::new(&SPEC, self.token_client()?, cfg, self.creds(cfg)?))
     }
 
     /// Build the QuickBooks OAuth 2.0 authorization URL.
     pub fn authorize_url(client_id: &str, redirect_uri: &str, state: &str) -> String {
         format!(
             "{QBO_AUTH_URL}?client_id={}&scope=com.intuit.quickbooks.accounting&redirect_uri={}&response_type=code&state={}",
-            pct_encode(client_id),
-            pct_encode(redirect_uri),
-            pct_encode(state),
+            oauth::pct_encode(client_id),
+            oauth::pct_encode(redirect_uri),
+            oauth::pct_encode(state),
         )
     }
 
-    /// Run a one-shot loopback OAuth 2.0 authorization code flow on `127.0.0.1:8787`, exchange
-    /// the code for tokens, and save them to `FTERN_CONNECT_CREDENTIALS`.
+    /// Run a one-shot loopback OAuth 2.0 authorization code flow on `127.0.0.1:port`, exchange
+    /// the code for tokens, and save them to `FTERN_CONNECT_CREDENTIALS`. Refuses a callback
+    /// for a different company (realm) than the config names.
     pub fn auth_loopback(&self, cfg: &ConnectorConfig, port: u16) -> Result<()> {
-        let cred_path = creds::credentials_file_path().ok_or_else(|| {
-            Error::new(Code::Connect, "FTERN_CONNECT_CREDENTIALS must be set to store rotated QuickBooks OAuth tokens")
-                .fix("Export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json and retry.")
-        })?;
         let c = self.creds(cfg)?;
-        if c.client_id.is_empty() || c.client_secret.is_empty() {
-            return Err(Error::new(Code::Connect, "FTERN_QBO_CLIENT_ID and FTERN_QBO_CLIENT_SECRET must be set"));
-        }
-        let redirect_uri = format!("http://127.0.0.1:{port}/callback");
-        let state = format!("ftern-{}", ftern_store::now_us());
-        let url = Self::authorize_url(&c.client_id, &redirect_uri, &state);
-        eprintln!("Open this URL in your browser to authorize QuickBooks Online:\n  {url}\nWaiting on {redirect_uri} ...");
-
-        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| Error::new(Code::Io, format!("cannot bind 127.0.0.1:{port}: {e}")))?;
-        let (mut stream, _) = listener.accept().map_err(|e| Error::new(Code::Io, format!("accept failed: {e}")))?;
-        let mut buf = [0u8; 4096];
-        let n = stream.read(&mut buf).unwrap_or(0);
-        let req_line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
-        let path_q = req_line.split_whitespace().nth(1).unwrap_or("");
-        let query = path_q.split_once('?').map(|(_, q)| q).unwrap_or("");
-        let params = parse_query_params(query);
-        let got_state = params.get("state").map(String::as_str).unwrap_or("");
-        let code = params.get("code").map(String::as_str).unwrap_or("");
-        if got_state != state || code.is_empty() {
-            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 19\r\n\r\nAuthorization error");
-            return Err(Error::new(Code::Connect, "OAuth callback missing valid code or state"));
-        }
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 42\r\n\r\nftern authorized. You may close this tab.\n");
-
-        let client = self.token_client()?;
-        let basic = format!("Basic {}", base64_encode(format!("{}:{}", c.client_id, c.client_secret).as_bytes()));
-        let resp = client.post_form_json(
-            "/oauth2/v1/tokens/bearer",
-            Some(&basic),
-            &[("grant_type", "authorization_code"), ("code", code), ("redirect_uri", &redirect_uri)],
-        )?;
-        let access = resp.get("access_token").and_then(|v| v.as_str());
-        let refresh = resp.get("refresh_token").and_then(|v| v.as_str());
-        if access.is_none() {
-            return Err(Error::new(Code::Connect, "QuickBooks token exchange missing access_token"));
-        }
-        creds::save_oauth_tokens(&cred_path, &cfg.name, access, refresh)?;
-        Ok(())
+        oauth::auth_loopback(&SPEC, &self.token_client()?, cfg, &c, port, Self::authorize_url, |params| {
+            match params.get("realmId") {
+                Some(r) if r != &cfg.account => Err(Error::new(
+                    Code::Connect,
+                    format!("authorized QuickBooks company {r:?} is not the configured account {:?}", cfg.account),
+                )),
+                _ => Ok(()),
+            }
+        })
     }
 
-    fn extract_accounts(&self, client: &HttpClient, realm: &str, bearer: &str) -> Result<Vec<AccountRow>> {
-        let path = format!("/v3/company/{realm}/query?query=SELECT%20*%20FROM%20Account%20MAXRESULTS%201000&minorversion={QBO_MINOR}");
-        let resp = client.get_json(&path, bearer, &[])?;
+    /// Run a QBO query over every page (`STARTPOSITION`), failing rather than truncating.
+    fn query_all(&self, client: &HttpClient, s: &Session, realm: &str, entity: &str) -> Result<Vec<J>> {
         let mut out = vec![];
-        if let Some(arr) = resp.pointer("/QueryResponse/Account").and_then(|v| v.as_array()) {
-            for a in arr {
-                let id = a
-                    .get("AcctNum")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| a.get("Id").and_then(|v| v.as_str()))
-                    .unwrap_or("")
-                    .to_string();
-                let name = a.get("Name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let kind = a.get("AccountType").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let parent = a.pointer("/ParentRef/value").and_then(|v| v.as_str()).map(String::from);
-                if !id.is_empty() {
-                    out.push(AccountRow {
-                        source_account: id,
-                        name,
-                        kind,
-                        parent,
-                    });
-                }
+        for page in 0..QBO_MAX_PAGES {
+            let start = page * QBO_PAGE + 1;
+            let path = format!(
+                "/v3/company/{realm}/query?query=SELECT%20*%20FROM%20{entity}%20STARTPOSITION%20{start}%20MAXRESULTS%20{QBO_PAGE}&minorversion={QBO_MINOR}"
+            );
+            let resp = s.call(|b| client.get_json(&path, b, &[]))?;
+            let items = resp
+                .pointer(&format!("/QueryResponse/{entity}"))
+                .and_then(J::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let n = items.len();
+            out.extend(items);
+            if n < QBO_PAGE {
+                return Ok(out);
             }
         }
-        Ok(out)
+        Err(Error::new(
+            Code::Limit,
+            format!("QuickBooks {entity} query exceeded {} rows", QBO_PAGE * QBO_MAX_PAGES),
+        ))
     }
 
-    fn extract_members(&self, client: &HttpClient, realm: &str, bearer: &str) -> Result<Vec<MemberRow>> {
+    /// Accounts, plus the map from QBO internal account `Id` to the source account key used
+    /// throughout the snapshot (`AcctNum` when set, otherwise `Id`).
+    fn extract_accounts(&self, client: &HttpClient, s: &Session, realm: &str) -> Result<(Vec<AccountRow>, BTreeMap<String, String>)> {
+        let mut out = vec![];
+        let mut keys = BTreeMap::new();
+        for a in self.query_all(client, s, realm, "Account")? {
+            let Some(id) = a.get("Id").and_then(J::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let key = a
+                .get("AcctNum")
+                .and_then(J::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_string();
+            keys.insert(id.to_string(), key.clone());
+            out.push(AccountRow {
+                source_account: key,
+                name: a.get("Name").and_then(J::as_str).unwrap_or("").to_string(),
+                kind: a.get("AccountType").and_then(J::as_str).unwrap_or("").to_string(),
+                parent: a.pointer("/ParentRef/value").and_then(J::as_str).map(String::from),
+            });
+        }
+        // Parents are internal ids too.
+        for a in &mut out {
+            if let Some(p) = &a.parent
+                && let Some(k) = keys.get(p)
+            {
+                a.parent = Some(k.clone());
+            }
+        }
+        Ok((out, keys))
+    }
+
+    fn extract_members(&self, client: &HttpClient, s: &Session, realm: &str) -> Result<Vec<MemberRow>> {
         let mut out = vec![];
         for (entity, dim) in [("Class", "class"), ("Department", "department")] {
-            let path = format!("/v3/company/{realm}/query?query=SELECT%20*%20FROM%20{entity}%20MAXRESULTS%201000&minorversion={QBO_MINOR}");
-            if let Ok(resp) = client.get_json(&path, bearer, &[])
-                && let Some(arr) = resp.pointer(&format!("/QueryResponse/{entity}")).and_then(|v| v.as_array())
-            {
-                for item in arr {
-                    let key = item.get("Id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let name = item.get("Name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let parent = item.pointer("/ParentRef/value").and_then(|v| v.as_str()).map(String::from);
-                    if !key.is_empty() {
-                        out.push(MemberRow {
-                            dim: dim.into(),
-                            key,
-                            name,
-                            parent,
-                        });
-                    }
+            for item in self.query_all(client, s, realm, entity)? {
+                let key = item.get("Id").and_then(J::as_str).unwrap_or("").to_string();
+                if key.is_empty() {
+                    continue;
                 }
+                out.push(MemberRow {
+                    dim: dim.into(),
+                    key,
+                    name: item.get("Name").and_then(J::as_str).unwrap_or("").to_string(),
+                    parent: item.pointer("/ParentRef/value").and_then(J::as_str).map(String::from),
+                });
             }
         }
         Ok(out)
     }
 
-    fn extract_tb_period(&self, client: &HttpClient, cfg: &ConnectorConfig, bearer: &str, period: &str) -> Result<(Vec<TbRow>, Vec<ControlTotalRow>)> {
+    fn extract_tb_period(
+        &self,
+        client: &HttpClient,
+        s: &Session,
+        cfg: &ConnectorConfig,
+        keys: &BTreeMap<String, String>,
+        period: &str,
+    ) -> Result<(Vec<TbRow>, Vec<ControlTotalRow>)> {
         let (start, end) = period_bounds(period)?;
         let path = format!(
             "/v3/company/{}/reports/TrialBalance?start_date={start}&end_date={end}&accounting_method=Accrual&minorversion={QBO_MINOR}",
             cfg.account
         );
-        let resp = client.get_json(&path, bearer, &[])?;
+        let resp = s.call(|b| client.get_json(&path, b, &[]))?;
         let ccy = resp
             .pointer("/Header/Currency")
-            .and_then(|v| v.as_str())
+            .and_then(J::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or(&cfg.currency)
             .to_string();
 
         let mut tb = vec![];
-        let mut ctrl = vec![];
-        if let Some(rows) = resp.pointer("/Rows/Row").and_then(|v| v.as_array()) {
-            collect_qbo_tb_rows(rows, &cfg.account, period, &ccy, &mut tb, &mut ctrl)?;
+        let mut total = None;
+        if let Some(rows) = resp.pointer("/Rows/Row").and_then(J::as_array) {
+            collect_qbo_tb_rows(rows, keys, &cfg.account, period, &ccy, &mut tb, &mut total)?;
         }
+        check_report_total("QuickBooks", period, &tb, total)?;
+        let ctrl = tb
+            .iter()
+            .map(|r| ControlTotalRow {
+                entity: r.entity.clone(),
+                period_key: r.period_key.clone(),
+                source_account: r.source_account.clone(),
+                debit: r.debit,
+                credit: r.credit,
+                currency: r.currency.clone(),
+                basis: "balance".into(),
+            })
+            .collect();
         Ok((tb, ctrl))
     }
 
-    fn extract_journals_period(&self, client: &HttpClient, cfg: &ConnectorConfig, bearer: &str, period: &str) -> Result<Vec<JournalRow>> {
+    fn extract_journals_period(
+        &self,
+        client: &HttpClient,
+        s: &Session,
+        cfg: &ConnectorConfig,
+        keys: &BTreeMap<String, String>,
+        period: &str,
+    ) -> Result<Vec<JournalRow>> {
         let (start, end) = period_bounds(period)?;
         let path = format!(
             "/v3/company/{}/reports/JournalReport?start_date={start}&end_date={end}&minorversion={QBO_MINOR}",
             cfg.account
         );
-        let resp = client.get_json(&path, bearer, &[])?;
+        let resp = s.call(|b| client.get_json(&path, b, &[]))?;
         let ccy = resp
             .pointer("/Header/Currency")
-            .and_then(|v| v.as_str())
+            .and_then(J::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or(&cfg.currency)
             .to_string();
 
         let mut out = vec![];
-        if let Some(rows) = resp.pointer("/Rows/Row").and_then(|v| v.as_array()) {
-            let mut cur_id = format!("QBO-{period}-0");
-            let mut cur_date = end.clone();
-            let mut line_no = 0u32;
-            collect_qbo_journal_rows(rows, &cfg.account, period, &ccy, &mut cur_id, &mut cur_date, &mut line_no, &mut out)?;
+        if let Some(rows) = resp.pointer("/Rows/Row").and_then(J::as_array) {
+            let mut st = JournalCursor {
+                id: format!("QBO-{period}-0"),
+                date: end.clone(),
+                line_no: 0,
+            };
+            collect_qbo_journal_rows(rows, keys, &cfg.account, period, &ccy, &mut st, &mut out)?;
         }
         Ok(out)
     }
@@ -276,10 +275,10 @@ impl Connector for QuickBooks {
 
     fn test_connection(&self, cfg: &ConnectorConfig) -> Result<J> {
         let client = self.api_client(cfg)?;
-        let bearer = self.bearer(cfg)?;
+        let s = self.session(cfg)?;
         let path = format!("/v3/company/{}/companyinfo/{}?minorversion={QBO_MINOR}", cfg.account, cfg.account);
-        let resp = client.get_json(&path, &bearer, &[])?;
-        let name = resp.pointer("/CompanyInfo/CompanyName").and_then(|v| v.as_str()).unwrap_or("unknown");
+        let resp = s.call(|b| client.get_json(&path, b, &[]))?;
+        let name = resp.pointer("/CompanyInfo/CompanyName").and_then(J::as_str).unwrap_or("unknown");
         Ok(json!({
             "ok": true,
             "connector": "quickbooks",
@@ -290,21 +289,30 @@ impl Connector for QuickBooks {
 
     fn extract(&self, cfg: &ConnectorConfig, periods: Option<&(String, String)>) -> Result<Snapshot> {
         let client = self.api_client(cfg)?;
-        let bearer = self.bearer(cfg)?;
-        let accounts = self.extract_accounts(&client, &cfg.account, &bearer)?;
-        let members = self.extract_members(&client, &cfg.account, &bearer)?;
+        let s = self.session(cfg)?;
+        let (accounts, keys) = self.extract_accounts(&client, &s, &cfg.account)?;
+        let members = self.extract_members(&client, &s, &cfg.account)?;
 
         let p_list = expand_periods(periods)?;
         let mut trial_balance = vec![];
         let mut journals = vec![];
         let mut control_totals = vec![];
+        let mut control_periods = vec![];
 
-        for p in &p_list {
-            let (tb, ctrl) = self.extract_tb_period(&client, cfg, &bearer, p)?;
+        // Journal ties need the balance before the first period.
+        if cfg.grain == Grain::Journals {
+            let before = prev_month(&p_list[0])?;
+            let (_, ctrl) = self.extract_tb_period(&client, &s, cfg, &keys, &before)?;
             control_totals.extend(ctrl);
+            control_periods.push(before);
+        }
+        for p in &p_list {
+            let (tb, ctrl) = self.extract_tb_period(&client, &s, cfg, &keys, p)?;
+            control_totals.extend(ctrl);
+            control_periods.push(p.clone());
             match cfg.grain {
                 Grain::TrialBalance => trial_balance.extend(tb),
-                Grain::Journals => journals.extend(self.extract_journals_period(&client, cfg, &bearer, p)?),
+                Grain::Journals => journals.extend(self.extract_journals_period(&client, &s, cfg, &keys, p)?),
             }
         }
 
@@ -319,6 +327,7 @@ impl Connector for QuickBooks {
                 extracted_by: format!("quickbooks@{}", env!("CARGO_PKG_VERSION")),
                 content_sha256: String::new(),
                 row_counts: BTreeMap::new(),
+                control_periods,
             },
             accounts,
             members,
@@ -332,129 +341,183 @@ impl Connector for QuickBooks {
     }
 }
 
-fn collect_qbo_tb_rows(rows: &[J], realm: &str, period: &str, ccy: &str, tb: &mut Vec<TbRow>, ctrl: &mut Vec<ControlTotalRow>) -> Result<()> {
+/// Check that a trial balance report's own total row equals the sum of its account rows.
+pub(crate) fn check_report_total(vendor: &str, period: &str, tb: &[TbRow], total: Option<(Dec, Dec)>) -> Result<()> {
+    let (td, tc) = total.ok_or_else(|| {
+        Error::new(Code::Identity, format!("{vendor} trial balance for {period} has no total row to tie to"))
+            .fix("The report format may have changed; nothing was extracted.")
+    })?;
+    let (mut sd, mut sc) = (Dec::ZERO, Dec::ZERO);
+    for r in tb {
+        sd = sd.add(&r.debit)?;
+        sc = sc.add(&r.credit)?;
+    }
+    if sd != td || sc != tc {
+        return Err(Error::new(
+            Code::Identity,
+            format!("{vendor} trial balance for {period}: account rows sum to {sd}/{sc} but the report total is {td}/{tc}"),
+        ));
+    }
+    Ok(())
+}
+
+fn is_total_label(v: &str) -> bool {
+    v.trim().eq_ignore_ascii_case("total")
+}
+
+fn qbo_total_from(cols: &[J]) -> Result<Option<(Dec, Dec)>> {
+    if cols.len() >= 3 && cols[0].get("value").and_then(J::as_str).is_some_and(is_total_label) {
+        let dr = parse_qbo_dec(cols[1].get("value").and_then(J::as_str).unwrap_or(""))?;
+        let cr = parse_qbo_dec(cols[2].get("value").and_then(J::as_str).unwrap_or(""))?;
+        return Ok(Some((dr, cr)));
+    }
+    Ok(None)
+}
+
+fn collect_qbo_tb_rows(
+    rows: &[J],
+    keys: &BTreeMap<String, String>,
+    realm: &str,
+    period: &str,
+    ccy: &str,
+    tb: &mut Vec<TbRow>,
+    total: &mut Option<(Dec, Dec)>,
+) -> Result<()> {
     for row in rows {
-        if row.get("type").and_then(|v| v.as_str()) == Some("Section") {
-            if let Some(sub) = row.pointer("/Rows/Row").and_then(|v| v.as_array()) {
-                collect_qbo_tb_rows(sub, realm, period, ccy, tb, ctrl)?;
+        if row.get("type").and_then(J::as_str) == Some("Section") {
+            if let Some(sub) = row.pointer("/Rows/Row").and_then(J::as_array) {
+                collect_qbo_tb_rows(sub, keys, realm, period, ccy, tb, total)?;
+            }
+            if let Some(cols) = row.pointer("/Summary/ColData").and_then(J::as_array)
+                && let Some(t) = qbo_total_from(cols)?
+            {
+                *total = Some(t);
             }
             continue;
         }
-        let Some(cols) = row.get("ColData").and_then(|v| v.as_array()) else {
+        let Some(cols) = row.get("ColData").and_then(J::as_array) else {
             continue;
         };
         if cols.len() < 3 {
             continue;
         }
-        let acct_id = cols[0]
-            .get("id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .or_else(|| cols[0].get("value").and_then(|v| v.as_str()))
-            .unwrap_or("")
-            .trim();
-        if acct_id.is_empty() || acct_id.eq_ignore_ascii_case("TOTAL") {
+        if let Some(t) = qbo_total_from(cols)? {
+            *total = Some(t);
             continue;
         }
-        let dr = parse_qbo_dec(cols[1].get("value").and_then(|v| v.as_str()).unwrap_or(""))?;
-        let cr = parse_qbo_dec(cols[2].get("value").and_then(|v| v.as_str()).unwrap_or(""))?;
-        if dr == Dec::ZERO && cr == Dec::ZERO {
+        let raw = cols[0]
+            .get("id")
+            .and_then(J::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| cols[0].get("value").and_then(J::as_str))
+            .unwrap_or("")
+            .trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let acct = keys.get(raw).map(String::as_str).unwrap_or(raw).to_string();
+        let dr = parse_qbo_dec(cols[1].get("value").and_then(J::as_str).unwrap_or(""))?;
+        let cr = parse_qbo_dec(cols[2].get("value").and_then(J::as_str).unwrap_or(""))?;
+        if dr.is_zero() && cr.is_zero() {
             continue;
         }
         tb.push(TbRow {
             entity: realm.into(),
             period_key: period.into(),
-            source_account: acct_id.into(),
+            source_locator: Some(format!("qbo:tb:{period}:{raw}")),
+            source_account: acct,
             segments: BTreeMap::new(),
             debit: dr,
             credit: cr,
             currency: ccy.into(),
             basis: "balance".into(),
-            source_locator: Some(format!("qbo:tb:{period}:{acct_id}")),
-        });
-        ctrl.push(ControlTotalRow {
-            entity: realm.into(),
-            period_key: period.into(),
-            source_account: acct_id.into(),
-            debit: dr,
-            credit: cr,
-            currency: ccy.into(),
         });
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct JournalCursor {
+    id: String,
+    date: String,
+    line_no: u32,
+}
+
 fn collect_qbo_journal_rows(
     rows: &[J],
+    keys: &BTreeMap<String, String>,
     realm: &str,
     period: &str,
     ccy: &str,
-    cur_id: &mut String,
-    cur_date: &mut String,
-    line_no: &mut u32,
+    st: &mut JournalCursor,
     out: &mut Vec<JournalRow>,
 ) -> Result<()> {
     for row in rows {
-        if row.get("type").and_then(|v| v.as_str()) == Some("Section") {
-            if let Some(sub) = row.pointer("/Rows/Row").and_then(|v| v.as_array()) {
-                collect_qbo_journal_rows(sub, realm, period, ccy, cur_id, cur_date, line_no, out)?;
+        if row.get("type").and_then(J::as_str) == Some("Section") {
+            if let Some(sub) = row.pointer("/Rows/Row").and_then(J::as_array) {
+                collect_qbo_journal_rows(sub, keys, realm, period, ccy, st, out)?;
             }
             continue;
         }
-        let Some(cols) = row.get("ColData").and_then(|v| v.as_array()) else {
+        let Some(cols) = row.get("ColData").and_then(J::as_array) else {
             continue;
         };
         // Standard QBO JournalReport columns: [Date, TxnType, Num, Name, Memo, Account, Debit, Credit]
         if cols.len() < 8 {
             continue;
         }
-        let dt_str = cols[0].get("value").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let dt_str = cols[0].get("value").and_then(J::as_str).unwrap_or("").trim();
+        // The transaction id (on the type column) identifies the entry; the Num column is not
+        // unique across transaction types, so it is qualified by the type.
         let txn_id = cols[1]
             .get("id")
-            .and_then(|v| v.as_str())
+            .and_then(J::as_str)
             .filter(|s| !s.is_empty())
-            .or_else(|| cols[2].get("value").and_then(|v| v.as_str()).filter(|s| !s.is_empty()));
+            .map(|id| format!("QBO-{id}"))
+            .or_else(|| {
+                let num = cols[2].get("value").and_then(J::as_str).filter(|s| !s.is_empty())?;
+                let ty = cols[1].get("value").and_then(J::as_str).unwrap_or("");
+                Some(format!("QBO-{ty}-{num}"))
+            });
         if !dt_str.is_empty() {
-            *cur_date = dt_str.to_string();
+            st.date = dt_str.to_string();
         }
-        if let Some(id) = txn_id {
-            let new_id = format!("QBO-{id}");
-            if new_id != *cur_id {
-                *cur_id = new_id;
-                *line_no = 0;
-            }
+        if let Some(new_id) = txn_id
+            && new_id != st.id
+        {
+            st.id = new_id;
+            st.line_no = 0;
         }
-        let acct = cols[5]
+        let raw = cols[5]
             .get("id")
-            .and_then(|v| v.as_str())
+            .and_then(J::as_str)
             .filter(|s| !s.is_empty())
-            .or_else(|| cols[5].get("value").and_then(|v| v.as_str()))
+            .or_else(|| cols[5].get("value").and_then(J::as_str))
             .unwrap_or("")
             .trim();
-        if acct.is_empty() {
+        if raw.is_empty() {
             continue;
         }
-        let dr = parse_qbo_dec(cols[6].get("value").and_then(|v| v.as_str()).unwrap_or(""))?;
-        let cr = parse_qbo_dec(cols[7].get("value").and_then(|v| v.as_str()).unwrap_or(""))?;
-        if dr == Dec::ZERO && cr == Dec::ZERO {
+        let acct = keys.get(raw).map(String::as_str).unwrap_or(raw).to_string();
+        let dr = parse_qbo_dec(cols[6].get("value").and_then(J::as_str).unwrap_or(""))?;
+        let cr = parse_qbo_dec(cols[7].get("value").and_then(J::as_str).unwrap_or(""))?;
+        if dr.is_zero() && cr.is_zero() {
             continue;
         }
-        *line_no += 1;
-        let memo = cols[4].get("value").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from);
+        st.line_no += 1;
+        let memo = cols[4].get("value").and_then(J::as_str).filter(|s| !s.is_empty()).map(String::from);
         out.push(JournalRow {
-            source_entry_id: cur_id.clone(),
-            line_no: *line_no,
+            source_entry_id: st.id.clone(),
+            line_no: st.line_no,
             entity: realm.into(),
             period_key: period.into(),
-            entry_date: cur_date.clone(),
-            source_account: acct.into(),
+            entry_date: st.date.clone(),
+            source_account: acct,
             segments: BTreeMap::new(),
             debit: dr,
             credit: cr,
             txn_ccy: ccy.into(),
             memo,
-            source_locator: Some(format!("qbo:jr:{}:{}", cur_id, line_no)),
+            source_locator: Some(format!("qbo:jr:{}:{}", st.id, st.line_no)),
         });
     }
     Ok(())
@@ -468,15 +531,29 @@ fn parse_qbo_dec(s: &str) -> Result<Dec> {
     Dec::parse(&cleaned)
 }
 
-pub(crate) fn period_bounds(period: &str) -> Result<(String, String)> {
+fn parse_ym(period: &str) -> Result<(i32, u32)> {
     let (ys, ms) = period
         .split_once('-')
         .ok_or_else(|| Error::new(Code::Parse, format!("expected YYYY-MM period, got {period:?}")))?;
     let y: i32 = ys.parse().map_err(|_| Error::new(Code::Parse, format!("invalid year in {period:?}")))?;
     let m: u32 = ms.parse().map_err(|_| Error::new(Code::Parse, format!("invalid month in {period:?}")))?;
+    if !(1..=12).contains(&m) {
+        return Err(Error::new(Code::Parse, format!("invalid month in {period:?}")));
+    }
+    Ok((y, m))
+}
+
+pub(crate) fn period_bounds(period: &str) -> Result<(String, String)> {
+    let (y, m) = parse_ym(period)?;
     let start = Date::from_ymd(y, m, 1)?;
     let end = start.end_of_month();
     Ok((start.to_string(), end.to_string()))
+}
+
+/// The calendar month before `period` (`YYYY-MM`).
+pub(crate) fn prev_month(period: &str) -> Result<String> {
+    let (y, m) = parse_ym(period)?;
+    Ok(if m == 1 { format!("{:04}-12", y - 1) } else { format!("{y:04}-{:02}", m - 1) })
 }
 
 pub(crate) fn expand_periods(range: Option<&(String, String)>) -> Result<Vec<String>> {
@@ -486,17 +563,9 @@ pub(crate) fn expand_periods(range: Option<&(String, String)>) -> Result<Vec<Str
             "live connector extraction requires --periods FROM..TO (e.g. --periods 2026-01..2026-03)",
         ));
     };
-    let (fy, fm) = from
-        .split_once('-')
-        .ok_or_else(|| Error::new(Code::Parse, format!("invalid start period {from:?}")))?;
-    let (ty, tm) = to
-        .split_once('-')
-        .ok_or_else(|| Error::new(Code::Parse, format!("invalid end period {to:?}")))?;
-    let mut y: i32 = fy.parse().map_err(|_| Error::new(Code::Parse, format!("invalid year in {from:?}")))?;
-    let mut m: u32 = fm.parse().map_err(|_| Error::new(Code::Parse, format!("invalid month in {from:?}")))?;
-    let end_y: i32 = ty.parse().map_err(|_| Error::new(Code::Parse, format!("invalid year in {to:?}")))?;
-    let end_m: u32 = tm.parse().map_err(|_| Error::new(Code::Parse, format!("invalid month in {to:?}")))?;
-    if (y, m) > (end_y, end_m) || !(1..=12).contains(&m) || !(1..=12).contains(&end_m) {
+    let (mut y, mut m) = parse_ym(from)?;
+    let (end_y, end_m) = parse_ym(to)?;
+    if (y, m) > (end_y, end_m) {
         return Err(Error::new(Code::Parse, format!("invalid period range {from}..{to}")));
     }
     let mut out = vec![];
@@ -512,40 +581,18 @@ pub(crate) fn expand_periods(range: Option<&(String, String)>) -> Result<Vec<Str
     Ok(out)
 }
 
-pub(crate) fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
-    }
-    out
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub(crate) fn pct_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
+    #[test]
+    fn periods() {
+        assert_eq!(prev_month("2026-01").unwrap(), "2025-12");
+        assert_eq!(prev_month("2026-10").unwrap(), "2026-09");
+        assert_eq!(
+            expand_periods(Some(&("2025-11".into(), "2026-02".into()))).unwrap(),
+            ["2025-11", "2025-12", "2026-01", "2026-02"]
+        );
+        assert!(expand_periods(Some(&("2026-13".into(), "2026-14".into()))).is_err());
     }
-    out
-}
-
-pub(crate) fn parse_query_params(q: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for pair in q.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            map.insert(k.to_string(), v.to_string());
-        }
-    }
-    map
 }

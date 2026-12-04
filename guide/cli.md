@@ -383,7 +383,7 @@ ftern connect add [OPTIONS] --name <name> --account <account> <CONNECTOR>
 
 #### `ftern connect auth`
 
-Run the OAuth 2.0 loopback authorization flow and save tokens to `FTERN_CONNECT_CREDENTIALS`
+Run the OAuth 2.0 loopback authorization flow and save tokens to `FTERN_CONNECT_CREDENTIALS` (requires `allow_remote_sources = true`)
 
 ```
 ftern connect auth [OPTIONS] <CONFIG>
