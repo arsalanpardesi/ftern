@@ -9,7 +9,7 @@ use ftern_ops::ledger::{CcyMode, RevenueSchedule};
 use ftern_ops::planning::{Employee, Instrument, RecurringLine};
 use ftern_ops::statements::{Scope, StatementDef};
 use ftern_ops::{RunResult, statements};
-use ftern_store::{canon, now_us};
+use ftern_store::{Store, canon, now_us};
 use ftern_types::{Code, Date, DayCount, Dec, Error, Result};
 use serde_json::{Value as J, json};
 use std::collections::BTreeMap;
@@ -611,7 +611,12 @@ impl Workspace {
     }
 
     fn persist_run(&self, op: &str, a: &J, r: &RunResult) -> Result<String> {
-        let seq = self.store.next_seq()?;
+        self.store.tx(|s| self.persist_run_in(s, op, a, r))
+    }
+
+    /// Write a run record inside the caller's open transaction; returns its run id.
+    pub(crate) fn persist_run_in(&self, s: &Store, op: &str, a: &J, r: &RunResult) -> Result<String> {
+        let seq = s.next_seq()?;
         let run_id = format!("R{seq:010}");
         let summary: serde_json::Map<String, J> = r.summary.iter().map(|(k, v)| (k.clone(), sval_json(v))).collect();
         // A run on an as_recorded view says so in its stored arguments (spec 13 §1).
@@ -622,7 +627,7 @@ impl Workspace {
         let a = &a;
         let hash = self.model_hash.clone().unwrap_or_default();
         let pack = self.engine.as_ref().map(|e| e.model.pack.clone()).unwrap_or_default();
-        self.store.tx(|s| {
+        {
             s.exec(
                 "INSERT INTO ftern_run.run VALUES (?, ?, ?, ?, ?, ?, make_timestamp(?), true, NULL, ?)",
                 &[
@@ -684,8 +689,7 @@ impl Workspace {
                 })
                 .collect();
             s.append("ftern_run", "lineage", &lineage)?;
-            Ok(())
-        })?;
+        }
         Ok(run_id)
     }
 

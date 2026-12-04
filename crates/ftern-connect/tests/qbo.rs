@@ -35,6 +35,32 @@ struct Counters {
     token_calls: AtomicUsize,
     unauthorized: AtomicUsize,
     total_override: AtomicUsize,
+    /// Non-zero: the company has multicurrency on; its value selects the EUR rate set.
+    multicurrency: AtomicUsize,
+    /// Non-zero: the P&L by class disagrees with the trial balance.
+    bad_segments: AtomicUsize,
+}
+
+/// `ProfitAndLoss` year to date by class for January (Services is income, Payroll expense).
+fn pl_by_class(bad: bool) -> J {
+    let ent = if bad { "999.00" } else { "1,000.00" };
+    let total = if bad { "1,499.00" } else { "1,500.00" };
+    json!({
+        "Columns": {"Column": [
+            {"ColTitle": "", "ColType": "Account"},
+            {"ColTitle": "Enterprise", "ColType": "Money", "MetaData": [{"Name": "ColKey", "Value": "C1"}]},
+            {"ColTitle": "Not Specified", "ColType": "Money", "MetaData": [{"Name": "ColKey", "Value": "0"}]},
+            {"ColTitle": "Total", "ColType": "Money", "MetaData": [{"Name": "ColKey", "Value": "total"}]}
+        ]},
+        "Rows": {"Row": [
+            {"type": "Section", "Rows": {"Row": [
+                {"type": "Data", "ColData": [{"id": "2", "value": "Services"}, {"value": ent}, {"value": "500.00"}, {"value": total}]}
+            ]}},
+            {"type": "Section", "Rows": {"Row": [
+                {"type": "Data", "ColData": [{"id": "3", "value": "Payroll"}, {"value": "249.50"}, {"value": ""}, {"value": "249.50"}]}
+            ]}}
+        ]}
+    })
 }
 
 fn tb_row(id: &str, name: &str, dr: &str, cr: &str) -> J {
@@ -142,7 +168,23 @@ fn start_mock_qbo() -> (String, Arc<Counters>) {
                     "expires_in": 3600
                 })
             } else if path.contains("/companyinfo/") {
-                json!({"CompanyInfo": {"CompanyName": "Sandbox Design Co"}})
+                json!({"CompanyInfo": {"CompanyName": "Sandbox Design Co", "FiscalYearStartMonth": "January"}})
+            } else if path.contains("/preferences") {
+                json!({"Preferences": {"CurrencyPrefs": {"MultiCurrencyEnabled": c.multicurrency.load(Ordering::SeqCst) > 0}}})
+            } else if path.contains("FROM%20ExchangeRate") {
+                let jan = path.contains("2026-01-31");
+                let rate = match (c.multicurrency.load(Ordering::SeqCst), jan) {
+                    (2, true) => json!(1.09),
+                    (_, true) => json!(1.0825),
+                    (_, false) => json!("1.0910"),
+                };
+                json!({"QueryResponse": {"ExchangeRate": [
+                    {"SourceCurrencyCode": "EUR", "TargetCurrencyCode": "USD", "Rate": rate},
+                    {"SourceCurrencyCode": "USD", "TargetCurrencyCode": "USD", "Rate": 1}
+                ]}})
+            } else if path.contains("/reports/ProfitAndLoss") {
+                assert!(path.contains("summarize_column_by=Classes") && path.contains("start_date=2026-01-01"), "{path}");
+                pl_by_class(c.bad_segments.load(Ordering::SeqCst) > 0)
             } else if path.contains("FROM%20Account") {
                 json!({
                     "QueryResponse": {
@@ -333,4 +375,206 @@ fn qbo_authorize_url_is_encoded() {
     let u = QuickBooks::authorize_url("id 1", "http://127.0.0.1:8787/callback", "abc");
     assert!(u.contains("client_id=id%201"));
     assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8787%2Fcallback"));
+}
+
+const MODEL_SEG: &str = r#"tern 1.0
+model qbo_seg
+calendar Fiscal = monthly(start: 2026-01-01, end: 2027-01-01, fiscal_year_start: Jan)
+time Time = Fiscal
+dimension Entity { member US name "US" { currency: "USD" } }
+dimension Class { members ["Enterprise", "SMB"] }
+dimension Account {
+  member "1000" name "Cash"    { type: asset, cf_class: cash }
+  member "4000" name "Revenue" { type: revenue }
+  member "6000" name "Payroll" { type: expense }
+}
+version Actual kind actual
+"#;
+
+#[test]
+fn qbo_fx_rates_load_once_and_conflicts_are_refused() {
+    let (base, counters) = start_mock_qbo();
+    counters.multicurrency.store(1, Ordering::SeqCst);
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("good"), None, None));
+    let cfg = qbo_cfg(Grain::TrialBalance);
+    let snap = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-02".into()))).unwrap();
+    let fx: Vec<(String, String, String)> = snap
+        .fx_rates
+        .iter()
+        .map(|r| (r.valid_from.clone(), r.valid_to.clone(), r.price.to_string()))
+        .collect();
+    assert_eq!(
+        fx,
+        [
+            ("2026-01-01".into(), "2026-02-01".into(), "1.0825".into()),
+            ("2026-02-01".into(), "2026-03-01".into(), "1.0910".into())
+        ]
+    );
+
+    let mut ws = ws_qbo();
+    let rep = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
+    assert_eq!(rep.rates_added, 2);
+    let jan = ws
+        .rates
+        .lookup("EUR", "USD", "closing", ftern_types::Date::parse("2026-01-31").unwrap())
+        .unwrap();
+    assert_eq!(jan.price.to_string(), "1.0825");
+
+    // Re-sync: the same rates are already there.
+    let rep = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
+    assert_eq!(rep.rates_added, 0);
+
+    // The ERP's January rate changed: rates are append-only, so the sync refuses.
+    counters.multicurrency.store(2, Ordering::SeqCst);
+    let snap2 = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-02".into()))).unwrap();
+    let n = ws.ledger.entries.len();
+    let e = sync_snapshot(&mut ws, &cfg, &snap2, &SyncOpts::default()).unwrap_err();
+    assert_eq!(e.code, Code::Overlap, "{e}");
+    assert_eq!(ws.ledger.entries.len(), n);
+}
+
+fn seg_cfg() -> ConnectorConfig {
+    let mut cfg = qbo_cfg(Grain::TrialBalance);
+    let mut members = BTreeMap::new();
+    members.insert("C1".to_string(), "Enterprise".to_string());
+    cfg.segments.insert(
+        "Class".into(),
+        ftern_connect::SegmentRule {
+            segment: "class".into(),
+            members,
+        },
+    );
+    cfg
+}
+
+#[test]
+fn qbo_trial_balance_splits_income_statement_by_class_and_ties() {
+    let (base, _) = start_mock_qbo();
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("good"), None, None));
+    let cfg = seg_cfg();
+    let snap = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-01".into()))).unwrap();
+    let mut rows: Vec<(String, Option<String>, String, String)> = snap
+        .trial_balance
+        .iter()
+        .map(|r| {
+            (
+                r.source_account.clone(),
+                r.segments.get("class").cloned(),
+                r.debit.to_string(),
+                r.credit.to_string(),
+            )
+        })
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            ("1000".into(), None, "1250.50".into(), "0".into()),
+            ("4000".into(), None, "0".into(), "500.00".into()),
+            ("4000".into(), Some("C1".into()), "0".into(), "1000.00".into()),
+            ("6000".into(), Some("C1".into()), "249.50".into(), "0".into()),
+        ]
+    );
+
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(vec![("model.tern".into(), MODEL_SEG.into())]).unwrap();
+    ws.add_account_map(
+        ["1000", "4000", "6000"]
+            .iter()
+            .map(|a| AccountMapRow {
+                book: "mgmt".into(),
+                source: (*a).into(),
+                account: (*a).into(),
+            })
+            .collect(),
+    )
+    .unwrap();
+    sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
+    let rev_by_class: Vec<(Option<String>, String)> = ws
+        .ledger
+        .entries
+        .iter()
+        .flat_map(|e| e.lines.iter())
+        .filter(|l| l.account == "4000")
+        .map(|l| (l.dims.get("Class").cloned(), l.credit.to_string()))
+        .collect();
+    assert!(rev_by_class.contains(&(Some("Enterprise".into()), "1000.00".into())), "{rev_by_class:?}");
+    assert!(rev_by_class.contains(&(None, "500.00".into())), "{rev_by_class:?}");
+}
+
+#[test]
+fn qbo_segments_that_do_not_add_up_fail_the_segment_tie() {
+    let (base, counters) = start_mock_qbo();
+    counters.bad_segments.store(1, Ordering::SeqCst);
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("good"), None, None));
+    let cfg = seg_cfg();
+    let snap = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-01".into()))).unwrap();
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(vec![("model.tern".into(), MODEL_SEG.into())]).unwrap();
+    ws.add_account_map(
+        ["1000", "4000", "6000"]
+            .iter()
+            .map(|a| AccountMapRow {
+                book: "mgmt".into(),
+                source: (*a).into(),
+                account: (*a).into(),
+            })
+            .collect(),
+    )
+    .unwrap();
+    let e = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap_err();
+    assert_eq!(e.code, Code::Identity, "{e}");
+    assert!(e.cells.iter().any(|c| c.contains("account=4000")), "{:?}", e.cells);
+    assert!(ws.ledger.entries.is_empty());
+}
+
+#[test]
+fn qbo_two_segments_are_refused() {
+    let mut cfg = seg_cfg();
+    cfg.segments.insert(
+        "Department".into(),
+        ftern_connect::SegmentRule {
+            segment: "department".into(),
+            members: BTreeMap::new(),
+        },
+    );
+    let (base, _) = start_mock_qbo();
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("good"), None, None));
+    let e = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-01".into()))).unwrap_err();
+    assert_eq!(e.code, Code::Domain, "{e}");
+}
+
+#[test]
+fn qbo_sync_writes_one_run_record() {
+    let (base, _) = start_mock_qbo();
+    let qbo = QuickBooks::with_mock_urls(&base, &base, creds(Some("good"), None, None));
+    let cfg = qbo_cfg(Grain::TrialBalance);
+    let snap = qbo.extract(&cfg, Some(&("2026-01".into(), "2026-02".into()))).unwrap();
+    let mut ws = ws_qbo();
+    let dry = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts { periods: None, dry_run: true }).unwrap();
+    assert!(dry.run_id.is_none());
+    let rep = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
+    let run_id = rep.run_id.clone().expect("run id");
+    let rows = ws
+        .store
+        .rows(
+            "SELECT rule_id, CAST(args AS VARCHAR) FROM ftern_run.run WHERE run_id = ?",
+            &[ftern_store::DuckValue::Text(run_id.clone())],
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], json!("connect_sync"));
+    let detail = ws
+        .store
+        .rows(
+            "SELECT CAST(row AS VARCHAR) FROM ftern_run.detail WHERE run_id = ? ORDER BY row_no",
+            &[ftern_store::DuckValue::Text(run_id)],
+        )
+        .unwrap();
+    assert_eq!(detail.len(), 2, "{detail:?}");
+    assert!(detail[0][0].as_str().unwrap().contains("\"new\""), "{detail:?}");
+
+    // An unchanged re-sync records its own run, listing the periods as unchanged.
+    let rep2 = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
+    assert_ne!(rep2.run_id, rep.run_id);
 }

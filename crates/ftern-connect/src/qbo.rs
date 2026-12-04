@@ -15,10 +15,10 @@ use crate::config::{ConnectorConfig, ConnectorKind, Environment, Grain};
 use crate::creds::{self, OAuthCreds};
 use crate::http::HttpClient;
 use crate::oauth::{self, OAuthSpec, Session};
-use crate::snapshot::{AccountRow, ControlTotalRow, JournalRow, MemberRow, Snapshot, SnapshotManifest, TbRow};
+use crate::snapshot::{AccountRow, ControlTotalRow, FxRateRow, JournalRow, MemberRow, Snapshot, SnapshotManifest, TbRow};
 use ftern_types::{Code, Date, Dec, Error, Result};
 use serde_json::{Value as J, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const QBO_SANDBOX_BASE: &str = "https://sandbox-quickbooks.api.intuit.com";
 pub const QBO_PROD_BASE: &str = "https://quickbooks.api.intuit.com";
@@ -101,24 +101,44 @@ impl QuickBooks {
     /// for a different company (realm) than the config names.
     pub fn auth_loopback(&self, cfg: &ConnectorConfig, port: u16) -> Result<()> {
         let c = self.creds(cfg)?;
-        oauth::auth_loopback(&SPEC, &self.token_client()?, cfg, &c, port, Self::authorize_url, |params| {
-            match params.get("realmId") {
+        let path = oauth::require_credentials_path(&SPEC)?;
+        oauth::auth_loopback(
+            &SPEC,
+            &self.token_client()?,
+            cfg,
+            &c,
+            port,
+            &path,
+            oauth::AUTH_TIMEOUT,
+            Self::authorize_url,
+            |params| match params.get("realmId") {
                 Some(r) if r != &cfg.account => Err(Error::new(
                     Code::Connect,
                     format!("authorized QuickBooks company {r:?} is not the configured account {:?}", cfg.account),
                 )),
                 _ => Ok(()),
-            }
-        })
+            },
+        )
     }
 
     /// Run a QBO query over every page (`STARTPOSITION`), failing rather than truncating.
     fn query_all(&self, client: &HttpClient, s: &Session, realm: &str, entity: &str) -> Result<Vec<J>> {
+        self.query_where(client, s, realm, entity, "")
+    }
+
+    /// [`Self::query_all`] with a `WHERE` clause (`where_sql` is built from constants and
+    /// validated dates only, and is percent-encoded here).
+    fn query_where(&self, client: &HttpClient, s: &Session, realm: &str, entity: &str, where_sql: &str) -> Result<Vec<J>> {
+        let filter = if where_sql.is_empty() {
+            String::new()
+        } else {
+            format!("%20WHERE%20{}", oauth::pct_encode(where_sql))
+        };
         let mut out = vec![];
         for page in 0..QBO_MAX_PAGES {
             let start = page * QBO_PAGE + 1;
             let path = format!(
-                "/v3/company/{realm}/query?query=SELECT%20*%20FROM%20{entity}%20STARTPOSITION%20{start}%20MAXRESULTS%20{QBO_PAGE}&minorversion={QBO_MINOR}"
+                "/v3/company/{realm}/query?query=SELECT%20*%20FROM%20{entity}{filter}%20STARTPOSITION%20{start}%20MAXRESULTS%20{QBO_PAGE}&minorversion={QBO_MINOR}"
             );
             let resp = s.call(|b| client.get_json(&path, b, &[]))?;
             let items = resp
@@ -234,6 +254,151 @@ impl QuickBooks {
         Ok((tb, ctrl))
     }
 
+    /// Fiscal year start month (1-12) from `CompanyInfo` (January when not set).
+    fn fiscal_year_start(&self, client: &HttpClient, s: &Session, realm: &str) -> Result<u32> {
+        let path = format!("/v3/company/{realm}/companyinfo/{realm}?minorversion={QBO_MINOR}");
+        let resp = s.call(|b| client.get_json(&path, b, &[]))?;
+        match resp.pointer("/CompanyInfo/FiscalYearStartMonth").and_then(J::as_str) {
+            None => Ok(1),
+            Some(m) => ftern_types::date::parse_month(m).ok_or_else(|| Error::new(Code::Connect, format!("unreadable QuickBooks FiscalYearStartMonth {m:?}"))),
+        }
+    }
+
+    /// Whether the company has multicurrency enabled (`Preferences`).
+    fn multicurrency(&self, client: &HttpClient, s: &Session, realm: &str) -> Result<bool> {
+        let path = format!("/v3/company/{realm}/preferences?minorversion={QBO_MINOR}");
+        let resp = s.call(|b| client.get_json(&path, b, &[]))?;
+        Ok(resp
+            .pointer("/Preferences/CurrencyPrefs/MultiCurrencyEnabled")
+            .and_then(J::as_bool)
+            .unwrap_or(false))
+    }
+
+    /// Closing rates for `period`: QuickBooks' exchange rates as of the period's last day,
+    /// valid for the whole period (`rate_type = closing`).
+    fn extract_fx_period(&self, client: &HttpClient, s: &Session, realm: &str, period: &str) -> Result<Vec<FxRateRow>> {
+        let (start, end) = period_bounds(period)?;
+        let next = Date::parse(&end)?.add_days(1).to_string();
+        let mut out = vec![];
+        for r in self.query_where(client, s, realm, "ExchangeRate", &format!("AsOfDate = '{end}'"))? {
+            let base = r.get("SourceCurrencyCode").and_then(J::as_str).unwrap_or("");
+            let quote = r.get("TargetCurrencyCode").and_then(J::as_str).unwrap_or("");
+            if base.is_empty() || quote.is_empty() || base == quote {
+                continue;
+            }
+            let price = json_dec(r.get("Rate"))?;
+            if !price.is_positive() {
+                return Err(Error::new(Code::Rate, format!("QuickBooks rate {base}/{quote} on {end} is not positive")));
+            }
+            out.push(FxRateRow {
+                base: base.into(),
+                quote: quote.into(),
+                rate_type: "closing".into(),
+                valid_from: start.clone(),
+                valid_to: next.clone(),
+                price,
+            });
+        }
+        out.sort_by(|a, b| (&a.base, &a.quote).cmp(&(&b.base, &b.quote)));
+        Ok(out)
+    }
+
+    /// Income statement accounts of `period`, year to date, split by `segment` (`class` or
+    /// `department`) through the `ProfitAndLoss` report. Returns source account key ->
+    /// (segment member or `None` for "Not Specified", signed debit-positive amount).
+    #[allow(clippy::too_many_arguments)]
+    fn extract_pl_segments(
+        &self,
+        client: &HttpClient,
+        s: &Session,
+        cfg: &ConnectorConfig,
+        keys: &BTreeMap<String, String>,
+        kinds: &BTreeMap<String, String>,
+        fy_start_month: u32,
+        segment: &str,
+        period: &str,
+    ) -> Result<SegmentSplit> {
+        let (y, m) = parse_ym(period)?;
+        let fy_year = if m >= fy_start_month { y } else { y - 1 };
+        let fy_start = Date::from_ymd(fy_year, fy_start_month, 1)?;
+        let (_, end) = period_bounds(period)?;
+        let by = if segment == "class" { "Classes" } else { "Departments" };
+        let path = format!(
+            "/v3/company/{}/reports/ProfitAndLoss?start_date={fy_start}&end_date={end}&accounting_method=Accrual&summarize_column_by={by}&minorversion={QBO_MINOR}",
+            cfg.account
+        );
+        let resp = s.call(|b| client.get_json(&path, b, &[]))?;
+
+        // Columns: account, one per member (incl. "Not Specified"), then "Total".
+        let cols = resp.pointer("/Columns/Column").and_then(J::as_array).cloned().unwrap_or_default();
+        let mut seg_cols: Vec<(usize, Option<String>)> = vec![];
+        let mut total_col = None;
+        for (i, c) in cols.iter().enumerate().skip(1) {
+            let title = c.get("ColTitle").and_then(J::as_str).unwrap_or("").trim();
+            let key = c
+                .get("MetaData")
+                .and_then(J::as_array)
+                .and_then(|md| md.iter().find(|x| x.get("Name").and_then(J::as_str) == Some("ColKey")))
+                .and_then(|x| x.get("Value").and_then(J::as_str))
+                .unwrap_or("")
+                .trim();
+            if title.eq_ignore_ascii_case("total") || key.eq_ignore_ascii_case("total") {
+                total_col = Some(i);
+            } else if title.eq_ignore_ascii_case("not specified") {
+                seg_cols.push((i, None));
+            } else {
+                let k = if key.is_empty() { title } else { key };
+                seg_cols.push((i, Some(k.to_string())));
+            }
+        }
+        let total_col = total_col.ok_or_else(|| Error::new(Code::Identity, format!("QuickBooks ProfitAndLoss by {by} for {period} has no Total column")))?;
+
+        let mut out: SegmentSplit = BTreeMap::new();
+        let mut stack: Vec<J> = resp.pointer("/Rows/Row").and_then(J::as_array).cloned().unwrap_or_default();
+        while let Some(row) = stack.pop() {
+            if let Some(sub) = row.pointer("/Rows/Row").and_then(J::as_array) {
+                stack.extend(sub.iter().cloned());
+            }
+            let Some(cd) = row.get("ColData").and_then(J::as_array) else {
+                continue;
+            };
+            let Some(raw) = cd.first().and_then(|c| c.get("id")).and_then(J::as_str).filter(|x| !x.is_empty()) else {
+                continue;
+            };
+            let acct = keys.get(raw).cloned().unwrap_or_else(|| raw.to_string());
+            let kind = kinds.get(&acct).map(String::as_str).unwrap_or("");
+            let credit_normal = match kind {
+                "Income" | "Other Income" => true,
+                "Expense" | "Other Expense" | "Cost of Goods Sold" => false,
+                other => {
+                    return Err(Error::new(
+                        Code::Connect,
+                        format!("QuickBooks ProfitAndLoss account {acct} has non income-statement type {other:?}"),
+                    ));
+                }
+            };
+            let cell = |i: usize| parse_qbo_dec(cd.get(i).and_then(|c| c.get("value")).and_then(J::as_str).unwrap_or(""));
+            let mut sum = Dec::ZERO;
+            let mut parts = vec![];
+            for (i, seg) in &seg_cols {
+                let v = cell(*i)?;
+                sum = sum.add(&v)?;
+                if !v.is_zero() {
+                    parts.push((seg.clone(), if credit_normal { v.neg() } else { v }));
+                }
+            }
+            let total = cell(total_col)?;
+            if sum != total {
+                return Err(Error::new(
+                    Code::Identity,
+                    format!("QuickBooks ProfitAndLoss for {period}: account {acct} segments sum to {sum} but its total is {total}"),
+                ));
+            }
+            out.entry(acct).or_default().extend(parts);
+        }
+        Ok(out)
+    }
+
     fn extract_journals_period(
         &self,
         client: &HttpClient,
@@ -292,8 +457,16 @@ impl Connector for QuickBooks {
         let s = self.session(cfg)?;
         let (accounts, keys) = self.extract_accounts(&client, &s, &cfg.account)?;
         let members = self.extract_members(&client, &s, &cfg.account)?;
+        let kinds: BTreeMap<String, String> = accounts.iter().map(|a| (a.source_account.clone(), a.kind.clone())).collect();
+        let segment = qbo_segment(cfg)?;
+        let fy_start_month = match (cfg.grain, &segment) {
+            (Grain::TrialBalance, Some(_)) => self.fiscal_year_start(&client, &s, &cfg.account)?,
+            _ => 1,
+        };
+        let multicurrency = self.multicurrency(&client, &s, &cfg.account)?;
 
         let p_list = expand_periods(periods)?;
+        let mut fx_rates = vec![];
         let mut trial_balance = vec![];
         let mut journals = vec![];
         let mut control_totals = vec![];
@@ -311,8 +484,17 @@ impl Connector for QuickBooks {
             control_totals.extend(ctrl);
             control_periods.push(p.clone());
             match cfg.grain {
-                Grain::TrialBalance => trial_balance.extend(tb),
+                Grain::TrialBalance => match &segment {
+                    None => trial_balance.extend(tb),
+                    Some(seg) => {
+                        let pl = self.extract_pl_segments(&client, &s, cfg, &keys, &kinds, fy_start_month, seg, p)?;
+                        trial_balance.extend(segment_tb_rows(tb, &pl, seg, p));
+                    }
+                },
                 Grain::Journals => journals.extend(self.extract_journals_period(&client, &s, cfg, &keys, p)?),
+            }
+            if multicurrency {
+                fx_rates.extend(self.extract_fx_period(&client, &s, &cfg.account, p)?);
             }
         }
 
@@ -333,11 +515,79 @@ impl Connector for QuickBooks {
             members,
             trial_balance,
             journals,
-            fx_rates: vec![],
+            fx_rates,
             control_totals,
         };
         snap.seal();
         Ok(snap)
+    }
+}
+
+/// Source account key -> (segment member, `None` for "Not Specified"; signed amount).
+type SegmentSplit = BTreeMap<String, Vec<(Option<String>, Dec)>>;
+
+/// The QuickBooks segment the config maps (`class` or `department`), if any. The
+/// `ProfitAndLoss` report splits by one of them at a time.
+fn qbo_segment(cfg: &ConnectorConfig) -> Result<Option<String>> {
+    let segs: BTreeSet<String> = cfg.segments.values().map(|r| r.segment.clone()).collect();
+    for sg in &segs {
+        if sg != "class" && sg != "department" {
+            return Err(Error::new(
+                Code::Domain,
+                format!("QuickBooks segment {sg:?} is not supported: use \"class\" or \"department\""),
+            ));
+        }
+    }
+    if segs.len() > 1 {
+        return Err(Error::new(
+            Code::Domain,
+            "a QuickBooks connector can split the trial balance by class or by department, not both",
+        )
+        .fix("Map one segment per connector; use a second connector config for the other."));
+    }
+    Ok(segs.into_iter().next())
+}
+
+/// Replace the income statement rows of a period's trial balance with rows split by
+/// segment. Balance sheet rows stay unsegmented. The trial balance rows remain the controls,
+/// so the sync's snapshot tie checks that the segments add up to each account (segment tie).
+fn segment_tb_rows(tb: Vec<TbRow>, pl: &SegmentSplit, segment: &str, period: &str) -> Vec<TbRow> {
+    let template = tb.first().cloned();
+    let mut out: Vec<TbRow> = tb.into_iter().filter(|r| !pl.contains_key(&r.source_account)).collect();
+    let Some(t) = template else {
+        // No trial balance rows: any P&L amount is a break, so keep it for the tie to report.
+        return out;
+    };
+    for (acct, parts) in pl {
+        for (seg, v) in parts {
+            let (dr, cr) = if v.is_negative() { (Dec::ZERO, v.neg()) } else { (*v, Dec::ZERO) };
+            let mut segments = BTreeMap::new();
+            if let Some(m) = seg {
+                segments.insert(segment.to_string(), m.clone());
+            }
+            out.push(TbRow {
+                entity: t.entity.clone(),
+                period_key: period.into(),
+                source_account: acct.clone(),
+                segments,
+                debit: dr,
+                credit: cr,
+                currency: t.currency.clone(),
+                basis: "balance".into(),
+                source_locator: Some(format!("qbo:pl:{period}:{acct}:{}", seg.as_deref().unwrap_or("-"))),
+            });
+        }
+    }
+    out
+}
+
+/// A JSON amount: a string, or a number converted at this boundary by shortest round-trip
+/// text (serde_json reads JSON numbers as binary floats).
+fn json_dec(v: Option<&J>) -> Result<Dec> {
+    match v {
+        Some(J::String(s)) => parse_qbo_dec(s),
+        Some(J::Number(n)) => Dec::parse(&n.to_string()),
+        _ => Err(Error::new(Code::Connect, "missing QuickBooks numeric field")),
     }
 }
 

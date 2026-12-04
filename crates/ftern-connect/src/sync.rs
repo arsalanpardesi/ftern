@@ -12,8 +12,10 @@
 
 use crate::config::{ConnectorConfig, Grain};
 use crate::snapshot::Snapshot;
-use ftern::Workspace;
+use ftern::{AtomicWrite, Workspace};
+use ftern_engine::fx::Rate;
 use ftern_ops::ledger::{Entry, EntryType, Line, PeriodStatus};
+use ftern_ops::{RunResult, SVal};
 use ftern_store::{DuckValue, Store, now_us};
 use ftern_types::{Code, Date, Dec, Error, Result};
 use serde_json::{Value as J, json};
@@ -50,6 +52,10 @@ pub struct SyncReport {
     pub dry_run: bool,
     pub identity_ok: bool,
     pub periods: Vec<PeriodSyncReport>,
+    /// FX rates added to the workspace (or, on a dry run, that would be added).
+    pub rates_added: usize,
+    /// The `ftern_run` record of the sync (none on a dry run).
+    pub run_id: Option<String>,
 }
 
 impl SyncReport {
@@ -59,6 +65,8 @@ impl SyncReport {
             "snapshot_uri": self.snapshot_uri,
             "dry_run": self.dry_run,
             "identity_ok": self.identity_ok,
+            "rates_added": self.rates_added,
+            "run_id": self.run_id,
             "periods": self.periods.iter().map(|p| json!({
                 "entity": p.entity,
                 "period": p.period,
@@ -131,6 +139,50 @@ fn resolve_entity(ws: &Workspace, cfg: &ConnectorConfig, src: &str) -> Option<St
         return Some(src.to_string());
     }
     None
+}
+
+/// Default period range for a live extract: every period of `book` that has started by
+/// `today` and is not `hard_closed`, plus the last hard-closed one (so a change in it is
+/// detected and fails `FTERN_PERIOD_LOCK` unless restatement is allowed).
+pub fn default_periods(ws: &Workspace, book: &str, today: Date) -> Result<(String, String)> {
+    let cal = ws
+        .ledger
+        .calendar
+        .as_ref()
+        .ok_or_else(|| Error::new(Code::Domain, "a default sync range needs a workspace calendar").fix("Pass --periods FROM..TO."))?;
+    let started: Vec<usize> = (0..cal.periods.len()).filter(|&i| cal.periods[i].start <= today).collect();
+    let Some(&last) = started.last() else {
+        return Err(Error::new(Code::Domain, "no calendar period has started yet").fix("Pass --periods FROM..TO."));
+    };
+    let hard = |i: usize| {
+        ws.ledger
+            .status
+            .get(&(book.to_string(), cal.periods[i].key.clone()))
+            .and_then(|v| v.last().map(|(_, s)| *s))
+            == Some(PeriodStatus::HardClosed)
+    };
+    let first_open = started.iter().copied().find(|&i| !hard(i));
+    let last_hard = started.iter().copied().rev().find(|&i| hard(i));
+    let from = match (first_open, last_hard) {
+        (Some(o), Some(h)) => o.min(h),
+        (Some(o), None) => o,
+        (None, Some(h)) => h,
+        (None, None) => last,
+    };
+    let (f, t) = (cal.periods[from].key.clone(), cal.periods[last].key.clone());
+    for k in [&f, &t] {
+        let ok = k.len() == 7 && k.as_bytes()[4] == b'-' && k[..4].parse::<u32>().is_ok() && k[5..].parse::<u32>().is_ok();
+        if !ok {
+            return Err(Error::new(Code::Domain, format!("calendar period {k:?} is not a YYYY-MM month")).fix("Pass --periods FROM..TO."));
+        }
+    }
+    Ok((f, t))
+}
+
+/// Today's date (UTC).
+pub fn today() -> Result<Date> {
+    let ts = ftern_types::format_timestamp_us(now_us());
+    Date::parse(ts.get(..10).unwrap_or(""))
 }
 
 /// Inspect a snapshot against the workspace and propose candidate account/member mappings.
@@ -646,6 +698,48 @@ pub fn sync_snapshot(ws: &mut Workspace, cfg: &ConnectorConfig, snap: &Snapshot,
         }
     }
 
+    // A period with complete controls but no trial balance rows has every balance at zero
+    // (extracts omit zero rows). Process it, so the ledger is brought to zero instead of
+    // keeping the prior period's balances.
+    if cfg.grain == Grain::TrialBalance {
+        let snapshot_basis = snap
+            .trial_balance
+            .first()
+            .map(|r| r.basis.clone())
+            .or_else(|| snap.control_totals.first().map(|c| c.basis.clone()));
+        if let Some(basis) = snapshot_basis {
+            let mut src_ents: BTreeSet<String> = snap
+                .trial_balance
+                .iter()
+                .map(|r| r.entity.clone())
+                .chain(snap.control_totals.iter().map(|c| c.entity.clone()))
+                .collect();
+            src_ents.insert(snap.manifest.account.clone());
+            for p in &control_periods {
+                if !period_in_range(p, &opts.periods) {
+                    continue;
+                }
+                // Controls before the calendar (e.g. the prior period of a journal extract).
+                let Ok(pi) = ws.ledger.period_idx(p) else {
+                    continue;
+                };
+                for se in &src_ents {
+                    let Some(ent) = resolve_entity(ws, cfg, se) else {
+                        continue;
+                    };
+                    let ep = (ent.clone(), p.clone());
+                    if tb_basis.contains_key(&ep) {
+                        continue;
+                    }
+                    tb_basis.insert(ep.clone(), basis.clone());
+                    pidx.insert(p.clone(), pi);
+                    src_entities.entry(ep).or_default().insert(se.clone());
+                    tb_amounts.entry((ent, p.clone(), cfg.currency.clone())).or_default();
+                }
+            }
+        }
+    }
+
     // Control accounts and entities must map too (their amounts take part in the tie-out).
     let mut ctrl_mapped_src: BTreeMap<(String, String, String), Dec> = BTreeMap::new(); // (ent, period, acct)
     for ((se, p, sa), v) in &ctrl_src {
@@ -929,8 +1023,53 @@ pub fn sync_snapshot(ws: &mut Workspace, cfg: &ConnectorConfig, snap: &Snapshot,
         return Err(identity_error(cfg, "load tie-out", breaks));
     }
 
-    // ---- 6. Decide what to write; check locks and dependent periods before writing --------
+    // ---- 6. FX rates: append-only; a rate already loaded is skipped, a conflicting one refused.
     let uri = snap.manifest.uri();
+    let mut new_rates: Vec<Rate> = vec![];
+    let mut fx_conflicts = vec![];
+    for r in &snap.fx_rates {
+        let vf = Date::parse(&r.valid_from)?;
+        let vt = Date::parse(&r.valid_to)?;
+        if !period_in_range(&vf.to_string()[..7], &opts.periods) {
+            continue;
+        }
+        let existing = ws
+            .rates
+            .rates
+            .iter()
+            .find(|o| o.base == r.base && o.quote == r.quote && o.rate_type == r.rate_type && o.valid_from < vt && vf < o.valid_to);
+        match existing {
+            Some(o) if o.valid_from == vf && o.valid_to == vt && o.price == r.price => {}
+            Some(o) => fx_conflicts.push(format!(
+                "{}/{} {} from {}: ERP {} vs workspace {} ({})",
+                r.base, r.quote, r.rate_type, r.valid_from, r.price, o.price, o.id
+            )),
+            None => new_rates.push(Rate {
+                id: format!("{}:{}{}:{}:{}", cfg.name, r.base, r.quote, r.rate_type, r.valid_from),
+                base: r.base.clone(),
+                quote: r.quote.clone(),
+                rate_type: r.rate_type.clone(),
+                valid_from: vf,
+                valid_to: vt,
+                price: r.price,
+                source: uri.clone(),
+            }),
+        }
+    }
+    if !fx_conflicts.is_empty() {
+        return Err(Error::new(
+            Code::Overlap,
+            format!(
+                "connector {:?}: ERP FX rates differ from rates already in the workspace; nothing was committed",
+                cfg.name
+            ),
+        )
+        .cells(fx_conflicts)
+        .fix("Rates are append-only. Investigate the ERP change; load a correcting rate type or period explicitly."));
+    }
+
+    // ---- 7. Decide what to write; check locks and dependent periods before writing --------
+    let processed: BTreeSet<(String, String)> = planned.keys().cloned().collect();
     let later_states = all_states(ws)?;
     let mut to_post: Vec<Entry> = vec![];
     let mut writes: Vec<Write> = vec![];
@@ -979,7 +1118,7 @@ pub fn sync_snapshot(ws: &mut Workspace, cfg: &ConnectorConfig, snap: &Snapshot,
             }
             if let Ok(qi) = ws.ledger.period_idx(p)
                 && qi > pi
-                && !period_in_range(p, &opts.periods)
+                && !processed.contains(&(ent.clone(), p.clone()))
             {
                 stale.push(p.clone());
             }
@@ -990,7 +1129,7 @@ pub fn sync_snapshot(ws: &mut Workspace, cfg: &ConnectorConfig, snap: &Snapshot,
                 format!("changing {ent}/{period} would invalidate later synced balance periods; nothing was committed"),
             )
             .cells(stale)
-            .fix("Re-run the sync with --periods covering every later synced period."));
+            .fix("Re-run the sync with --periods covering every later synced period, from a snapshot that includes them."));
         }
 
         if opts.dry_run {
@@ -1070,20 +1209,64 @@ pub fn sync_snapshot(ws: &mut Workspace, cfg: &ConnectorConfig, snap: &Snapshot,
             dry_run: true,
             identity_ok: true,
             periods: reports,
+            rates_added: new_rates.len(),
+            run_id: None,
         });
     }
 
-    // ---- 7. Commit everything in one transaction -----------------------------------------
+    // ---- 8. Commit everything in one transaction -----------------------------------------
     let range = match &opts.periods {
         Some((f, t)) => format!("{f}..{t}"),
         None => "all".into(),
     };
+    for w in &writes {
+        let st_label = if w.prev.is_none() {
+            "new"
+        } else if w.pstatus == PeriodStatus::HardClosed {
+            "restated"
+        } else {
+            "reloaded"
+        };
+        reports.push(PeriodSyncReport {
+            entity: w.entity.clone(),
+            period: w.period.clone(),
+            status: st_label.into(),
+            content_hash: w.hash.clone(),
+            entries_posted: w.n_new,
+            entries_reversed: w.n_rev,
+            lines: w.lines,
+        });
+    }
+    reports.sort_by_key(|r| (r.entity.clone(), ws.ledger.period_idx(&r.period).unwrap_or(usize::MAX)));
+    let n_rates = new_rates.len();
+    let mut run = RunResult::new("connect_sync", &["entity", "period", "status", "entries_posted", "entries_reversed", "lines"])
+        .arg("connector", &cfg.name)
+        .arg("snapshot", &uri)
+        .arg("periods", &range);
+    for r in &reports {
+        run.row(vec![
+            r.entity.as_str().into(),
+            r.period.as_str().into(),
+            r.status.as_str().into(),
+            SVal::Int(r.entries_posted as i64),
+            SVal::Int(r.entries_reversed as i64),
+            SVal::Int(r.lines as i64),
+        ]);
+    }
+    run.set("rates_added", SVal::Int(n_rates as i64));
+    run.set("content_sha256", SVal::Text(snap.manifest.content_sha256.clone()));
+    let run_args = json!({"connector": cfg.name, "snapshot": uri, "periods": range});
     let audit_target = format!("{}:{}:{}", cfg.name, range, snap.manifest.snapshot_id);
     let actor = ws.actor.clone();
     let connector = cfg.name.clone();
     let content_sha = snap.manifest.content_sha256.clone();
     let writes_ref = &writes;
-    ws.post_atomic(to_post, |s: &Store, ids: &[String]| {
+    let atomic = AtomicWrite {
+        entries: to_post,
+        rates: new_rates,
+        run: Some(("connect_sync", &run_args, &run)),
+    };
+    let (_, run_id) = ws.post_atomic(atomic, |s: &Store, ids: &[String]| {
         let mut at = 0usize;
         for w in writes_ref {
             let new_ids = &ids[at + w.n_rev..at + w.n_rev + w.n_new];
@@ -1103,32 +1286,14 @@ pub fn sync_snapshot(ws: &mut Workspace, cfg: &ConnectorConfig, snap: &Snapshot,
         s.audit(&actor, "connect_sync", &audit_target, &content_sha)
     })?;
 
-    for w in writes {
-        let st_label = if w.prev.is_none() {
-            "new"
-        } else if w.pstatus == PeriodStatus::HardClosed {
-            "restated"
-        } else {
-            "reloaded"
-        };
-        reports.push(PeriodSyncReport {
-            entity: w.entity,
-            period: w.period,
-            status: st_label.into(),
-            content_hash: w.hash,
-            entries_posted: w.n_new,
-            entries_reversed: w.n_rev,
-            lines: w.lines,
-        });
-    }
-    // Report in (entity, period order).
-    reports.sort_by_key(|r| (r.entity.clone(), ws.ledger.period_idx(&r.period).unwrap_or(usize::MAX)));
     Ok(SyncReport {
         connector: cfg.name.clone(),
         snapshot_uri: uri,
         dry_run: false,
         identity_ok: true,
         periods: reports,
+        rates_added: n_rates,
+        run_id,
     })
 }
 

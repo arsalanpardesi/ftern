@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
+/// How long the loopback flow waits for the browser to call back.
+pub(crate) const AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Vendor-specific OAuth endpoints and naming.
 pub(crate) struct OAuthSpec {
     /// Human label used in messages (e.g. `"QuickBooks"`).
@@ -152,25 +155,33 @@ fn random_state() -> String {
     hex::encode(bytes)
 }
 
-/// Run the one-shot loopback authorization-code flow on `127.0.0.1:port` and save the tokens.
+/// The credentials file the loopback flow saves to (`FTERN_CONNECT_CREDENTIALS`).
+pub(crate) fn require_credentials_path(spec: &OAuthSpec) -> Result<std::path::PathBuf> {
+    creds::credentials_file_path().ok_or_else(|| {
+        Error::new(
+            Code::Connect,
+            format!("FTERN_CONNECT_CREDENTIALS must be set to store rotated {} OAuth tokens", spec.vendor),
+        )
+        .fix("Export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json and retry.")
+    })
+}
+
+/// Run the one-shot loopback authorization-code flow on `127.0.0.1:port` and save the tokens
+/// to `cred_path`, waiting at most `timeout` for the browser to call back.
 /// `authorize_url` builds the vendor's consent URL from `(client_id, redirect_uri, state)`.
 /// `check_callback` may reject the callback parameters (e.g. a QuickBooks realm mismatch).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn auth_loopback(
     spec: &OAuthSpec,
     token_client: &HttpClient,
     cfg: &ConnectorConfig,
     c: &OAuthCreds,
     port: u16,
+    cred_path: &std::path::Path,
+    timeout: std::time::Duration,
     authorize_url: impl Fn(&str, &str, &str) -> String,
     check_callback: impl Fn(&BTreeMap<String, String>) -> Result<()>,
 ) -> Result<()> {
-    let cred_path = creds::credentials_file_path().ok_or_else(|| {
-        Error::new(
-            Code::Connect,
-            format!("FTERN_CONNECT_CREDENTIALS must be set to store rotated {} OAuth tokens", spec.vendor),
-        )
-        .fix("Export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json and retry.")
-    })?;
     if c.client_id.is_empty() || c.client_secret.is_empty() {
         return Err(Error::new(
             Code::Connect,
@@ -187,9 +198,26 @@ pub(crate) fn auth_loopback(
         spec.vendor
     );
 
-    // Ignore unrelated requests (e.g. /favicon.ico) until the callback arrives.
+    // Ignore unrelated requests (e.g. /favicon.ico) until the callback arrives, and give up
+    // after AUTH_TIMEOUT.
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| Error::new(Code::Io, format!("cannot configure listener: {e}")))?;
+    let deadline = std::time::Instant::now() + timeout;
     let params = loop {
-        let (mut stream, _) = listener.accept().map_err(|e| Error::new(Code::Io, format!("accept failed: {e}")))?;
+        let mut stream = match listener.accept() {
+            Ok((s, _)) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(Error::new(Code::Connect, format!("no OAuth callback within {} seconds", timeout.as_secs()))
+                        .fix("Re-run `ftern connect auth` and complete the sign-in in the browser."));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            Err(e) => return Err(Error::new(Code::Io, format!("accept failed: {e}"))),
+        };
+        let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
         let mut buf = [0u8; 8192];
         let n = stream.read(&mut buf).unwrap_or(0);
@@ -224,7 +252,7 @@ pub(crate) fn auth_loopback(
         cfg,
         c,
         &[("grant_type", "authorization_code"), ("code", code), ("redirect_uri", &redirect_uri)],
-        Some(&cred_path),
+        Some(cred_path),
     )?;
     Ok(())
 }
@@ -313,6 +341,41 @@ mod tests {
         assert_eq!(p["realmId"], "123");
         assert_eq!(p["bad"], "%zz");
         assert_eq!(p["tail"], "%4");
+    }
+
+    #[test]
+    fn loopback_gives_up_without_a_callback() {
+        let spec = OAuthSpec {
+            vendor: "Test",
+            env_prefix: "FTERN_TEST",
+            token_path: "/token",
+        };
+        let cfg = crate::config::ConnectorConfig::parse("connector = \"xero\"\nname = \"t\"\naccount = \"a1\"\n").unwrap();
+        let c = OAuthCreds {
+            client_id: "id".into(),
+            client_secret: "secret".into(),
+            ..OAuthCreds::default()
+        };
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let token = HttpClient::new("http://127.0.0.1:9").unwrap();
+        let path = std::env::temp_dir().join(format!("ftern-oauth-timeout-{}.json", std::process::id()));
+        let t0 = std::time::Instant::now();
+        let e = auth_loopback(
+            &spec,
+            &token,
+            &cfg,
+            &c,
+            port,
+            &path,
+            std::time::Duration::from_millis(300),
+            |_, _, _| String::new(),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::Connect, "{e}");
+        assert!(e.message.contains("no OAuth callback"), "{e}");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+        assert!(!path.exists());
     }
 
     #[test]

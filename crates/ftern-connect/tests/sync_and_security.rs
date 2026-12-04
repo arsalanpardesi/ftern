@@ -5,7 +5,7 @@ use ftern::Workspace;
 use ftern_connect::http::HttpClient;
 use ftern_connect::{
     AccountRow, ConnectorConfig, ConnectorKind, ControlTotalRow, Environment, Grain, JournalRow, SegmentRule, Snapshot, SnapshotManifest, SyncOpts, TbRow,
-    propose, require_remote_allowed, status, sync_snapshot,
+    default_periods, propose, require_remote_allowed, status, sync_snapshot,
 };
 use ftern_ops::ledger::{AccountMapRow, PeriodStatus};
 use ftern_types::{Code, Dec};
@@ -846,4 +846,69 @@ fn http_honours_retry_after_on_429() {
 fn config_rejects_nested_secrets() {
     let t = "connector = \"quickbooks\"\nname = \"q\"\naccount = \"123\"\n[accounts]\nrefresh_token = \"x\"\n";
     assert_eq!(ConnectorConfig::parse(t).unwrap_err().code, Code::Guard);
+}
+
+#[test]
+fn balance_period_with_no_rows_brings_the_ledger_to_zero() {
+    let mut ws = ws_fy();
+    let cfg = base_cfg(Grain::TrialBalance);
+    // February's controls were extracted complete, but every account is zero, so the
+    // extract has no rows for it (zero rows are omitted).
+    let mut snap = snapshot_of("fy-z", "trial_balance", "balance", DEC_JAN);
+    snap.manifest.control_periods = vec!["2025-12".into(), "2026-01".into(), "2026-02".into()];
+    snap.seal();
+    let rep = sync_snapshot(&mut ws, &cfg, &snap, &SyncOpts::default()).unwrap();
+    let feb = rep.periods.iter().find(|p| p.period == "2026-02").expect("February is processed");
+    assert_eq!(feb.status, "new");
+    assert!(tb_at(&mut ws, "2026-02").is_empty(), "{:?}", tb_at(&mut ws, "2026-02"));
+    // January is untouched.
+    assert_eq!(
+        tb_at(&mut ws, "2026-01"),
+        m(&[("1000", "900.00"), ("3100", "-700.00"), ("4000", "-250.00"), ("6000", "50.00")])
+    );
+}
+
+#[test]
+fn later_synced_period_missing_from_the_snapshot_is_stale() {
+    let mut ws = ws_fy();
+    let cfg = base_cfg(Grain::TrialBalance);
+    let mut with_feb: Vec<(&str, &str, &str)> = DEC_JAN.to_vec();
+    with_feb.extend([
+        ("2026-02", "QBO-CASH", "1000.00"),
+        ("2026-02", "QBO-RE", "-700.00"),
+        ("2026-02", "QBO-PAY", "100.00"),
+        ("2026-02", "QBO-REV", "-400.00"),
+    ]);
+    sync_snapshot(&mut ws, &cfg, &snapshot_of("s1", "trial_balance", "balance", &with_feb), &SyncOpts::default()).unwrap();
+
+    // January changes in a snapshot that does not contain February. The requested range
+    // covers February, but February is not in the snapshot, so it cannot be reloaded.
+    let mut changed: Vec<(&str, &str, &str)> = DEC_JAN.to_vec();
+    changed[3] = ("2026-01", "QBO-CASH", "950.00");
+    changed[6] = ("2026-01", "QBO-REV", "-300.00");
+    let snap2 = snapshot_of("s2", "trial_balance", "balance", &changed);
+    let n = ws.ledger.entries.len();
+    let opts = SyncOpts {
+        periods: Some(("2025-12".into(), "2026-02".into())),
+        dry_run: false,
+    };
+    let e = sync_snapshot(&mut ws, &cfg, &snap2, &opts).unwrap_err();
+    assert_eq!(e.code, Code::Domain, "{e}");
+    assert_eq!(e.cells, ["2026-02"]);
+    assert_eq!(ws.ledger.entries.len(), n);
+}
+
+#[test]
+fn default_period_range_is_open_periods_plus_last_hard_closed() {
+    let mut ws = ws_fy();
+    let today = ftern_types::Date::parse("2026-03-15").unwrap();
+    let r = |ws: &Workspace| default_periods(ws, "mgmt", today).unwrap();
+    assert_eq!(r(&ws), ("2025-12".to_string(), "2026-03".to_string()));
+    ws.set_period_status("mgmt", "2025-12", PeriodStatus::HardClosed).unwrap();
+    assert_eq!(r(&ws), ("2025-12".to_string(), "2026-03".to_string()));
+    ws.set_period_status("mgmt", "2026-01", PeriodStatus::HardClosed).unwrap();
+    assert_eq!(r(&ws), ("2026-01".to_string(), "2026-03".to_string()));
+    // Before the calendar starts there is nothing to sync.
+    let e = default_periods(&ws, "mgmt", ftern_types::Date::parse("2025-01-01").unwrap()).unwrap_err();
+    assert_eq!(e.code, Code::Domain);
 }

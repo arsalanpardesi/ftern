@@ -16,7 +16,7 @@ pub use ftern_ops::{Entry, Line, RunResult};
 pub use ftern_store::arrow;
 pub use ftern_types::{Code, Dec, Error, Result, SPEC_VERSION};
 pub use run::OPERATORS;
-pub use workspace::{Workspace, entry_from_json};
+pub use workspace::{AtomicWrite, Workspace, entry_from_json};
 
 /// Read every `.tern` file under a directory (sorted) as `(relative path, source)`.
 pub fn read_model_dir(dir: &str) -> Result<Vec<(String, String)>> {
