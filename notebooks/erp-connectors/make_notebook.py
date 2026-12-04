@@ -7,6 +7,8 @@ Demonstrates and end-to-end tests:
 - `ftern connect add | propose | sync | status` with immutable SHA-256 snapshots
 - 3-way tie-out (`FTERN_IDENTITY`), `FTERN_MAP`, idempotent re-sync, open-period
   reversal reloads, and `FTERN_PERIOD_LOCK`
+- `connect_sync` run records, append-only ERP FX rates (`FTERN_OVERLAP` on a
+  conflicting rate), and months with no rows synced as zero
 - Zero-copy Arrow PyCapsule interchange (`query_stream` + `import_arrow`)
 - Full SHA-256 audit chain verification (`ftern verify`)
 """
@@ -34,7 +36,8 @@ This notebook exercises the new `ftern` capabilities end-to-end:
 2. **Host-only network gate** (`allow_remote_sources = false` by default)
 3. **QuickBooks Online & Xero connector pipeline** (`ftern connect add | propose | sync | status`)
 4. **Accounting & security invariants:** `FTERN_MAP`, 3-way tie-out (`FTERN_IDENTITY`), idempotent re-sync, append-only open-period reversals, and `FTERN_PERIOD_LOCK`
-5. **Zero-copy Arrow PyCapsule interchange** (`ws.query_stream` → `ws.import_arrow`) and SHA-256 audit verification (`ftern verify`)
+5. **Run records, ERP FX rates and zero-balance months:** one `connect_sync` run per sync, append-only closing rates (`FTERN_OVERLAP`), and months with no rows
+6. **Zero-copy Arrow PyCapsule interchange** (`ws.query_stream` → `ws.import_arrow`) and SHA-256 audit verification (`ftern verify`)
 """,
     ),
     (
@@ -116,14 +119,14 @@ Connectors extract ERP data into content-addressed snapshots (`manifest.json` + 
     ),
     (
         "code",
-        """def write_snapshot(snap_dir: Path, connector: str, account: str, snap_id: str, tb_rows, ctrl_rows, accounts):
+        """def write_snapshot(snap_dir: Path, connector: str, account: str, snap_id: str, tb_rows, ctrl_rows, accounts, fx_rates=(), control_periods=()):
     snap_dir.mkdir(parents=True, exist_ok=True)
     data = {
         "accounts": accounts,
         "members": [],
         "trial_balance": tb_rows,
         "journals": [],
-        "fx_rates": [],
+        "fx_rates": list(fx_rates),
         "control_totals": ctrl_rows,
     }
     # Seal exactly as Snapshot::seal does: SHA-256 of the compact JSON of `data`, keys in
@@ -139,6 +142,8 @@ Connectors extract ERP data into content-addressed snapshots (`manifest.json` + 
         "content_sha256": hashlib.sha256(raw).hexdigest(),
         "row_counts": {"accounts": len(accounts), "trial_balance": len(tb_rows), "control_totals": len(ctrl_rows)},
     }
+    if control_periods:
+        manifest["control_periods"] = list(control_periods)
     (snap_dir / "data.json").write_text(json.dumps(data, indent=2))
     (snap_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return snap_dir
@@ -254,7 +259,63 @@ assert len(st["states"]) == 2
     ),
     (
         "markdown",
-        """## 5. Statements, Zero-Copy Arrow PyCapsule Interchange & Audit Verification
+        """## 5. Run Records, ERP FX Rates & Zero-Balance Months
+
+- **Run record:** every committed sync writes one `connect_sync` run to `ftern_run`, in the same transaction as its entries, with one row per entity and period (status, entries posted and reversed, lines). A dry run or a failed sync writes nothing.
+- **FX rates:** QuickBooks multicurrency exchange rates as of each period end arrive in the snapshot as `closing` rates for that period. The sync loads them in the same transaction. A rate already loaded is skipped; a *different* rate for the same period is refused with `FTERN_OVERLAP`, because rates are append-only.
+- **Zero-balance months:** a period listed in the manifest's `control_periods` but with no rows (every account is zero, and extracts omit zero rows) is still synced, so the ledger never keeps stale balances.
+- **Default range:** a live `connect sync` without `--periods` covers every started period that is not `hard_closed`, plus the last hard-closed one. (This notebook replays snapshots offline, where the default is the whole snapshot.)
+""",
+    ),
+    (
+        "code",
+        """# 1. Every committed sync so far left a run record (dry run and refused syncs did not)
+ws = ftern.open(WS_PATH, actor="demo")
+runs = ws.sql("SELECT run_id FROM ftern_run.run WHERE rule_id = 'connect_sync' ORDER BY seq")
+print("connect_sync runs:", runs)
+assert len(runs) == 3  # initial sync, idempotent re-sync, reload
+del ws
+
+# 2. A snapshot carrying the ERP's EUR/USD closing rate for February
+fx_feb = [{"base": "EUR", "quote": "USD", "rate_type": "closing", "valid_from": "2026-02-01", "valid_to": "2026-03-01", "price": "1.0825"}]
+snap_fx = write_snapshot(WORK / "snaps" / "qbo_fx", "quickbooks", "913035", "qbo-fx-1", tb2_rev, ctrl2_rev, accounts, fx_rates=fx_feb)
+rep_fx = json.loads(cli("connect", "sync", "connectors/qbo_sandbox.toml", "--snapshot", str(snap_fx)).stdout)
+print("FX sync:", {"rates_added": rep_fx["rates_added"], "run_id": rep_fx["run_id"], "periods": [(p["period"], p["status"]) for p in rep_fx["periods"]]})
+assert rep_fx["rates_added"] == 1
+
+# Re-sync: the rate is already loaded, so nothing new is added
+rep_fx2 = json.loads(cli("connect", "sync", "connectors/qbo_sandbox.toml", "--snapshot", str(snap_fx)).stdout)
+assert rep_fx2["rates_added"] == 0
+
+# The ERP later reports a different February rate: refused, nothing committed
+fx_changed = [dict(fx_feb[0], price="1.0900")]
+snap_fx_bad = write_snapshot(WORK / "snaps" / "qbo_fx_bad", "quickbooks", "913035", "qbo-fx-2", tb2_rev, ctrl2_rev, accounts, fx_rates=fx_changed)
+err_fx = cli("connect", "sync", "connectors/qbo_sandbox.toml", "--snapshot", str(snap_fx_bad), check=False)
+print("Conflicting FX rate:", err_fx.stderr.strip())
+assert "FTERN_OVERLAP" in err_fx.stderr
+
+# 3. March was extracted with complete controls but every account is zero
+snap_zero = write_snapshot(WORK / "snaps" / "qbo_zero", "quickbooks", "913035", "qbo-zero", tb2_rev, ctrl2_rev, accounts,
+                           fx_rates=fx_feb, control_periods=["2026-02", "2026-03"])
+rep_zero = json.loads(cli("connect", "sync", "connectors/qbo_sandbox.toml", "--snapshot", str(snap_zero)).stdout)
+by_p = {p["period"]: p for p in rep_zero["periods"]}
+print("Zero-balance month:", [(p["period"], p["status"], p["entries_posted"]) for p in rep_zero["periods"]])
+assert by_p["2026-02"]["status"] == "unchanged" and "2026-03" in by_p
+
+# 4. The latest run record lists each period with its status
+ws = ftern.open(WS_PATH, actor="demo")
+detail = ws.sql(
+    "SELECT CAST(d.row AS VARCHAR) AS row FROM ftern_run.detail d JOIN ftern_run.run r USING (run_id) "
+    "WHERE r.rule_id = 'connect_sync' AND r.seq = (SELECT max(seq) FROM ftern_run.run WHERE rule_id = 'connect_sync') ORDER BY d.row_no"
+)
+print("Latest run detail:", detail)
+assert len(detail) == 2
+del ws
+""",
+    ),
+    (
+        "markdown",
+        """## 6. Statements, Zero-Copy Arrow PyCapsule Interchange & Audit Verification
 
 Verify that the synced actuals tie through `trial_balance_v1` and `income_statement_v1`, round-trip a Tern query via zero-copy Arrow PyCapsule (`query_stream` → `import_arrow`), and verify the SHA-256 audit chain.
 """,

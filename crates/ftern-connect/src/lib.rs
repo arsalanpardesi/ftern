@@ -22,7 +22,7 @@ pub mod xero;
 pub use config::{ConnectorConfig, ConnectorKind, Environment, Grain, SegmentRule};
 pub use qbo::QuickBooks;
 pub use snapshot::{AccountRow, ControlTotalRow, FxRateRow, JournalRow, MemberRow, Snapshot, SnapshotManifest, TbRow};
-pub use sync::{PeriodSyncReport, Proposal, SyncOpts, SyncReport, propose, status, sync_snapshot};
+pub use sync::{PeriodSyncReport, Proposal, SyncOpts, SyncReport, default_periods, propose, status, sync_snapshot, today};
 pub use xero::Xero;
 
 use ftern::Workspace;

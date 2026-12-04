@@ -41,7 +41,7 @@ ftern --ws plan.ftern allow-remote-sources true
 export FTERN_CONNECT_CREDENTIALS=~/.config/ftern/credentials.json
 export FTERN_QBO_CLIENT_ID=...
 export FTERN_QBO_CLIENT_SECRET=...
-ftern --ws plan.ftern connect auth connectors/qbo_prod.toml
+ftern --ws plan.ftern connect auth connectors/qbo_prod.toml   # waits up to 5 minutes for the browser
 
 # 4. Verify connection and inspect unmapped accounts/segments (writes nothing)
 ftern --ws plan.ftern connect test connectors/qbo_prod.toml
@@ -50,6 +50,9 @@ ftern --ws plan.ftern connect propose connectors/qbo_prod.toml --periods 2026-01
 # 5. Dry-run tie-out, archive the immutable snapshot, then commit
 ftern --ws plan.ftern connect sync connectors/qbo_prod.toml --periods 2026-01..2026-03 --dry-run
 ftern --ws plan.ftern connect sync connectors/qbo_prod.toml --periods 2026-01..2026-03 --save-snapshot ./snapshots/q1
+
+# Without --periods, a live extract covers every period that has started and is
+# not hard_closed, plus the last hard_closed one (so a change there is caught).
 
 # 6. Replay an archived snapshot offline (no network required)
 ftern --ws plan.ftern connect sync connectors/qbo_prod.toml --snapshot ./snapshots/q1
@@ -72,6 +75,19 @@ ftern --ws plan.ftern connect status
   trial balance at each period end and at the end of the period before the
   range, so each period's journals can be tied to the movement in the trial
   balance.
+- A period whose controls were extracted but which has no rows (every account
+  is zero) is still synced, so the ledger is brought to zero rather than
+  keeping the prior period's balances.
+- **QuickBooks segments:** map one QuickBooks segment, `class` or
+  `department`, in `[segments]`. With trial balance grain, income statement
+  accounts are split by it using the profit and loss report (fiscal year to
+  date at each period end); amounts under "Not Specified" stay unsegmented, and
+  balance sheet accounts are never segmented. The split must add up to the
+  account's trial balance (the segment tie below).
+- **FX rates:** when QuickBooks multicurrency is on, the extract reads its
+  exchange rates as of each period end and loads them as `closing` rates valid
+  for that period. Rates are append-only: a rate already in the workspace is
+  skipped, and one that differs from it fails the sync with `FTERN_OVERLAP`.
 - Account keys are the ERP's account numbers or codes when it has them, and its
   internal account ids otherwise, consistently across accounts, trial balances
   and journals.
@@ -98,10 +114,13 @@ to the connector that syncs it (same connector, account and grain), or the sync
 refuses with `FTERN_GUARD`; a snapshot whose content hash is missing or wrong
 refuses with `FTERN_TAMPER`.
 
-- **All or nothing:** all mapping, tie-out and period-lock checks run first,
-  then every entry, the sync state and one `connect_sync` audit event are
-  written in a single transaction.
-- **Idempotent:** re-syncing unchanged data writes zero rows (`status: "unchanged"`).
+- **All or nothing:** all mapping, tie-out, FX and period-lock checks run
+  first, then every entry, FX rate, the sync state, one `connect_sync` audit
+  event and one `connect_sync` run record (one row per entity and period, with
+  its status and counts) are written in a single transaction. A dry run
+  writes nothing.
+- **Idempotent:** re-syncing unchanged data posts no entries (`status:
+  "unchanged"`); only its run record is written.
 - **Open-period reloads:** when ERP numbers change in an open or soft-closed
   period, `ftern` posts an append-only reversal of the prior sync entries and
   posts the new ones (`status: "reloaded"`). If a prior sync entry is missing
@@ -109,8 +128,8 @@ refuses with `FTERN_TAMPER`.
   without reversing.
 - **Dependent periods:** with a trial balance, each period's activity depends on
   the period before it. If a change would alter a later period that was synced
-  before but is outside `--periods`, the sync fails with `FTERN_DOMAIN` and names
-  the periods to include.
+  before and is not reloaded by this sync (outside `--periods`, or not in the
+  snapshot), the sync fails with `FTERN_DOMAIN` and names the periods to include.
 - **Hard-closed periods:** any write into a `hard_closed` period, including a
   first sync, fails with `FTERN_PERIOD_LOCK` unless the model's policy pack
   enables `allow_restatement = true` (`status: "restated"`).

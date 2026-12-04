@@ -320,7 +320,8 @@ enum ConnectCmd {
         /// Snapshot directory (`manifest.json` + `data.json`); omit to extract live.
         #[arg(long)]
         snapshot: Option<String>,
-        /// Inclusive period range `FROM..TO` when extracting live.
+        /// Inclusive period range `FROM..TO` when extracting live (default: every started period
+        /// that is not hard-closed, plus the last hard-closed one).
         #[arg(long)]
         periods: Option<String>,
     },
@@ -334,7 +335,8 @@ enum ConnectCmd {
         /// Optional directory to archive the extracted immutable snapshot.
         #[arg(long)]
         save_snapshot: Option<String>,
-        /// Inclusive period range `FROM..TO` (e.g. `2026-01..2026-06`).
+        /// Inclusive period range `FROM..TO` (e.g. `2026-01..2026-06`). Live default: every started
+        /// period that is not hard-closed, plus the last hard-closed one; with --snapshot: all.
         #[arg(long)]
         periods: Option<String>,
         /// Run full mapping and tie-out without committing.
@@ -1025,7 +1027,10 @@ fn main() -> ExitCode {
                         Some(dir) => ftern_connect::Snapshot::read_dir(std::path::Path::new(dir)).map_err(|e| e.to_string())?,
                         None => {
                             ftern_connect::require_remote_allowed(&ws).map_err(|e| e.to_string())?;
-                            let range = parse_period_range(periods.as_deref())?;
+                            let range = match parse_period_range(periods.as_deref())? {
+                                Some(r) => Some(r),
+                                None => Some(default_sync_range(&ws, &cfg)?),
+                            };
                             match cfg.connector {
                                 ftern_connect::ConnectorKind::QuickBooks => {
                                     use ftern_connect::Connector;
@@ -1052,11 +1057,14 @@ fn main() -> ExitCode {
                     let mut ws = Workspace::open(&cli.ws).map_err(|e| e.to_string())?;
                     ws.actor = cli.actor.clone();
                     let cfg = ftern_connect::ConnectorConfig::load(std::path::Path::new(config)).map_err(|e| e.to_string())?;
-                    let range = parse_period_range(periods.as_deref())?;
+                    let mut range = parse_period_range(periods.as_deref())?;
                     let mut snap = match snapshot {
                         Some(dir) => ftern_connect::Snapshot::read_dir(std::path::Path::new(dir)).map_err(|e| e.to_string())?,
                         None => {
                             ftern_connect::require_remote_allowed(&ws).map_err(|e| e.to_string())?;
+                            if range.is_none() {
+                                range = Some(default_sync_range(&ws, &cfg)?);
+                            }
                             match cfg.connector {
                                 ftern_connect::ConnectorKind::QuickBooks => {
                                     use ftern_connect::Connector;
@@ -1313,6 +1321,15 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// The default live sync range (every started period that is not hard-closed, plus the last
+/// hard-closed one), printed so the user sees what is extracted.
+fn default_sync_range(ws: &Workspace, cfg: &ftern_connect::ConnectorConfig) -> std::result::Result<(String, String), String> {
+    let today = ftern_connect::today().map_err(|e| e.to_string())?;
+    let r = ftern_connect::default_periods(ws, &cfg.book, today).map_err(|e| e.to_string())?;
+    eprintln!("syncing periods {}..{} (default: open periods plus the last hard-closed one)", r.0, r.1);
+    Ok(r)
 }
 
 fn parse_period_range(periods: Option<&str>) -> std::result::Result<Option<(String, String)>, String> {

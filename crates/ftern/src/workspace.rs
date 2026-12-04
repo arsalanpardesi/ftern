@@ -41,6 +41,15 @@ pub struct Workspace {
     pub allow_remote_sources: bool,
 }
 
+/// What [`Workspace::post_atomic`] writes in one transaction.
+#[derive(Default)]
+pub struct AtomicWrite<'a> {
+    pub entries: Vec<Entry>,
+    pub rates: Vec<Rate>,
+    /// An optional run record: `(operator, arguments, result)`.
+    pub run: Option<(&'a str, &'a J, &'a ftern_ops::RunResult)>,
+}
+
 fn hi(d: &Dec) -> DV {
     DV::HugeInt(d.coef())
 }
@@ -1121,35 +1130,38 @@ impl Workspace {
         for r in &rates {
             trial.add(r.clone())?;
         }
-        let at = now_us();
-        self.store.tx(|s| {
-            for r in &rates {
-                let seq = s.next_seq()?;
-                s.exec(
-                    "INSERT INTO ftern.fx_rate VALUES (?, ?, ?, ?, CAST(? AS DATE), CAST(? AS DATE), ?, ?, ?, make_timestamp(?), ?)",
-                    &[
-                        txt(&r.id),
-                        txt(&r.base),
-                        txt(&r.quote),
-                        txt(&r.rate_type),
-                        txt(&r.valid_from.to_string()),
-                        txt(&r.valid_to.to_string()),
-                        hi(&r.price),
-                        sc(&r.price),
-                        txt(&r.source),
-                        DV::BigInt(at),
-                        DV::BigInt(seq),
-                    ],
-                )?;
-            }
-            s.audit(&self.actor, "add_rates", &rates.len().to_string(), "")
-        })?;
+        self.store.tx(|s| self.persist_rates_in(s, &rates))?;
         self.rates = trial;
         if let Some(e) = self.engine.as_mut() {
             e.rates = self.rates.clone();
             e.invalidate();
         }
         Ok(rates.len())
+    }
+
+    /// Write `rates` and their audit event inside the caller's open transaction.
+    fn persist_rates_in(&self, s: &Store, rates: &[Rate]) -> Result<()> {
+        let at = now_us();
+        for r in rates {
+            let seq = s.next_seq()?;
+            s.exec(
+                "INSERT INTO ftern.fx_rate VALUES (?, ?, ?, ?, CAST(? AS DATE), CAST(? AS DATE), ?, ?, ?, make_timestamp(?), ?)",
+                &[
+                    txt(&r.id),
+                    txt(&r.base),
+                    txt(&r.quote),
+                    txt(&r.rate_type),
+                    txt(&r.valid_from.to_string()),
+                    txt(&r.valid_to.to_string()),
+                    hi(&r.price),
+                    sc(&r.price),
+                    txt(&r.source),
+                    DV::BigInt(at),
+                    DV::BigInt(seq),
+                ],
+            )?;
+        }
+        s.audit(&self.actor, "add_rates", &rates.len().to_string(), "")
     }
 
     pub fn add_ownership(&mut self, edges: Vec<OwnershipEdge>) -> Result<usize> {
@@ -1296,34 +1308,57 @@ impl Workspace {
         }
     }
 
-    /// Post `entries` and run `after` in the same store transaction: either the entries and
-    /// every row `after` writes are committed together, or nothing is. `after` receives the
-    /// posted entry ids in input order. Host only (used by connector syncs).
-    pub fn post_atomic(&mut self, entries: Vec<Entry>, after: impl FnOnce(&Store, &[String]) -> Result<()>) -> Result<Vec<String>> {
+    /// Post `w.entries`, add `w.rates`, record `w.run` and run `after`, all in one store
+    /// transaction: either everything is committed together, or nothing is. `after`
+    /// receives the posted entry ids in input order. Returns the entry ids and the run id.
+    /// Host only (used by connector syncs).
+    pub fn post_atomic(&mut self, w: AtomicWrite<'_>, after: impl FnOnce(&Store, &[String]) -> Result<()>) -> Result<(Vec<String>, Option<String>)> {
         self.writable()?;
+        let mut trial_rates = self.rates.clone();
+        for r in &w.rates {
+            trial_rates.add(r.clone())?;
+        }
         let before = self.ledger.entries.len();
         let seq_before = self.ledger.seq;
-        let ids = if entries.is_empty() {
+        let ids = if w.entries.is_empty() {
             vec![]
         } else {
-            self.ledger.post_journals(entries, &self.actor.clone())?
+            self.ledger.post_journals(w.entries, &self.actor.clone())?
         };
         let posted: Vec<Entry> = self.ledger.entries[before..].to_vec();
         let res = self.store.tx(|s| {
             if !posted.is_empty() {
                 self.persist_entries_in(s, &posted)?;
             }
-            after(s, &ids)
+            if !w.rates.is_empty() {
+                self.persist_rates_in(s, &w.rates)?;
+            }
+            let run_id = match w.run {
+                Some((op, args, r)) => Some(self.persist_run_in(s, op, args, r)?),
+                None => None,
+            };
+            after(s, &ids)?;
+            Ok(run_id)
         });
-        if let Err(e) = res {
-            self.ledger.entries.truncate(before);
-            self.ledger.seq = seq_before;
-            return Err(e);
+        let run_id = match res {
+            Ok(r) => r,
+            Err(e) => {
+                self.ledger.entries.truncate(before);
+                self.ledger.seq = seq_before;
+                return Err(e);
+            }
+        };
+        if !w.rates.is_empty() {
+            self.rates = trial_rates;
+            if let Some(e) = self.engine.as_mut() {
+                e.rates = self.rates.clone();
+                e.invalidate();
+            }
         }
         if !posted.is_empty() {
             self.refresh_ledger_inputs()?;
         }
-        Ok(ids)
+        Ok((ids, run_id))
     }
 
     /// post_journal / post_journals (spec 08 §2): validate all, commit all or none.

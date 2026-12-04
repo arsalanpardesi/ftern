@@ -91,7 +91,18 @@ impl Xero {
 
     pub fn auth_loopback(&self, cfg: &ConnectorConfig, port: u16) -> Result<()> {
         let c = self.creds(cfg)?;
-        oauth::auth_loopback(&SPEC, &self.token_client()?, cfg, &c, port, Self::authorize_url, |_| Ok(()))
+        let path = oauth::require_credentials_path(&SPEC)?;
+        oauth::auth_loopback(
+            &SPEC,
+            &self.token_client()?,
+            cfg,
+            &c,
+            port,
+            &path,
+            oauth::AUTH_TIMEOUT,
+            Self::authorize_url,
+            |_| Ok(()),
+        )
     }
 
     /// Accounts, plus the map from Xero `AccountID` to the source account key used throughout

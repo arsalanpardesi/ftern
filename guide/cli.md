@@ -412,7 +412,7 @@ ftern connect propose [OPTIONS] <CONFIG>
 | Option | Meaning |
 |---|---|
 | `--snapshot <snapshot>` | Snapshot directory (`manifest.json` + `data.json`); omit to extract live |
-| `--periods <periods>` | Inclusive period range `FROM..TO` when extracting live |
+| `--periods <periods>` | Inclusive period range `FROM..TO` when extracting live (default: every started period that is not hard-closed, plus the last hard-closed one) |
 
 #### `ftern connect sync`
 
@@ -426,7 +426,7 @@ ftern connect sync [OPTIONS] <CONFIG>
 |---|---|
 | `--snapshot <snapshot>` | Snapshot directory (`manifest.json` + `data.json`); omit to extract live |
 | `--save-snapshot <save_snapshot>` | Optional directory to archive the extracted immutable snapshot |
-| `--periods <periods>` | Inclusive period range `FROM..TO` (e.g. `2026-01..2026-06`) |
+| `--periods <periods>` | Inclusive period range `FROM..TO` (e.g. `2026-01..2026-06`). Live default: every started period that is not hard-closed, plus the last hard-closed one; with --snapshot: all |
 | `--dry-run` | Run full mapping and tie-out without committing |
 
 #### `ftern connect status`
