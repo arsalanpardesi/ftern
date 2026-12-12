@@ -96,7 +96,7 @@ impl QuickBooks {
         )
     }
 
-    /// Run a one-shot loopback OAuth 2.0 authorization code flow on `127.0.0.1:port`, exchange
+    /// Run a one-shot loopback OAuth 2.0 authorization code flow on `http://localhost:<port>/callback`, exchange
     /// the code for tokens, and save them to `FTERN_CONNECT_CREDENTIALS`. Refuses a callback
     /// for a different company (realm) than the config names.
     pub fn auth_loopback(&self, cfg: &ConnectorConfig, port: u16) -> Result<()> {
