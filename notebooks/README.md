@@ -13,7 +13,7 @@ anything.
 | [`revenue-recognition/`](revenue-recognition/) | ASC 606 / IFRS 15: multi-element software contracts, SSP allocation, recognition schedules posted to the ledger |
 | [`price-volume-mix/`](price-volume-mix/) | Price, volume and mix decomposition of revenue across products and channels, Budget against Actual |
 | [`saas-arr/`](saas-arr/) | B2B SaaS ARR bridges and cohort retention across currencies |
-| [`erp-connectors/`](erp-connectors/) | Host-only ERP connectors (`ftern connect`), `allow_remote_sources` gate, 3-way tie-out, reloads, period locks, and zero-copy Arrow interchange (`erp_connectors_demo.ipynb`), plus an end-to-end live QuickBooks Online Sandbox → full CPM/FP&A budgeting, forecasting, scenario, sensitivity & governance workflow (`quickbooks_sandbox.ipynb`, configured via `.env`) |
+| [`erp-connectors/`](erp-connectors/) | Host-only ERP connectors (`ftern connect`), `allow_remote_sources` gate, 3-way tie-out, reloads, period locks, and zero-copy Arrow interchange (`erp_connectors_demo.ipynb`), plus live end-to-end ERP → full CPM/FP&A budgeting, forecasting, scenario, sensitivity & governance notebooks for QuickBooks Online (`quickbooks_sandbox.ipynb`) and Xero (`xero_sandbox.ipynb`), configured via `.env` |
 
 [`EXCEL_ADDIN_GUIDE.md`](EXCEL_ADDIN_GUIDE.md) shows how to open any of these workspaces
 live in Excel.

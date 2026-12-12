@@ -24,7 +24,11 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const XERO_API_BASE: &str = "https://api.xero.com";
 pub const XERO_TOKEN_BASE: &str = "https://identity.xero.com";
 pub const XERO_AUTH_URL: &str = "https://login.xero.com/identity/connect/authorize";
-const XERO_SCOPES: &str = "offline_access accounting.reports.read accounting.journals.read accounting.settings.read";
+/// Granular Xero OAuth 2.0 scopes (Xero replaced broad `accounting.reports.read` with
+/// per-report scopes on 2026-03-02, and restricts `accounting.journals.read` to approved
+/// apps, so journals scope is requested only when `grain = "journals"`).
+const XERO_TB_SCOPES: &str = "offline_access accounting.settings.read accounting.reports.trialbalance.read";
+const XERO_JOURNAL_SCOPES: &str = "offline_access accounting.settings.read accounting.reports.trialbalance.read accounting.journals.read";
 /// Journals per page returned by the Xero Journals endpoint.
 const XERO_JOURNAL_PAGE: usize = 100;
 /// Most Journals pages read before the extract fails rather than truncating.
@@ -79,12 +83,24 @@ impl Xero {
         Ok(Session::new(&SPEC, self.token_client()?, cfg, self.creds(cfg)?))
     }
 
+    /// Least-privilege Xero OAuth 2.0 scopes required for `grain`.
+    pub fn scopes_for(grain: Grain) -> &'static str {
+        match grain {
+            Grain::TrialBalance => XERO_TB_SCOPES,
+            Grain::Journals => XERO_JOURNAL_SCOPES,
+        }
+    }
+
     pub fn authorize_url(client_id: &str, redirect_uri: &str, state: &str) -> String {
+        Self::authorize_url_for(client_id, redirect_uri, state, Grain::TrialBalance)
+    }
+
+    pub fn authorize_url_for(client_id: &str, redirect_uri: &str, state: &str, grain: Grain) -> String {
         format!(
             "{XERO_AUTH_URL}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}",
             oauth::pct_encode(client_id),
             oauth::pct_encode(redirect_uri),
-            oauth::pct_encode(XERO_SCOPES),
+            oauth::pct_encode(Self::scopes_for(grain)),
             oauth::pct_encode(state),
         )
     }
@@ -92,6 +108,7 @@ impl Xero {
     pub fn auth_loopback(&self, cfg: &ConnectorConfig, port: u16) -> Result<()> {
         let c = self.creds(cfg)?;
         let path = oauth::require_credentials_path(&SPEC)?;
+        let grain = cfg.grain;
         oauth::auth_loopback(
             &SPEC,
             &self.token_client()?,
@@ -100,7 +117,7 @@ impl Xero {
             port,
             &path,
             oauth::AUTH_TIMEOUT,
-            Self::authorize_url,
+            move |cid, ruri, st| Self::authorize_url_for(cid, ruri, st, grain),
             |_| Ok(()),
         )
     }
@@ -484,5 +501,18 @@ mod tests {
         assert_eq!(parse_xero_date("2026-01-20T00:00:00").unwrap().to_string(), "2026-01-20");
         assert!(parse_xero_date("/Date(x)/").is_none());
         assert!(parse_xero_date("").is_none());
+    }
+
+    #[test]
+    fn xero_scopes_are_granular_and_least_privilege() {
+        let tb = Xero::authorize_url_for("cid", "http://localhost:8787/callback", "st", Grain::TrialBalance);
+        assert!(tb.contains("accounting.reports.trialbalance.read"), "{tb}");
+        assert!(tb.contains("accounting.settings.read"), "{tb}");
+        assert!(!tb.contains("accounting.reports.read"), "deprecated broad scope in {tb}");
+        assert!(!tb.contains("accounting.journals.read"), "restricted journals scope in TB auth: {tb}");
+
+        let jr = Xero::authorize_url_for("cid", "http://localhost:8787/callback", "st", Grain::Journals);
+        assert!(jr.contains("accounting.reports.trialbalance.read"), "{jr}");
+        assert!(jr.contains("accounting.journals.read"), "{jr}");
     }
 }
