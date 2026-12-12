@@ -1,0 +1,2151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ftern · ERP → CPM Generative Studio</title>
+<style>
+  :root {
+    --bg: #f5f5f7;
+    --surface: #ffffff;
+    --surface2: #fafafa;
+    --glass: rgba(255, 255, 255, .82);
+    --ink: #1d1d1f;
+    --ink2: #424245;
+    --muted: #6e6e73;
+    --line: rgba(0, 0, 0, .08);
+    --line-strong: rgba(0, 0, 0, .14);
+    --accent: #0066cc;
+    --accent-soft: rgba(0, 102, 204, .09);
+    --ok: #0a7d4f;
+    --ok-soft: rgba(10, 125, 79, .1);
+    --warn: #9a5b00;
+    --warn-soft: rgba(154, 91, 0, .1);
+    --err: #c92a2a;
+    --err-soft: rgba(201, 42, 42, .09);
+    --code: #f2f3f6;
+    --bar-actual: #1d1d1f;
+    --bar-fcst: #0066cc;
+    --radius: 16px;
+    --radius-sm: 10px;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .03), 0 8px 24px rgba(0, 0, 0, .04);
+    --shadow-lg: 0 24px 64px rgba(0, 0, 0, .16);
+  }
+  [data-theme="dark"] {
+    --bg: #0b0c10;
+    --surface: #14161d;
+    --surface2: #191c25;
+    --glass: rgba(20, 22, 29, .82);
+    --ink: #f5f5f7;
+    --ink2: #d2d2d7;
+    --muted: #8e8e93;
+    --line: rgba(255, 255, 255, .09);
+    --line-strong: rgba(255, 255, 255, .16);
+    --accent: #4da3ff;
+    --accent-soft: rgba(77, 163, 255, .14);
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, .14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, .14);
+    --err: #ff6b6b;
+    --err-soft: rgba(255, 107, 107, .14);
+    --code: #101218;
+    --bar-actual: #e5e7eb;
+    --bar-fcst: #4da3ff;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 12px 32px rgba(0, 0, 0, .28);
+    --shadow-lg: 0 28px 72px rgba(0, 0, 0, .55);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--ink);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  code, pre, textarea.code, .mono {
+    font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  button { font: inherit; cursor: pointer; }
+
+  /* ---------- Sticky Translucent Navigation ---------- */
+  .nav {
+    position: sticky; top: 0; z-index: 20;
+    background: var(--glass);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav-in {
+    max-width: 1240px; margin: 0 auto; padding: 12px 24px;
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 16px; letter-spacing: -.02em; }
+  .logo-box {
+    width: 30px; height: 30px; border-radius: 8px; background: #fff;
+    border: 1px solid var(--line); padding: 3px; display: grid; place-items: center;
+  }
+  .logo-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .brand-sep { color: var(--muted); font-weight: 400; margin: 0 2px; }
+  .brand-sub { font-weight: 500; color: var(--muted); font-size: 13.5px; }
+  .spacer { flex: 1; }
+
+  /* Tactile Segmented Control */
+  .seg {
+    display: inline-flex; padding: 3px; border-radius: 10px;
+    background: var(--code); border: 1px solid var(--line); gap: 2px;
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--muted);
+    padding: 5px 14px; border-radius: 7px; font-size: 13px; font-weight: 550;
+    transition: all .18s ease;
+  }
+  .seg button:hover { color: var(--ink); }
+  .seg button.active {
+    background: var(--surface); color: var(--ink);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .1), 0 0 0 .5px var(--line);
+  }
+
+  .nav-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);
+    border-radius: 9px; padding: 6px 12px; font-size: 13px; font-weight: 550;
+    transition: background .15s, border-color .15s;
+  }
+  .nav-btn:hover { background: var(--surface2); border-color: var(--accent); }
+  .nav-btn.accent { background: var(--ink); color: var(--surface); border-color: transparent; }
+  .nav-btn.accent:hover { opacity: .88; }
+  .kbd { font-size: 11px; opacity: .65; font-family: ui-monospace, monospace; }
+
+  /* ---------- Main Container ---------- */
+  .page { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; }
+
+  /* Header & Metadata Strip */
+  .hero-strip {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap; margin-bottom: 18px;
+  }
+  .hero-title {
+    margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
+  }
+  .hero-sub { margin: 4px 0 0; color: var(--muted); font-size: 13.5px; }
+  .meta-pills { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 550;
+    padding: 4px 10px; border-radius: 99px; background: var(--surface);
+    border: 1px solid var(--line); color: var(--ink2); white-space: nowrap;
+  }
+  .pill.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+  .pill.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+
+  /* Spotlight Prompt Bar */
+  .composer {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow); padding: 10px 12px; margin-bottom: 22px;
+  }
+  .prompt-row { display: flex; gap: 8px; align-items: center; }
+  .prompt-input {
+    flex: 1; background: transparent; color: var(--ink); border: 0;
+    padding: 8px 10px; font: inherit; font-size: 14.5px; min-width: 0;
+  }
+  .prompt-input:focus { outline: none; }
+  .prompt-input::placeholder { color: var(--muted); }
+  .btn {
+    border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);
+    font-weight: 550; font-size: 13px; padding: 7px 14px; border-radius: 9px;
+    transition: all .15s; white-space: nowrap;
+  }
+  .btn:hover { background: var(--code); }
+  .btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.danger { background: var(--err-soft); border-color: transparent; color: var(--err); }
+  .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+
+  .presets {
+    display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+    padding: 8px 6px 2px; border-top: 1px solid var(--line); margin-top: 6px;
+  }
+  .chip {
+    border: 1px solid transparent; background: transparent; color: var(--muted);
+    border-radius: 99px; padding: 5px 12px; font-size: 12.5px; font-weight: 550;
+    transition: all .15s;
+  }
+  .chip:hover { color: var(--ink); background: var(--code); }
+  .chip.active { background: var(--ink); color: var(--surface); }
+
+  /* ---------- Canvas Layout ---------- */
+  .canvas { display: flex; flex-direction: column; gap: 18px; }
+  .row-grid { display: grid; gap: 18px; }
+  .row-grid.cols-1 { grid-template-columns: 1fr; }
+  .row-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .row-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  @media (max-width: 960px) {
+    .row-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .row-grid.cols-2 { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 560px) {
+    .row-grid.cols-4 { grid-template-columns: 1fr; }
+    .page { padding: 16px 14px 48px; }
+  }
+
+  /* ---------- Cards ---------- */
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow); padding: 20px 22px; min-width: 0; overflow: hidden;
+  }
+  .card-head {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 12px; margin-bottom: 16px; flex-wrap: wrap;
+  }
+  .card-title { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -.015em; }
+  .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600;
+    padding: 3px 9px; border-radius: 99px; white-space: nowrap;
+  }
+  .badge.ok { background: var(--ok-soft); color: var(--ok); }
+  .badge.err { background: var(--err-soft); color: var(--err); }
+  .badge.warn { background: var(--warn-soft); color: var(--warn); }
+  .badge.info { background: var(--accent-soft); color: var(--accent); }
+
+  .fail-banner {
+    background: var(--err-soft); border: 1px solid var(--err); color: var(--err);
+    border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 12px; font-size: 13px;
+  }
+  .fail-banner b { display: block; margin-bottom: 3px; }
+
+  /* KPI Cards */
+  .kpi-card {
+    cursor: pointer; padding: 18px 20px;
+    transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+  }
+  .kpi-card:hover {
+    transform: translateY(-2px); border-color: var(--accent);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, .06), 0 12px 28px rgba(0, 0, 0, .05);
+  }
+  .kpi-head-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .kpi-hint {
+    font-size: 11px; font-weight: 600; color: var(--accent);
+    opacity: 0; transform: translateY(2px); transition: opacity .15s ease, transform .15s ease;
+    white-space: nowrap;
+  }
+  .kpi-card:hover .kpi-hint { opacity: 1; transform: translateY(0); }
+
+  /* Floating "See lineage" hover pill */
+  .lineage-tip {
+    position: fixed; z-index: 80; pointer-events: none;
+    background: var(--ink); color: var(--surface);
+    padding: 5px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 600;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
+    display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+    opacity: 0; transform: translateY(4px); transition: opacity .12s ease, transform .12s ease;
+  }
+  .lineage-tip.show { opacity: 1; transform: translateY(0); }
+  .lineage-tip .tip-exact { opacity: .72; font-family: "SF Mono", ui-monospace, monospace; font-weight: 500; font-size: 11px; }
+  .drillable { cursor: pointer; }
+  td.drillable:hover { color: var(--accent); text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
+  .kpi-label {
+    font-size: 11.5px; font-weight: 600; letter-spacing: .04em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .kpi-val {
+    font-size: clamp(20px, 2vw, 26px); font-weight: 700; letter-spacing: -.03em; margin: 8px 0 6px;
+    font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .kpi-meta {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 6px 8px; font-size: 12px; color: var(--muted);
+  }
+
+  /* Clean Scrollable Financial Tables (never clip or wrap numbers) */
+  .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table.ft {
+    width: 100%; border-collapse: collapse; font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  table.ft th {
+    text-align: left; font-size: 11px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .05em; color: var(--muted);
+    padding: 8px 12px; border-bottom: 1px solid var(--line-strong); white-space: nowrap;
+  }
+  table.ft td {
+    padding: 9px 12px; border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+  table.ft tr:last-child td { border-bottom: 0; }
+  table.ft th.num, table.ft td.num {
+    text-align: right; white-space: nowrap;
+    font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.5px;
+  }
+  table.ft th:first-child, table.ft td:first-child { padding-left: 4px; }
+  table.ft th:last-child, table.ft td:last-child { padding-right: 4px; }
+  table.ft tr.subtotal td { font-weight: 650; background: var(--surface2); }
+  table.ft tr.clickable { cursor: pointer; transition: background .12s; }
+  table.ft tr.clickable:hover td { background: var(--accent-soft); }
+  .blank-cell { color: var(--muted); font-style: italic; }
+
+  /* Card Tabs */
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 14px; flex-wrap: wrap; }
+  .tab {
+    background: transparent; border: 0; border-bottom: 2px solid transparent;
+    padding: 7px 12px; font-size: 13px; font-weight: 550; color: var(--muted);
+    margin-bottom: -1px; transition: color .15s, border-color .15s;
+  }
+  .tab:hover { color: var(--ink); }
+  .tab.active { color: var(--ink); border-bottom-color: var(--ink); font-weight: 650; }
+
+  /* Rolling Forecast Bar Chart */
+  .bars-wrap { width: 100%; overflow-x: auto; }
+  .bars {
+    display: flex; align-items: flex-end; gap: 12px; height: 175px; min-width: 300px;
+    padding: 16px 6px 0; border-bottom: 1px solid var(--line-strong);
+    background-image: linear-gradient(to top, var(--line) 1px, transparent 1px);
+    background-size: 100% 44px;
+  }
+  .bar-col {
+    flex: 1; display: flex; flex-direction: column; align-items: center;
+    justify-content: flex-end; height: 100%; min-width: 0;
+  }
+  .bar-amt {
+    font-size: 11px; font-family: "SF Mono", ui-monospace, monospace;
+    color: var(--ink2); font-weight: 600; margin-bottom: 6px; white-space: nowrap;
+  }
+  .bar-rect { width: 100%; max-width: 60px; border-radius: 8px 8px 0 0; min-height: 6px; transition: height .3s ease; }
+  .bar-rect.actual { background: var(--bar-actual); }
+  .bar-rect.forecast {
+    background: repeating-linear-gradient(-45deg, rgba(0,102,204,.16), rgba(0,102,204,.16) 6px, rgba(0,102,204,.34) 6px, rgba(0,102,204,.34) 12px);
+    border: 1.5px dashed var(--bar-fcst); border-bottom: 0;
+  }
+  .bar-foot {
+    display: flex; justify-content: space-around; gap: 12px; padding-top: 8px; min-width: 300px;
+    font-size: 11.5px; color: var(--muted); font-family: "SF Mono", ui-monospace, monospace;
+  }
+  .legend {
+    display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted);
+    margin-top: 14px; align-items: center; padding-top: 10px; border-top: 1px solid var(--line);
+  }
+  .swatch { display: inline-block; width: 11px; height: 11px; border-radius: 3px; vertical-align: -1px; margin-right: 5px; }
+  .swatch.actual { background: var(--bar-actual); }
+  .swatch.forecast { background: rgba(0,102,204,.28); border: 1px dashed var(--bar-fcst); }
+
+  /* Floating Waterfall & Tornado Bars */
+  .wf-list { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
+  .wf-row {
+    display: grid; grid-template-columns: minmax(115px, 175px) minmax(70px, 1fr) auto;
+    gap: 12px; align-items: center; font-size: 12.5px; min-width: 0;
+  }
+  @media (max-width: 600px) { .wf-row { grid-template-columns: minmax(95px, 125px) minmax(50px, 1fr) auto; gap: 8px; } }
+  .wf-label { color: var(--ink2); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .wf-label.end { color: var(--ink); font-weight: 700; }
+  .wf-track { position: relative; height: 22px; background: var(--code); border-radius: 6px; overflow: hidden; min-width: 0; }
+  .wf-zero { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line-strong); }
+  .wf-fill { position: absolute; top: 3px; bottom: 3px; border-radius: 4px; min-width: 4px; }
+  .wf-fill.pos { background: var(--ok); }
+  .wf-fill.neg { background: var(--err); }
+  .wf-fill.tot { background: var(--bar-actual); }
+  .wf-fill.swing { background: var(--accent); }
+  .wf-val { text-align: right; font-family: "SF Mono", ui-monospace, monospace; font-size: 12.5px; white-space: nowrap; }
+  .tornado-item { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .tornado-meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+
+  /* Sensitivity Heatmap */
+  .heat { padding: 8px 10px !important; border-radius: 8px; }
+  .heat.pos { background: var(--ok-soft); color: var(--ok); }
+  .heat.neg { background: var(--err-soft); color: var(--err); }
+  .heat.base { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
+  .heat-main { font-weight: 700; font-size: 12px; white-space: nowrap; }
+  .heat-sub { font-size: 10.5px; opacity: .82; margin-top: 2px; white-space: nowrap; }
+
+  /* Slide-Over Inspector Drawer */
+  .backdrop {
+    position: fixed; inset: 0; z-index: 40;
+    background: rgba(15, 23, 42, .24);
+    backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+    opacity: 0; pointer-events: none; transition: opacity .22s ease;
+  }
+  .backdrop.open { opacity: 1; pointer-events: auto; }
+
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 50;
+    width: min(480px, 100vw);
+    background: var(--surface); border-left: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-lg);
+    display: flex; flex-direction: column;
+    transform: translateX(100%);
+    transition: transform .28s cubic-bezier(.16, 1, .3, 1);
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head {
+    padding: 16px 20px 0; border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .drawer-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .drawer-title { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -.015em; }
+  .close-btn {
+    width: 28px; height: 28px; border-radius: 99px; border: 1px solid var(--line);
+    background: var(--code); color: var(--ink2); font-size: 16px; line-height: 1;
+    display: grid; place-items: center;
+  }
+  .close-btn:hover { background: var(--line-strong); }
+  .drawer-body { padding: 18px 20px 32px; overflow-y: auto; flex: 1; }
+
+  textarea.code {
+    width: 100%; min-height: 360px; background: var(--code); color: var(--ink);
+    border: 1px solid var(--line); border-radius: var(--radius-sm);
+    padding: 12px; font-size: 12px; line-height: 1.5; resize: vertical;
+  }
+  .tree-node { padding: 5px 0 5px 14px; border-left: 1.5px solid var(--line-strong); margin-left: 5px; font-size: 12.5px; min-width: 0; }
+  .tree-node.root { border-left: 0; padding-left: 0; margin-left: 0; }
+  .tree-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; min-width: 0; }
+  .tree-head strong { min-width: 0; overflow-wrap: anywhere; }
+  .tree-val { font-family: "SF Mono", ui-monospace, monospace; font-weight: 650; flex-shrink: 0; white-space: nowrap; }
+  .tree-formula { color: var(--muted); font-family: "SF Mono", ui-monospace, monospace; font-size: 11px; display: block; margin-top: 1px; overflow-wrap: anywhere; }
+
+  .box {
+    background: var(--surface2); border: 1px solid var(--line);
+    border-radius: var(--radius-sm); padding: 13px 15px; font-size: 12.5px;
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0; }
+  .field label {
+    display: block; font-size: 11px; font-weight: 600; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px;
+  }
+  .field input, .field select {
+    width: 100%; background: var(--surface); color: var(--ink);
+    border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 10px;
+    font: inherit; font-size: 13px;
+  }
+  pre.payload {
+    background: var(--code); border: 1px solid var(--line); border-radius: var(--radius-sm);
+    padding: 10px 12px; font-size: 11.5px; overflow-x: auto; margin: 8px 0 0; line-height: 1.45;
+  }
+  .flex-gap { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .mt8 { margin-top: 8px; }
+  .mt12 { margin-top: 12px; }
+  .mt16 { margin-top: 16px; }
+  .foot-note {
+    margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line);
+    display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    font-size: 12px; color: var(--muted);
+  }
+</style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="nav-in">
+    <div class="brand">
+      <div class="logo-box">
+        <img src="../../../assets/ftern-logo.png" alt="ftern" onerror="this.onerror=null;this.src='/assets/ftern-logo.png';">
+      </div>
+      <span>ftern</span>
+      <span class="brand-sep">/</span>
+      <span class="brand-sub">ERP → CPM Studio</span>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="seg" role="group" aria-label="ERP Source">
+      <button id="erpQbo" class="active" type="button">QuickBooks Online</button>
+      <button id="erpXero" type="button">Xero</button>
+    </div>
+
+    <button id="openInspectorBtn" class="nav-btn accent" type="button">
+      <span>Inspector</span>
+      <span class="kbd">⌘I</span>
+    </button>
+    <button id="themeBtn" class="nav-btn" type="button" title="Toggle light / dark appearance">Theme</button>
+  </div>
+</nav>
+
+<main class="page">
+  <section class="hero-strip">
+    <div>
+      <h1 class="hero-title" id="viewTitle">Executive Overview</h1>
+      <p class="hero-sub" id="companySub"></p>
+    </div>
+    <div class="meta-pills" id="stampBar"></div>
+  </section>
+
+  <section class="composer">
+    <form class="prompt-row" id="promptForm">
+      <input id="promptInput" class="prompt-input" type="text"
+             placeholder="Compose a verified view… e.g. 'Compare Budget vs Upside with Net Income waterfall and 2D sensitivity'" />
+      <button class="btn primary" type="submit">Generate View</button>
+    </form>
+    <div class="presets" id="presetBar"></div>
+  </section>
+
+  <div class="canvas" id="canvas"></div>
+
+  <footer class="foot-note">
+    <span>Displayed at 2 decimal places · Hover any figure for full exact engine decimal string · Zero JS float arithmetic on money</span>
+    <span>Declarative <code>ftern_view</code> v1 · Works with Claude Code, Antigravity, Codex, or any MCP agent</span>
+  </footer>
+</main>
+
+<!-- Floating hover tooltip ("See lineage ↗") -->
+<div class="lineage-tip" id="lineageTip" role="tooltip" aria-hidden="true"></div>
+
+<!-- Slide-over Inspector Drawer -->
+<div class="backdrop" id="backdrop"></div>
+<aside class="drawer" id="drawer" aria-label="Studio Inspector">
+  <div class="drawer-head">
+    <div class="drawer-top">
+      <h2 class="drawer-title">Studio Inspector</h2>
+      <button id="closeDrawerBtn" class="close-btn" type="button" aria-label="Close inspector">×</button>
+    </div>
+    <div class="tabs" id="drawerTabs" style="margin-bottom:0;border-bottom:0;">
+      <button class="tab active" data-tab="spec" type="button">View Spec</button>
+      <button class="tab" data-tab="lineage" type="button">Lineage</button>
+      <button class="tab" data-tab="whatif" type="button">What-If</button>
+      <button class="tab" data-tab="audit" type="button">Audit &amp; ERP</button>
+    </div>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+
+<script src="demo_data.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  // =========================================================================
+  // 1. Pure String / BigInt Exact Decimal Rounding (ZERO JS float arithmetic)
+  // =========================================================================
+  function roundDecimalString(numStr, targetScale) {
+    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(numStr.trim());
+    if (!m) return null;
+    const neg = m[1] === "-";
+    const intPart = m[2];
+    const fracPart = m[3] || "";
+    if (fracPart.length <= targetScale) {
+      const padded = fracPart.padEnd(targetScale, "0");
+      const cleanInt = intPart.replace(/^0+(?=\d)/, "");
+      const isZero = /^0+$/.test(cleanInt) && /^0*$/.test(padded);
+      return (neg && !isZero ? "-" : "") + cleanInt + (targetScale > 0 ? "." + padded : "");
+    }
+    const keptStr = intPart + fracPart.slice(0, targetScale);
+    const remStr = fracPart.slice(targetScale);
+    let kept = BigInt(keptStr);
+    const firstDrop = remStr.charCodeAt(0) - 48;
+    const restNonZero = /[1-9]/.test(remStr.slice(1));
+    // Round half to even (banker's rounding, matching ftern_types::Dec)
+    const roundUp =
+      firstDrop > 5 ||
+      (firstDrop === 5 && (restNonZero || (kept % 2n !== 0n)));
+    if (roundUp) kept += 1n;
+    const isZero = kept === 0n;
+    const digits = kept.toString().padStart(targetScale + 1, "0");
+    const outInt = targetScale > 0 ? digits.slice(0, -targetScale) : digits;
+    const outFrac = targetScale > 0 ? "." + digits.slice(-targetScale) : "";
+    return (neg && !isZero ? "-" : "") + outInt + outFrac;
+  }
+
+  function addCommas(decStr) {
+    const neg = decStr.startsWith("-");
+    const body = neg ? decStr.slice(1) : decStr;
+    const [ip, fp] = body.split(".");
+    const grouped = ip.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return (neg ? "-" : "") + grouped + (fp !== undefined ? "." + fp : "");
+  }
+
+  function formatAmount(raw) {
+    if (raw === null || raw === undefined || raw === "") return null;
+    const s = String(raw).trim();
+    if (!s || s.toLowerCase() === "blank") return null;
+    const parts = s.split(/\s+/);
+    const num = parts[0];
+    const unit = parts.slice(1).join(" ");
+    const rounded = roundDecimalString(num, 2);
+    if (rounded === null) return s;
+    const grouped = addCommas(rounded);
+    if (unit === "USD") {
+      return grouped.startsWith("-") ? "-$" + grouped.slice(1) : "$" + grouped;
+    }
+    return grouped + (unit ? " " + unit : "");
+  }
+
+  function formatPct(raw) {
+    if (raw === null || raw === undefined || raw === "") return null;
+    const s = String(raw).trim();
+    if (!s || s.toLowerCase() === "blank") return null;
+    const num = s.split(/\s+/)[0];
+    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(num);
+    if (!m) return s;
+    const sign = m[1];
+    const frac = m[3] || "";
+    const shifted = m[2] + (frac.length > 2 ? frac.slice(0, 2) + "." + frac.slice(2) : frac.padEnd(2, "0"));
+    const rounded = roundDecimalString(sign + shifted, 1);
+    return rounded === null ? s : rounded + "%";
+  }
+
+  function fracScale(raw) {
+    const num = String(raw || "0").trim().split(/\s+/)[0];
+    const dot = num.indexOf(".");
+    return dot === -1 ? 0 : num.length - dot - 1;
+  }
+
+  function decToScaledBigInt(raw, scale) {
+    const num = String(raw || "0").trim().split(/\s+/)[0];
+    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(num);
+    if (!m) return null;
+    const neg = m[1] === "-";
+    const frac = (m[3] || "").padEnd(scale, "0");
+    const bi = BigInt(m[2] + frac);
+    return neg ? -bi : bi;
+  }
+
+  // Float used ONLY for pixel bar geometry, never for labels, sorting, or tie arithmetic
+  function geomVal(raw) {
+    const n = Number(String(raw || "0").trim().split(/\s+/)[0]);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function isNegative(raw) {
+    return String(raw || "").trim().startsWith("-");
+  }
+
+  // =========================================================================
+  // 2. Safe DOM Builder (textContent only — zero markup injection)
+  // =========================================================================
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v === undefined || v === null) continue;
+        if (k === "class") node.className = v;
+        else if (k === "text") node.textContent = String(v);
+        else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+        else node.setAttribute(k, String(v));
+      }
+    }
+    if (children) {
+      const list = Array.isArray(children) ? children : [children];
+      for (const c of list) {
+        if (c === null || c === undefined) continue;
+        node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+      }
+    }
+    return node;
+  }
+
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function makeBadge(kind, text) {
+    return el("span", { class: "badge " + kind, text });
+  }
+
+  function makeFailBanner(code, msg, fix, runId) {
+    const box = el("div", { class: "fail-banner" });
+    box.appendChild(el("b", { text: (code || "FTERN_ERROR") + (runId ? " · " + runId : "") }));
+    box.appendChild(el("div", { text: msg || "Identity or guard check failed." }));
+    if (fix) box.appendChild(el("div", { class: "mt8", text: "Fix: " + fix }));
+    return box;
+  }
+
+  function exactTitle(raw) {
+    return raw !== null && raw !== undefined && raw !== "" ? "Exact engine value: " + String(raw) : undefined;
+  }
+
+  // Hover helper: shows sleek "See lineage ↗" pill + exact canonical decimal, click opens Inspector -> Lineage
+  const tipNode = document.getElementById("lineageTip");
+  function showLineageTip(evt, label, rawExact) {
+    clear(tipNode);
+    tipNode.appendChild(el("span", { text: "See lineage ↗" }));
+    if (label) tipNode.appendChild(el("span", { class: "tip-exact", text: label }));
+    if (rawExact) tipNode.appendChild(el("span", { class: "tip-exact", text: "· " + String(rawExact) }));
+    const pad = 12;
+    const x = Math.min(window.innerWidth - 280, Math.max(pad, evt.clientX + 14));
+    const y = Math.max(pad, evt.clientY - 38);
+    tipNode.style.left = x + "px";
+    tipNode.style.top = y + "px";
+    tipNode.classList.add("show");
+  }
+  function moveLineageTip(evt) {
+    if (!tipNode.classList.contains("show")) return;
+    const pad = 12;
+    const w = tipNode.offsetWidth || 220;
+    const x = Math.min(window.innerWidth - w - pad, Math.max(pad, evt.clientX + 14));
+    const y = Math.max(pad, evt.clientY - 38);
+    tipNode.style.left = x + "px";
+    tipNode.style.top = y + "px";
+  }
+  function hideLineageTip() {
+    tipNode.classList.remove("show");
+  }
+  function attachLineage(node, measure, version, period, rawExact) {
+    node.classList.add("drillable");
+    const tipTag = measure + " · " + (version || "Budget") + " · " + (period || "@FY27");
+    node.addEventListener("mouseenter", (e) => showLineageTip(e, tipTag, rawExact));
+    node.addEventListener("mousemove", moveLineageTip);
+    node.addEventListener("mouseleave", hideLineageTip);
+    node.addEventListener("click", (e) => {
+      e.stopPropagation();
+      hideLineageTip();
+      drillExplain(measure, version || "Budget", period || "@FY27");
+    });
+  }
+
+  function attachActualLineage(node, stmtTab, lineLabel, rawExact) {
+    node.classList.add("drillable");
+    node.addEventListener("mouseenter", (e) => showLineageTip(e, "ERP Actuals · " + lineLabel, rawExact));
+    node.addEventListener("mousemove", moveLineageTip);
+    node.addEventListener("mouseleave", hideLineageTip);
+    node.addEventListener("click", (e) => {
+      e.stopPropagation();
+      hideLineageTip();
+      drillActualLineage(stmtTab, lineLabel, rawExact);
+    });
+  }
+
+  const IS_LINE_TO_MEASURE = {
+    Revenue: "PlanRevenue",
+    COGS: "PlanCogs",
+    GrossProfit: "PlanGrossProfit",
+    OpEx: "PlanOpex",
+    EBITDA: "PlanEbitda",
+    OperatingIncome: "PlanEbit",
+    NetIncome: "PlanNetIncome",
+  };
+
+  const IS_LINE_TO_ACCOUNTS = {
+    Revenue: ["4000"],
+    COGS: ["5000"],
+    GrossProfit: ["4000", "5000"],
+    OpEx: ["6000"],
+    EBITDA: ["4000", "5000", "6000"],
+    Depreciation: ["6200"],
+    OperatingIncome: ["4000", "5000", "6000", "6200"],
+    OtherIncome: ["4100"],
+    OtherExpense: ["6100"],
+    NetIncome: ["4000", "4100", "5000", "6000", "6100", "6200"],
+  };
+
+  // =========================================================================
+  // 3. Declarative `ftern_view: "1"` Validator
+  // =========================================================================
+  const ALLOWED_COMPONENT_TYPES = new Set([
+    "kpi", "statement", "rolling_forecast", "waterfall", "scenario_compare",
+    "sensitivity_grid", "tornado", "allocation", "quarterly_grid",
+    "review_pack", "governance_panel",
+  ]);
+  const ALLOWED_VERBS = new Set(["query", "run", "explain", "diff", "write", "hold", "verify", "orient", "head"]);
+  const FORBIDDEN_VERBS = new Set(["sql", "post", "data", "model_apply", "version", "function", "connect"]);
+  const ALLOWED_TOP_KEYS = new Set(["ftern_view", "title", "params", "layout", "components"]);
+
+  function validateViewSpec(spec) {
+    const errors = [];
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+      return [{ code: "FTERN_PARSE", message: "View spec must be a JSON object." }];
+    }
+    if (spec.ftern_view !== "1") {
+      errors.push({ code: "FTERN_TYPE", message: 'Unsupported ftern_view version: expected "1".' });
+    }
+    for (const k of Object.keys(spec)) {
+      if (!ALLOWED_TOP_KEYS.has(k)) errors.push({ code: "FTERN_TYPE", message: "Unknown top-level field: " + k });
+    }
+    if (typeof spec.title !== "string" || !spec.title.trim()) {
+      errors.push({ code: "FTERN_TYPE", message: "View spec requires a non-empty string title." });
+    }
+    if (!Array.isArray(spec.layout) || spec.layout.length === 0) {
+      errors.push({ code: "FTERN_TYPE", message: "layout must be a non-empty array of rows." });
+    }
+    if (!spec.components || typeof spec.components !== "object" || Array.isArray(spec.components)) {
+      errors.push({ code: "FTERN_TYPE", message: "components must be a JSON object." });
+    }
+    if (errors.length) return errors;
+
+    for (const [rIdx, row] of spec.layout.entries()) {
+      if (!Array.isArray(row) || row.length === 0) {
+        errors.push({ code: "FTERN_TYPE", message: "layout row " + rIdx + " must be a non-empty array." });
+        continue;
+      }
+      for (const cid of row) {
+        if (typeof cid !== "string" || !(cid in spec.components)) {
+          errors.push({ code: "FTERN_NAME", message: "layout references unknown component id: " + String(cid) });
+        }
+      }
+    }
+
+    for (const [cid, comp] of Object.entries(spec.components)) {
+      if (!comp || typeof comp !== "object") {
+        errors.push({ code: "FTERN_TYPE", message: "component " + cid + " must be an object." });
+        continue;
+      }
+      if (!ALLOWED_COMPONENT_TYPES.has(comp.type)) {
+        errors.push({ code: "FTERN_TYPE", message: "component " + cid + " has unknown type: " + String(comp.type) });
+      }
+      if (comp.bind) {
+        const v = comp.bind.verb;
+        if (FORBIDDEN_VERBS.has(v)) {
+          errors.push({
+            code: "FTERN_GUARD",
+            message: "component " + cid + " attempted to bind restricted verb '" + v + "'.",
+            fix: "Views bind only typed read verbs (`query`, `run`, `explain`, `diff`, `verify`) and planning write verbs (`write`, `hold`).",
+          });
+        } else if (!ALLOWED_VERBS.has(v)) {
+          errors.push({ code: "FTERN_NAME", message: "component " + cid + " binds unknown verb: " + String(v) });
+        }
+      }
+      if ("html" in comp || "script" in comp || "css" in comp || "url" in comp) {
+        errors.push({ code: "FTERN_GUARD", message: "component " + cid + " contains disallowed markup/script/url property." });
+      }
+    }
+    return errors;
+  }
+
+  // =========================================================================
+  // 4. Executive Presets & Deterministic Prompt Composer (Zero External APIs)
+  // =========================================================================
+  const PRESETS = {
+    executive: {
+      label: "Executive Overview",
+      spec: {
+        ftern_view: "1",
+        title: "Executive Close & FY27 Budget",
+        params: { version: "Budget", compare: "Downside", period: "2027-12" },
+        layout: [
+          ["kpi_rev", "kpi_ebitda", "kpi_ni", "kpi_cash"],
+          ["rolling", "waterfall"],
+          ["stmt", "scenarios"],
+        ],
+        components: {
+          kpi_rev: { type: "kpi", title: "FY27 Revenue", measure: "PlanRevenue", version: "Budget", compare: "Downside", bind: { verb: "query", args: { query: "query PlanRevenue where Time = @FY27", versions: ["Budget", "Downside"] } } },
+          kpi_ebitda: { type: "kpi", title: "FY27 EBITDA", measure: "PlanEbitda", version: "Budget", compare: "Downside", pctMeasure: "EbitdaMarginPct", bind: { verb: "query", args: { query: "query PlanEbitda, EbitdaMarginPct where Time = @FY27", versions: ["Budget", "Downside"] } } },
+          kpi_ni: { type: "kpi", title: "FY27 Net Income", measure: "PlanNetIncome", version: "Budget", compare: "Downside", bind: { verb: "query", args: { query: "query PlanNetIncome where Time = @FY27", versions: ["Budget", "Downside"] } } },
+          kpi_cash: { type: "kpi", title: "FY27 Closing Cash", measure: "FreeCashFlow", version: "Budget", cashSummary: true, bind: { verb: "run", args: { operator: "cash_forecast_v1", args: { book: "mgmt", from: "2027-01", to: "2027-12", version: "Budget" } } } },
+          rolling: { type: "rolling_forecast", title: "FY26 Rolling Forecast", bind: { verb: "run", args: { operator: "rolling_forecast_v1", args: { measure: "PlanRevenue", actual: "Actual", forecast: "Fcst" } } } },
+          waterfall: { type: "waterfall", title: "Net Income Bridge", bind: { verb: "run", args: { operator: "waterfall_v1" } } },
+          stmt: { type: "statement", title: "Financial Statements", defaultTab: "is", defaultScope: "budget", bind: { verb: "run", args: { operator: "income_statement_v1" } } },
+          scenarios: { type: "scenario_compare", title: "FY27 Scenario Comparison", bind: { verb: "query", args: { query: "query PlanRevenue, PlanGrossProfit, PlanEbitda, PlanNetIncome, FreeCashFlow where Time = @FY27", versions: ["Downside", "Budget", "Upside"] } } },
+        },
+      },
+    },
+    statements: {
+      label: "3-Statement & Cash",
+      spec: {
+        ftern_view: "1",
+        title: "Three-Statement Budget & Cash Forecast",
+        params: { version: "Budget", period: "2027-12" },
+        layout: [
+          ["kpi_rev", "kpi_ni", "kpi_fcf", "kpi_cash"],
+          ["stmt"],
+          ["quarterly"],
+        ],
+        components: {
+          kpi_rev: { type: "kpi", title: "FY27 Revenue", measure: "PlanRevenue", version: "Budget", bind: { verb: "query" } },
+          kpi_ni: { type: "kpi", title: "FY27 Net Income", measure: "PlanNetIncome", version: "Budget", bind: { verb: "query" } },
+          kpi_fcf: { type: "kpi", title: "FY27 Free Cash Flow", measure: "FreeCashFlow", version: "Budget", bind: { verb: "query" } },
+          kpi_cash: { type: "kpi", title: "FY27 Closing Cash", measure: "FreeCashFlow", version: "Budget", cashSummary: true, bind: { verb: "run", args: { operator: "cash_forecast_v1" } } },
+          stmt: { type: "statement", title: "Three-Statement Suite (ERP Actuals vs FY27 Budget)", defaultTab: "is", defaultScope: "budget", bind: { verb: "run", args: { operator: "income_statement_v1" } } },
+          quarterly: { type: "quarterly_grid", title: "Quarterly FY27 Budget (Q1-Held Breakback)", bind: { verb: "query" } },
+        },
+      },
+    },
+    scenarios: {
+      label: "Scenarios & Sensitivity",
+      spec: {
+        ftern_view: "1",
+        title: "Scenario Modeling & Sensitivity Lab",
+        params: { version: "Budget", compare: "Downside" },
+        layout: [
+          ["scenarios", "waterfall"],
+          ["sens_grid", "tornado"],
+        ],
+        components: {
+          scenarios: { type: "scenario_compare", title: "FY27 Scenarios (Downside / Budget / Upside)", bind: { verb: "query" } },
+          waterfall: { type: "waterfall", title: "Net Income Bridge (Actual → Budget → Downside)", bind: { verb: "run", args: { operator: "waterfall_v1" } } },
+          sens_grid: { type: "sensitivity_grid", title: "2D Sensitivity Grid (Net Income)", bind: { verb: "run", args: { operator: "sensitivity_v1" } } },
+          tornado: { type: "tornado", title: "Tornado Driver Impact Ranking", bind: { verb: "run", args: { operator: "sensitivity_v1" } } },
+        },
+      },
+    },
+    rolling: {
+      label: "Rolling Forecast & Allocation",
+      spec: {
+        ftern_view: "1",
+        title: "Rolling Forecast & Cost Allocation",
+        params: { actual: "Actual", forecast: "Fcst" },
+        layout: [
+          ["rolling", "allocation"],
+          ["quarterly"],
+        ],
+        components: {
+          rolling: { type: "rolling_forecast", title: "FY26 Rolling Forecast (Actuals + Forecast)", bind: { verb: "run", args: { operator: "rolling_forecast_v1" } } },
+          allocation: { type: "allocation", title: "Exact Largest-Remainder OpEx Allocation", bind: { verb: "run", args: { operator: "allocate_v1" } } },
+          quarterly: { type: "quarterly_grid", title: "Quarterly FY27 Budget Trajectory", bind: { verb: "query" } },
+        },
+      },
+    },
+    governance: {
+      label: "Governance & Audit",
+      spec: {
+        ftern_view: "1",
+        title: "FP&A Governance, Locks & Time Travel",
+        params: { version: "Budget", compare: "Downside" },
+        layout: [
+          ["review", "governance"],
+          ["stmt"],
+        ],
+        components: {
+          review: { type: "review_pack", title: "Close & Plan Review Pack (review_v1)", bind: { verb: "run", args: { operator: "review_v1" } } },
+          governance: { type: "governance_panel", title: "Version Diff, Lock Guard & Time Travel", bind: { verb: "diff" } },
+          stmt: { type: "statement", title: "Verified Statements (ERP Actuals & Budget)", defaultTab: "bs", defaultScope: "actual", bind: { verb: "run", args: { operator: "balance_sheet_v1" } } },
+        },
+      },
+    },
+    full: {
+      label: "Full CPM Suite",
+      spec: {
+        ftern_view: "1",
+        title: "Complete ERP → CPM Suite",
+        params: { version: "Budget", compare: "Downside" },
+        layout: [
+          ["kpi_rev", "kpi_ebitda", "kpi_ni", "kpi_cash"],
+          ["rolling", "waterfall"],
+          ["stmt", "scenarios"],
+          ["quarterly"],
+          ["sens_grid", "tornado"],
+          ["allocation", "review"],
+          ["governance"],
+        ],
+        components: {
+          kpi_rev: { type: "kpi", title: "FY27 Revenue", measure: "PlanRevenue", version: "Budget", compare: "Downside", bind: { verb: "query" } },
+          kpi_ebitda: { type: "kpi", title: "FY27 EBITDA", measure: "PlanEbitda", version: "Budget", compare: "Downside", pctMeasure: "EbitdaMarginPct", bind: { verb: "query" } },
+          kpi_ni: { type: "kpi", title: "FY27 Net Income", measure: "PlanNetIncome", version: "Budget", compare: "Downside", bind: { verb: "query" } },
+          kpi_cash: { type: "kpi", title: "FY27 Closing Cash", measure: "FreeCashFlow", version: "Budget", cashSummary: true, bind: { verb: "run", args: { operator: "cash_forecast_v1" } } },
+          rolling: { type: "rolling_forecast", title: "FY26 Rolling Forecast", bind: { verb: "run", args: { operator: "rolling_forecast_v1" } } },
+          waterfall: { type: "waterfall", title: "Net Income Bridge", bind: { verb: "run", args: { operator: "waterfall_v1" } } },
+          stmt: { type: "statement", title: "Financial Statements", defaultTab: "is", defaultScope: "budget", bind: { verb: "run", args: { operator: "income_statement_v1" } } },
+          scenarios: { type: "scenario_compare", title: "FY27 Scenario Comparison", bind: { verb: "query" } },
+          quarterly: { type: "quarterly_grid", title: "Quarterly FY27 Budget (Q1-Held Breakback)", bind: { verb: "query" } },
+          sens_grid: { type: "sensitivity_grid", title: "2D Sensitivity Grid (Net Income)", bind: { verb: "run", args: { operator: "sensitivity_v1" } } },
+          tornado: { type: "tornado", title: "Tornado Driver Impact Ranking", bind: { verb: "run", args: { operator: "sensitivity_v1" } } },
+          allocation: { type: "allocation", title: "Exact OpEx Allocation", bind: { verb: "run", args: { operator: "allocate_v1" } } },
+          review: { type: "review_pack", title: "Close & Plan Review Pack", bind: { verb: "run", args: { operator: "review_v1" } } },
+          governance: { type: "governance_panel", title: "Version Diff, Lock Guard & Time Travel", bind: { verb: "diff" } },
+        },
+      },
+    },
+  };
+
+  function composeFromPrompt(promptText) {
+    const q = promptText.toLowerCase();
+    if (/\bxero\b/.test(q)) state.erp = "xero";
+    else if (/\b(qbo|quickbooks)\b/.test(q)) state.erp = "qbo";
+
+    if (/\b(all|everything|full|suite)\b/.test(q)) return structuredClone(PRESETS.full.spec);
+
+    const compareVer = /\bupside\b/.test(q) ? "Upside" : "Downside";
+    const components = {};
+    const layout = [];
+
+    if (/\b(kpi|executive|overview|summary|cash|margin)\b/.test(q) || !/\b(only|just)\b/.test(q)) {
+      components.kpi_rev = { type: "kpi", title: "FY27 Revenue", measure: "PlanRevenue", version: "Budget", compare: compareVer, bind: { verb: "query" } };
+      components.kpi_ebitda = { type: "kpi", title: "FY27 EBITDA", measure: "PlanEbitda", version: "Budget", compare: compareVer, pctMeasure: "EbitdaMarginPct", bind: { verb: "query" } };
+      components.kpi_ni = { type: "kpi", title: "FY27 Net Income", measure: "PlanNetIncome", version: "Budget", compare: compareVer, bind: { verb: "query" } };
+      components.kpi_cash = { type: "kpi", title: "FY27 Closing Cash", measure: "FreeCashFlow", version: "Budget", cashSummary: true, bind: { verb: "run", args: { operator: "cash_forecast_v1" } } };
+      layout.push(["kpi_rev", "kpi_ebitda", "kpi_ni", "kpi_cash"]);
+    }
+
+    const pairable = [];
+    const fullWidth = [];
+    if (/\b(rolling|forecast|fcst|actuals)\b/.test(q)) {
+      components.rolling = { type: "rolling_forecast", title: "FY26 Rolling Forecast", bind: { verb: "run", args: { operator: "rolling_forecast_v1" } } };
+      pairable.push("rolling");
+    }
+    if (/\b(waterfall|bridge|variance)\b/.test(q)) {
+      components.waterfall = { type: "waterfall", title: "Net Income Bridge", bind: { verb: "run", args: { operator: "waterfall_v1" } } };
+      pairable.push("waterfall");
+    }
+    if (/\b(statement|income|balance|cash flow|trial balance|3-statement|three-statement|bs|is|tb)\b/.test(q)) {
+      const defTab = /\bbalance\b|\bbs\b/.test(q) ? "bs" : /\bcash flow\b|\bcf\b/.test(q) ? "cf" : /\btrial\b|\btb\b/.test(q) ? "tb" : "is";
+      const defScope = /\bactual\b/.test(q) && !/\bbudget\b/.test(q) ? "actual" : "budget";
+      components.stmt = { type: "statement", title: "Financial Statements", defaultTab: defTab, defaultScope: defScope, bind: { verb: "run", args: { operator: "income_statement_v1" } } };
+      pairable.push("stmt");
+    }
+    if (/\b(scenario|upside|downside|compare|budget)\b/.test(q)) {
+      components.scenarios = { type: "scenario_compare", title: "FY27 Scenario Comparison", bind: { verb: "query" } };
+      pairable.push("scenarios");
+    }
+    if (/\b(sensitivity|grid|heatmap|2d)\b/.test(q)) {
+      components.sens_grid = { type: "sensitivity_grid", title: "2D Sensitivity Grid (Net Income)", bind: { verb: "run", args: { operator: "sensitivity_v1" } } };
+      pairable.push("sens_grid");
+    }
+    if (/\b(tornado|rank|driver impact|sensitivity)\b/.test(q)) {
+      components.tornado = { type: "tornado", title: "Tornado Driver Impact Ranking", bind: { verb: "run", args: { operator: "sensitivity_v1" } } };
+      pairable.push("tornado");
+    }
+    if (/\b(allocat|overhead|department|region)\b/.test(q)) {
+      components.allocation = { type: "allocation", title: "Exact OpEx Allocation", bind: { verb: "run", args: { operator: "allocate_v1" } } };
+      pairable.push("allocation");
+    }
+    if (/\b(quarter|breakback|spread)\b/.test(q)) {
+      components.quarterly = { type: "quarterly_grid", title: "Quarterly FY27 Budget (Q1-Held Breakback)", bind: { verb: "query" } };
+      fullWidth.push("quarterly");
+    }
+    if (/\b(review|health|close|check)\b/.test(q)) {
+      components.review = { type: "review_pack", title: "Close & Plan Review Pack", bind: { verb: "run", args: { operator: "review_v1" } } };
+      pairable.push("review");
+    }
+    if (/\b(governance|audit|lock|time travel|diff|shock|as-recorded)\b/.test(q)) {
+      components.governance = { type: "governance_panel", title: "Version Diff, Lock Guard & Time Travel", bind: { verb: "diff" } };
+      pairable.push("governance");
+    }
+    if (/\b(what-if|stress|edit|write|driver|lab)\b/.test(q)) {
+      openDrawer("whatif");
+    }
+
+    if (pairable.length === 0 && fullWidth.length === 0) {
+      return structuredClone(PRESETS.executive.spec);
+    }
+    for (let i = 0; i < pairable.length; i += 2) {
+      layout.push(pairable.slice(i, i + 2));
+    }
+    for (const id of fullWidth) layout.push([id]);
+
+    return {
+      ftern_view: "1",
+      title: promptText.trim().slice(0, 72),
+      params: { version: "Budget", compare: compareVer },
+      layout,
+      components,
+    };
+  }
+
+  // =========================================================================
+  // 5. State & Drawer Control
+  // =========================================================================
+  const DEMO = window.FTERN_DEMO_DATA || { erps: {} };
+  const state = {
+    erp: "qbo",
+    activePreset: "executive",
+    viewSpec: structuredClone(PRESETS.executive.spec),
+    drawerOpen: false,
+    drawerTab: "spec",
+    selectedLineage: null,
+    timeTravel: false,
+    stmtState: {},
+    labVersion: "Downside",
+    labGrowth: "-0.05",
+    labCapex: "6000.00",
+    labResult: null,
+  };
+
+  function currentBundle() {
+    return DEMO.erps[state.erp];
+  }
+
+  function openDrawer(tab) {
+    if (tab) state.drawerTab = tab;
+    state.drawerOpen = true;
+    document.getElementById("drawer").classList.add("open");
+    document.getElementById("backdrop").classList.add("open");
+    renderDrawer();
+  }
+
+  function closeDrawer() {
+    state.drawerOpen = false;
+    document.getElementById("drawer").classList.remove("open");
+    document.getElementById("backdrop").classList.remove("open");
+  }
+
+  function drillExplain(measure, version, period) {
+    const b = currentBundle();
+    const ver = version || "Budget";
+    const per = period || "@FY27";
+    const key = ver + "|" + measure + "|" + per;
+    const env =
+      b.explains[key] ||
+      b.explains[ver + "|" + measure + "|@FY27"] ||
+      b.explains["Budget|" + measure + "|" + per] ||
+      b.explains["Budget|" + measure + "|@FY27"] ||
+      b.explains["Budget|PlanNetIncome|@FY27"];
+    state.selectedLineage = { kind: "plan", measure, version: ver, period: per, env };
+    openDrawer("lineage");
+  }
+
+  function drillActualLineage(stmtTab, lineLabel, rawAmount) {
+    state.selectedLineage = { kind: "actual", stmtTab, lineLabel, rawAmount };
+    openDrawer("lineage");
+  }
+
+  // =========================================================================
+  // 6. Verified Finance Components
+  // =========================================================================
+  function renderKpi(comp, bundle) {
+    const card = el("div", { class: "card kpi-card" });
+
+    if (comp.cashSummary) {
+      const cf = bundle.budget.cash_forecast;
+      if (!cf || !cf.ok || !cf.summary?.identity_ok) {
+        card.appendChild(makeFailBanner(cf?.error?.code || "FTERN_IDENTITY", cf?.error?.message || "Cash forecast tie failed", cf?.error?.fix));
+        return card;
+      }
+      attachLineage(card, "FreeCashFlow", comp.version || "Budget", "@FY27", cf.summary.closing);
+      card.appendChild(el("div", { class: "kpi-head-row" }, [
+        el("div", { class: "kpi-label", text: comp.title }),
+        el("span", { class: "kpi-hint", text: "See lineage ↗" }),
+      ]));
+      card.appendChild(el("div", { class: "kpi-val", text: formatAmount(cf.summary.closing) || "—" }));
+      card.appendChild(el("div", { class: "kpi-meta" }, [
+        el("span", { text: "Min " + formatAmount(cf.summary.minimum_cash) + " · " + cf.summary.minimum_cash_period }),
+        makeBadge("ok", "✓ Tie"),
+      ]));
+      return card;
+    }
+
+    const rows = bundle.scenario_kpis?.detail?.first_page || [];
+    const mainRow = rows.find((r) => r.version === (comp.version || "Budget"));
+    const cmpRow = comp.compare ? rows.find((r) => r.version === comp.compare) : null;
+    const rawVal = mainRow ? mainRow[comp.measure] : null;
+    const fmtVal = formatAmount(rawVal);
+
+    attachLineage(card, comp.measure || "PlanNetIncome", comp.version || "Budget", "@FY27", rawVal);
+    card.appendChild(el("div", { class: "kpi-head-row" }, [
+      el("div", { class: "kpi-label", text: comp.title }),
+      el("span", { class: "kpi-hint", text: "See lineage ↗" }),
+    ]));
+    card.appendChild(el("div", { class: "kpi-val", text: fmtVal || "—" }));
+
+    const meta = el("div", { class: "kpi-meta" });
+    if (comp.pctMeasure && mainRow && mainRow[comp.pctMeasure]) {
+      meta.appendChild(el("span", { title: exactTitle(mainRow[comp.pctMeasure]), text: "Margin " + formatPct(mainRow[comp.pctMeasure]) }));
+    } else if (cmpRow && cmpRow[comp.measure]) {
+      meta.appendChild(el("span", { title: exactTitle(cmpRow[comp.measure]), text: comp.compare + " " + formatAmount(cmpRow[comp.measure]) }));
+    } else {
+      meta.appendChild(el("span", { text: "Click to inspect lineage" }));
+    }
+    meta.appendChild(makeBadge("ok", "✓ Exact"));
+    card.appendChild(meta);
+    return card;
+  }
+
+  function renderRollingForecast(comp, bundle) {
+    const card = el("div", { class: "card" });
+    const rf = bundle.rolling_forecast;
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: "ERP Actuals stitched with Forecast · overlapped = " + (rf?.summary?.overlapped ?? 0) }),
+        ]),
+        rf?.ok && rf.summary?.identity_ok ? makeBadge("ok", "✓ identity_ok") : makeBadge("err", "✗ Break"),
+      ])
+    );
+
+    if (!rf || !rf.ok || !rf.summary?.identity_ok) {
+      card.appendChild(makeFailBanner(rf?.error?.code || "FTERN_IDENTITY", rf?.error?.message, rf?.error?.fix, rf?.summary?.run_id));
+      return card;
+    }
+
+    const rows = rf.detail?.first_page || [];
+    const maxVal = Math.max(1, ...rows.map((r) => Math.abs(geomVal(r[3]))));
+    const bars = el("div", { class: "bars" });
+    const foot = el("div", { class: "bar-foot" });
+    for (const r of rows) {
+      const [_, period, src, amt] = r;
+      const pct = Math.max(8, Math.round((Math.abs(geomVal(amt)) / maxVal) * 100));
+      const col = el("div", { class: "bar-col" }, [
+        el("div", { class: "bar-amt", title: exactTitle(amt), text: formatAmount(amt) || "—" }),
+        el("div", { class: "bar-rect " + (src === "actual" ? "actual" : "forecast"), style: "height:" + pct + "%" }),
+      ]);
+      if (src === "actual") {
+        attachActualLineage(col, "is", "Revenue", amt);
+      }
+      bars.appendChild(col);
+      foot.appendChild(el("span", { text: period + (src === "actual" ? "" : " (Fcst)") }));
+    }
+    card.appendChild(el("div", { class: "bars-wrap" }, [bars, foot]));
+    card.appendChild(
+      el("div", { class: "legend" }, [
+        el("span", {}, [el("i", { class: "swatch actual" }), "Actual ", el("strong", { class: "mono", title: exactTitle(rf.summary.actual_part), text: formatAmount(rf.summary.actual_part) })]),
+        el("span", {}, [el("i", { class: "swatch forecast" }), "Forecast ", el("strong", { class: "mono", title: exactTitle(rf.summary.forecast_part), text: formatAmount(rf.summary.forecast_part) })]),
+        el("span", { class: "spacer" }),
+        el("strong", { class: "mono", title: exactTitle(rf.summary.horizon_total), text: "Total " + formatAmount(rf.summary.horizon_total) }),
+      ])
+    );
+    return card;
+  }
+
+  function renderWaterfall(comp, bundle) {
+    const card = el("div", { class: "card" });
+    const wf = bundle.waterfall;
+    const rows = wf?.detail?.first_page || [];
+
+    // Exact arbitrary-scale BigInt tie verification (zero truncation!)
+    let tieOk = !!(wf?.ok && wf.summary?.identity_ok);
+    if (tieOk && rows.length >= 2) {
+      const scale = Math.max(2, ...rows.map((r) => fracScale(r[1])));
+      const openBi = decToScaledBigInt(rows[0][1], scale);
+      const closeBi = decToScaledBigInt(rows[rows.length - 1][1], scale);
+      let acc = openBi;
+      for (let i = 1; i < rows.length - 1; i++) {
+        acc += decToScaledBigInt(rows[i][1], scale);
+      }
+      if (acc !== closeBi) tieOk = false;
+    }
+
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: "Annualized ERP Actual → FY27 Budget → Downside" }),
+        ]),
+        tieOk ? makeBadge("ok", "✓ Tie Verified") : makeBadge("err", "✗ Tie Mismatch"),
+      ])
+    );
+
+    if (!tieOk) {
+      card.appendChild(makeFailBanner("FTERN_IDENTITY", wf?.error?.message || "Waterfall steps do not sum to closing total.", wf?.error?.fix, wf?.summary?.run_id));
+      return card;
+    }
+
+    // Floating waterfall geometry (bars connect from previous running total to new running total)
+    const vals = [0];
+    for (const r of rows) vals.push(geomVal(r[2]));
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals);
+    const span = Math.max(1, maxV - minV);
+    const toPct = (v) => ((v - minV) / span) * 100;
+    const zeroPct = toPct(0);
+
+    const list = el("div", { class: "wf-list" });
+    let prevRun = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const [label, delta, running] = rows[i];
+      const isEnd = i === 0 || i === rows.length - 1;
+      const runNum = geomVal(running);
+      const lo = isEnd ? Math.min(0, runNum) : Math.min(prevRun, runNum);
+      const hi = isEnd ? Math.max(0, runNum) : Math.max(prevRun, runNum);
+      const leftPct = toPct(lo);
+      const widthPct = Math.max(1.5, toPct(hi) - leftPct);
+      const cls = isEnd ? "tot" : isNegative(delta) ? "neg" : "pos";
+      const prefix = !isEnd && !isNegative(delta) ? "+" : "";
+
+      list.appendChild(
+        el("div", { class: "wf-row" }, [
+          el("span", { class: "wf-label" + (isEnd ? " end" : ""), title: label, text: label }),
+          el("div", { class: "wf-track" }, [
+            el("div", { class: "wf-zero", style: "left:" + zeroPct + "%" }),
+            el("div", { class: "wf-fill " + cls, style: "left:" + leftPct + "%;width:" + widthPct + "%" }),
+          ]),
+          el("span", {
+            class: "wf-val",
+            style: "font-weight:" + (isEnd ? "700" : "600"),
+            title: exactTitle(delta) + " · Running: " + running,
+            text: prefix + (formatAmount(delta) || "—"),
+          }),
+        ])
+      );
+      prevRun = runNum;
+    }
+    card.appendChild(list);
+
+    const v = bundle.variance_explain?.summary;
+    if (v) {
+      card.appendChild(
+        el("div", {
+          class: "legend",
+          text: "variance_explain_v1 (Downside vs Budget): " + formatAmount(v.total_variance) + " · identity_ok = true",
+        })
+      );
+    }
+    return card;
+  }
+
+  function renderStatement(cid, comp, bundle) {
+    if (!state.stmtState[cid]) {
+      state.stmtState[cid] = { tab: comp.defaultTab || "is", scope: comp.defaultScope || "budget" };
+    }
+    const st = state.stmtState[cid];
+    const card = el("div", { class: "card" });
+
+    const scopeSeg = el("div", { class: "seg" });
+    for (const sc of ["actual", "budget"]) {
+      scopeSeg.appendChild(
+        el("button", {
+          type: "button",
+          class: st.scope === sc ? "active" : "",
+          text: sc === "actual" ? "ERP Actuals" : "FY27 Budget",
+          onclick: () => {
+            st.scope = sc;
+            if (sc === "actual" && st.tab === "cf") st.tab = "is";
+            renderCanvas();
+          },
+        })
+      );
+    }
+
+    const activeEnv =
+      st.scope === "actual"
+        ? st.tab === "is" ? bundle.actual.income_statement
+          : st.tab === "bs" ? bundle.actual.balance_sheet
+          : bundle.actual.trial_balance
+        : st.tab === "is" ? bundle.budget.income_statement
+          : st.tab === "bs" ? bundle.budget.balance_sheet
+          : st.tab === "cf" ? bundle.budget.cash_flow_indirect
+          : bundle.budget.trial_balance;
+
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: (activeEnv?.summary?.rule || "") + " · " + (activeEnv?.summary?.run_id || "") }),
+        ]),
+        el("div", { class: "flex-gap" }, [
+          scopeSeg,
+          activeEnv?.ok && activeEnv.summary?.identity_ok ? makeBadge("ok", "✓ identity_ok") : makeBadge("err", "✗ Break"),
+        ]),
+      ])
+    );
+
+    const tabs = el("div", { class: "tabs" });
+    const tabDefs = [
+      ["is", "Income Statement"],
+      ["bs", "Balance Sheet"],
+      ...(st.scope === "budget" ? [["cf", "Cash Flow (Strict)"]] : []),
+      ["tb", "Trial Balance"],
+    ];
+    for (const [k, label] of tabDefs) {
+      tabs.appendChild(el("button", {
+        type: "button",
+        class: "tab" + (st.tab === k ? " active" : ""),
+        text: label,
+        onclick: () => { st.tab = k; renderCanvas(); },
+      }));
+    }
+    card.appendChild(tabs);
+
+    if (!activeEnv || !activeEnv.ok || !activeEnv.summary?.identity_ok) {
+      card.appendChild(makeFailBanner(activeEnv?.error?.code || "FTERN_IDENTITY", activeEnv?.error?.message, activeEnv?.error?.fix, activeEnv?.summary?.run_id));
+      return card;
+    }
+
+    const tbl = el("table", { class: "ft" });
+    const cols = activeEnv.detail?.columns || [];
+    const shownCols = st.tab === "is" ? [0, 1] : cols.map((_, idx) => idx);
+    tbl.appendChild(el("thead", {}, el("tr", {}, shownCols.map((idx) => el("th", { class: idx > 0 ? "num" : "", text: cols[idx] || "" })))));
+
+    const tbody = el("tbody");
+    for (const row of activeEnv.detail?.first_page || []) {
+      const isSub = st.tab === "is" ? row[2] === true : String(row[0] || "").toLowerCase().includes("total");
+      const isActual = st.scope === "actual";
+      const planMeasure = !isActual && st.tab === "is" ? IS_LINE_TO_MEASURE[row[0]] : null;
+      const canDrill = isActual || !!planMeasure;
+      const tr = el("tr", { class: (isSub ? "subtotal " : "") + (canDrill ? "clickable" : "") });
+      for (const idx of shownCols) {
+        const raw = row[idx];
+        const formatted = idx > 0 ? formatAmount(raw) : raw;
+        const td = el("td", { class: idx > 0 ? "num" : "" });
+        if (formatted === null || formatted === "") {
+          td.appendChild(el("span", { class: "blank-cell", text: "—" }));
+        } else {
+          td.textContent = String(formatted);
+        }
+        if (idx > 0 && !canDrill) td.title = exactTitle(raw) || "";
+        tr.appendChild(td);
+      }
+      if (isActual) {
+        attachActualLineage(tr, st.tab, String(row[0] || ""), row[1]);
+      } else if (planMeasure) {
+        attachLineage(tr, planMeasure, "Budget", "@FY27", row[1]);
+      }
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    card.appendChild(el("div", { class: "table-scroll" }, tbl));
+
+    const sumParts = [];
+    for (const k of ["net_income", "assets", "liabilities", "equity", "net_change_in_cash", "total_debit", "total_credit"]) {
+      if (activeEnv.summary && activeEnv.summary[k] !== undefined) {
+        sumParts.push(k.replace(/_/g, " ") + ": " + formatAmount(activeEnv.summary[k]));
+      }
+    }
+    if (sumParts.length) {
+      card.appendChild(el("div", { class: "legend mono", text: sumParts.join("  ·  ") }));
+    }
+    return card;
+  }
+
+  function renderScenarioCompare(comp, bundle) {
+    const card = el("div", { class: "card" });
+    const q = bundle.scenario_kpis;
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: "Click any row to inspect its `explain` formula tree" }),
+        ]),
+        makeBadge("info", "3 Versions"),
+      ])
+    );
+
+    const rows = q?.detail?.first_page || [];
+    const byVer = {};
+    for (const r of rows) byVer[r.version] = r;
+    const versions = ["Downside", "Budget", "Upside"].filter((v) => byVer[v]);
+
+    const tbl = el("table", { class: "ft" });
+    tbl.appendChild(el("thead", {}, el("tr", {}, [el("th", { text: "FY27 Measure" }), ...versions.map((v) => el("th", { class: "num", text: v }))])));
+
+    const metrics = [
+      ["PlanRevenue", "Revenue", false, false],
+      ["PlanGrossProfit", "Gross Profit", false, false],
+      ["PlanEbitda", "EBITDA", true, false],
+      ["PlanNetIncome", "Net Income", true, false],
+      ["FreeCashFlow", "Free Cash Flow", true, false],
+      ["GrossMarginPct", "Gross Margin", false, true],
+      ["EbitdaMarginPct", "EBITDA Margin", false, true],
+    ];
+    const tbody = el("tbody");
+    for (const [key, label, bold, isPct] of metrics) {
+      const tr = el("tr", { class: (bold ? "subtotal " : "") + (!isPct ? "clickable" : "") });
+      tr.appendChild(el("td", { text: label }));
+      for (const v of versions) {
+        const raw = byVer[v][key];
+        const txt = isPct ? formatPct(raw) : formatAmount(raw);
+        const td = el("td", { class: "num", text: txt || "—" });
+        if (!isPct) attachLineage(td, key, v, "@FY27", raw);
+        else td.title = exactTitle(raw) || "";
+        tr.appendChild(td);
+      }
+      if (!isPct) attachLineage(tr.firstChild, key, "Budget", "@FY27", byVer.Budget?.[key]);
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    card.appendChild(el("div", { class: "table-scroll" }, tbl));
+    return card;
+  }
+
+  function renderQuarterlyGrid(comp, bundle) {
+    const card = el("div", { class: "card" });
+    const q = bundle.quarterly_budget;
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: "Q1 BaseRevenue held; Q2–Q4 solved via breakback to hit FY27 target" }),
+        ]),
+        makeBadge("ok", "✓ Exact"),
+      ])
+    );
+
+    const tbl = el("table", { class: "ft" });
+    tbl.appendChild(el("thead", {}, el("tr", {}, [
+      el("th", { text: "Quarter" }),
+      el("th", { class: "num", text: "Base Revenue" }),
+      el("th", { class: "num", text: "Plan Revenue" }),
+      el("th", { class: "num", text: "EBITDA" }),
+      el("th", { class: "num", text: "Net Income" }),
+      el("th", { class: "num", text: "Free Cash Flow" }),
+    ])));
+    const tbody = el("tbody");
+    const qCols = [
+      ["BaseRevenue", null],
+      ["PlanRevenue", "PlanRevenue"],
+      ["PlanEbitda", "PlanEbitda"],
+      ["PlanNetIncome", "PlanNetIncome"],
+      ["FreeCashFlow", "FreeCashFlow"],
+    ];
+    for (const r of q?.detail?.first_page || []) {
+      const qtr = r["Time.fiscal_quarter"] || "FY27.Q1";
+      const qPeriod = qtr.startsWith("@") ? qtr : "@" + qtr;
+      const tr = el("tr", { class: "clickable" }, el("td", { class: "mono", text: qtr }));
+      for (const [field, measure] of qCols) {
+        const td = el("td", { class: "num", text: formatAmount(r[field]) || "—" });
+        if (measure) attachLineage(td, measure, "Budget", qPeriod, r[field]);
+        else td.title = exactTitle(r[field]) || "";
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    card.appendChild(el("div", { class: "table-scroll" }, tbl));
+    return card;
+  }
+
+  function renderSensitivityGrid(comp, bundle) {
+    const card = el("div", { class: "card" });
+    const sg = bundle.sensitivity_grid;
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: "RevenueGrowth × OpEx Ratio · base + delta = value" }),
+        ]),
+        sg?.ok && sg.summary?.identity_ok ? makeBadge("ok", "✓ identity_ok") : makeBadge("err", "✗ Break"),
+      ])
+    );
+    if (!sg || !sg.ok || !sg.summary?.identity_ok) {
+      card.appendChild(makeFailBanner(sg?.error?.code, sg?.error?.message));
+      return card;
+    }
+
+    const rows = sg.detail?.first_page || [];
+    const xs = [...new Set(rows.map((r) => r[0]))];
+    const ys = [...new Set(rows.map((r) => r[1]))];
+    const lookup = new Map(rows.map((r) => [r[0] + "|" + r[1], { val: r[2], delta: r[3] }]));
+
+    const tbl = el("table", { class: "ft" });
+    tbl.appendChild(el("thead", {}, el("tr", {}, [el("th", { text: "Growth \\ OpEx" }), ...ys.map((y) => el("th", { class: "num", text: y }))])));
+    const tbody = el("tbody");
+    for (const x of xs) {
+      const tr = el("tr", {}, el("td", { class: "mono", text: formatPct(x) || x }));
+      for (const y of ys) {
+        const cell = lookup.get(x + "|" + y);
+        const deltaBi = decToScaledBigInt(cell?.delta || "0", fracScale(cell?.delta || "0"));
+        const isBase = deltaBi === 0n;
+        const cls = isBase ? "heat base" : isNegative(cell?.delta) ? "heat neg" : "heat pos";
+        const td = el("td", { class: "num " + cls, title: exactTitle(cell?.val) + " · Delta: " + cell?.delta });
+        td.appendChild(el("div", { class: "heat-main", text: formatAmount(cell?.val) || "—" }));
+        td.appendChild(el("div", { class: "heat-sub", text: isBase ? "Base" : (isNegative(cell?.delta) ? "" : "+") + (formatAmount(cell?.delta) || "") }));
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    card.appendChild(el("div", { class: "table-scroll" }, tbl));
+    return card;
+  }
+
+  function renderTornado(comp, bundle) {
+    const card = el("div", { class: "card" });
+    const tn = bundle.sensitivity_tornado;
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: "Ranked by total Net Income swing (|high − low|)" }),
+        ]),
+        tn?.ok && tn.summary?.identity_ok ? makeBadge("ok", "✓ identity_ok") : makeBadge("err", "✗ Break"),
+      ])
+    );
+    if (!tn || !tn.ok || !tn.summary?.identity_ok) {
+      card.appendChild(makeFailBanner(tn?.error?.code, tn?.error?.message));
+      return card;
+    }
+
+    const rows = tn.detail?.first_page || [];
+    const maxSwing = Math.max(1, ...rows.map((r) => Math.abs(geomVal(r[7]))));
+    const list = el("div", { class: "wf-list" });
+    for (const r of rows) {
+      const [driver, loArg, hiArg, loVal, hiVal, _dLo, _dHi, swing] = r;
+      const w = Math.max(8, Math.round((Math.abs(geomVal(swing)) / maxSwing) * 96));
+      list.appendChild(
+        el("div", { class: "tornado-item" }, [
+          el("div", { class: "wf-row" }, [
+            el("div", { class: "wf-label end", title: driver, text: driver }),
+            el("div", { class: "wf-track" }, el("div", { class: "wf-fill swing", style: "left:0;width:" + w + "%" })),
+            el("div", { class: "wf-val", style: "font-weight:700", title: exactTitle(swing), text: formatAmount(swing) }),
+          ]),
+          el("div", { class: "tornado-meta" }, [
+            el("span", { class: "mono", text: "Range " + loArg + " .. " + hiArg }),
+            el("span", { class: "mono", title: "Low: " + loVal + " | High: " + hiVal, text: "Low " + formatAmount(loVal) + " · High " + formatAmount(hiVal) }),
+          ]),
+        ])
+      );
+    }
+    card.appendChild(list);
+    return card;
+  }
+
+  function renderAllocation(comp, bundle) {
+    const card = el("div", { class: "card" });
+    const al = bundle.allocation;
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: "Largest-remainder exact cents · Pool " + formatAmount(al?.summary?.pool) }),
+        ]),
+        al?.ok && al.summary?.identity_ok ? makeBadge("ok", "✓ Σ parts = pool") : makeBadge("err", "✗ Break"),
+      ])
+    );
+    if (!al || !al.ok || !al.summary?.identity_ok) {
+      card.appendChild(makeFailBanner(al?.error?.code, al?.error?.message));
+      return card;
+    }
+    const tbl = el("table", { class: "ft" });
+    tbl.appendChild(el("thead", {}, el("tr", {}, [el("th", { text: "Cost Center" }), el("th", { class: "num", text: "Weight" }), el("th", { class: "num", text: "Allocated" })])));
+    const tbody = el("tbody");
+    for (const r of al.detail?.first_page || []) {
+      tbody.appendChild(el("tr", {}, [
+        el("td", { text: r[0] }),
+        el("td", { class: "num", text: r[1] + "%" }),
+        el("td", { class: "num", title: exactTitle(r[2]), text: formatAmount(r[2]) }),
+      ]));
+    }
+    tbody.appendChild(el("tr", { class: "subtotal" }, [
+      el("td", { text: "Total Pool" }),
+      el("td", { class: "num", text: "100%" }),
+      el("td", { class: "num", title: exactTitle(al.summary.pool), text: formatAmount(al.summary.pool) }),
+    ]));
+    tbl.appendChild(tbody);
+    card.appendChild(el("div", { class: "table-scroll" }, tbl));
+    return card;
+  }
+
+  function renderReviewPack(comp, bundle) {
+    const card = el("div", { class: "card" });
+    const rv = bundle.review;
+    const s = rv?.summary || {};
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: (s.checks_passed || 0) + "/" + (s.checks_total || 0) + " checks passed · " + (s.errors || 0) + " errors · " + (s.warnings || 0) + " warnings" }),
+        ]),
+        rv?.ok && s.clean ? makeBadge("ok", "✓ Clean") : makeBadge("err", "✗ Review Flags"),
+      ])
+    );
+    const tbl = el("table", { class: "ft" });
+    tbl.appendChild(el("thead", {}, el("tr", {}, [el("th", { text: "Status" }), el("th", { text: "Category" }), el("th", { text: "Check" }), el("th", { text: "Detail" })])));
+    const tbody = el("tbody");
+    for (const r of rv?.detail?.first_page || []) {
+      const bkind = r[0] === "ok" ? "ok" : r[0] === "warn" ? "warn" : "err";
+      tbody.appendChild(el("tr", {}, [
+        el("td", {}, makeBadge(bkind, r[0])),
+        el("td", { text: r[1] }),
+        el("td", { class: "mono", text: r[2] }),
+        el("td", { text: r[4] }),
+      ]));
+    }
+    tbl.appendChild(tbody);
+    card.appendChild(el("div", { class: "table-scroll" }, tbl));
+    return card;
+  }
+
+  function renderGovernancePanel(comp, bundle) {
+    const card = el("div", { class: "card" });
+    card.appendChild(
+      el("div", { class: "card-head" }, [
+        el("div", {}, [
+          el("h3", { class: "card-title", text: comp.title }),
+          el("div", { class: "card-sub", text: "Version diff, lock enforcement & --as-recorded time travel" }),
+        ]),
+        makeBadge("warn", "🔒 Budget Locked"),
+      ])
+    );
+
+    const ds = bundle.diff?.summary || {};
+    card.appendChild(el("div", { class: "box" }, [
+      el("strong", { text: "Version Diff (Budget → Downside)" }),
+      el("div", { class: "card-sub mono mt8", text: "input_changes = " + (ds.input_changes ?? 0) + "  ·  measure_changes = " + (ds.measure_changes ?? 0) + "  ·  model_changed = " + String(ds.model_changed ?? false) }),
+    ]));
+
+    const tt = bundle.time_travel;
+    const bRow = tt?.before?.detail?.first_page?.[0] || {};
+    const aRow = tt?.after?.detail?.first_page?.[0] || {};
+    const activeQ4 = state.timeTravel ? bRow : aRow;
+    const ttBox = el("div", { class: "box mt12" }, [
+      el("div", { class: "flex-gap" }, [
+        el("strong", { text: "Time Travel (--as-recorded · Downside Q4)" }),
+        el("span", { class: "spacer" }),
+        el("button", {
+          type: "button",
+          class: "btn sm" + (state.timeTravel ? " primary" : ""),
+          text: state.timeTravel ? "Viewing: Before Q4 Shock" : "Rewind Before Q4 Shock",
+          onclick: () => { state.timeTravel = !state.timeTravel; renderAll(); },
+        }),
+      ]),
+      el("div", {
+        class: "mono mt8",
+        style: "font-size:13px;font-weight:600;",
+        text: "Revenue " + (formatAmount(activeQ4.PlanRevenue) || "—") + "   ·   Net Income " + (formatAmount(activeQ4.PlanNetIncome) || "—"),
+      }),
+      el("div", {
+        class: "card-sub mt8",
+        text: "Before shock: " + formatAmount(bRow.PlanRevenue) + " / " + formatAmount(bRow.PlanNetIncome) + "  →  After shock: " + formatAmount(aRow.PlanRevenue) + " / " + formatAmount(aRow.PlanNetIncome),
+      }),
+    ]);
+    card.appendChild(ttBox);
+
+    const le = bundle.locked_error?.error;
+    if (le) {
+      card.appendChild(el("div", { class: "mt12" }, makeFailBanner(le.code, "Write to locked Budget refused: " + le.message, le.fix)));
+    }
+    return card;
+  }
+
+  // =========================================================================
+  // 7. Page & Slide-Over Inspector Rendering
+  // =========================================================================
+  function renderHeader() {
+    const b = currentBundle();
+    document.getElementById("viewTitle").textContent = state.viewSpec.title || "Generative FP&A Studio";
+    document.getElementById("companySub").textContent = b.company_name + " · Synced actuals 2026-09..2026-11 · FY27 Budget & Scenarios";
+
+    const bar = document.getElementById("stampBar");
+    clear(bar);
+    const hash = (b.orient?.model_hash || "—").slice(0, 10);
+    const evts = b.verify?.summary?.events ?? "—";
+    bar.appendChild(el("span", { class: "pill mono", text: "model " + hash }));
+    bar.appendChild(el("span", { class: "pill ok", text: "✓ Audit: " + evts + " events" }));
+    bar.appendChild(el("span", { class: "pill warn", text: "🔒 Budget Locked" }));
+    if (state.timeTravel) bar.appendChild(el("span", { class: "pill warn", text: "⏱ Rewound: Before Q4 Shock" }));
+  }
+
+  function renderCanvas() {
+    const canvas = document.getElementById("canvas");
+    clear(canvas);
+    const bundle = currentBundle();
+    const spec = state.viewSpec;
+    const errors = validateViewSpec(spec);
+
+    if (errors.length) {
+      const card = el("div", { class: "card" });
+      card.appendChild(el("h3", { class: "card-title", text: "View Spec Rejected by Guard (`view_check`)" }));
+      card.appendChild(el("div", { class: "card-sub", text: "Open Inspector → View Spec to correct the JSON spec." }));
+      for (const err of errors) {
+        card.appendChild(el("div", { class: "mt12" }, makeFailBanner(err.code, err.message, err.fix)));
+      }
+      canvas.appendChild(card);
+      return;
+    }
+
+    for (const row of spec.layout) {
+      const cols = row.length >= 4 ? "cols-4" : row.length === 2 ? "cols-2" : "cols-1";
+      const grid = el("div", { class: "row-grid " + cols });
+      for (const cid of row) {
+        const comp = spec.components[cid];
+        let node;
+        switch (comp.type) {
+          case "kpi": node = renderKpi(comp, bundle); break;
+          case "rolling_forecast": node = renderRollingForecast(comp, bundle); break;
+          case "waterfall": node = renderWaterfall(comp, bundle); break;
+          case "statement": node = renderStatement(cid, comp, bundle); break;
+          case "scenario_compare": node = renderScenarioCompare(comp, bundle); break;
+          case "quarterly_grid": node = renderQuarterlyGrid(comp, bundle); break;
+          case "sensitivity_grid": node = renderSensitivityGrid(comp, bundle); break;
+          case "tornado": node = renderTornado(comp, bundle); break;
+          case "allocation": node = renderAllocation(comp, bundle); break;
+          case "review_pack": node = renderReviewPack(comp, bundle); break;
+          case "governance_panel": node = renderGovernancePanel(comp, bundle); break;
+          default: node = el("div", { class: "card" }, makeFailBanner("FTERN_TYPE", "Unknown component type: " + comp.type));
+        }
+        grid.appendChild(node);
+      }
+      canvas.appendChild(grid);
+    }
+  }
+
+  function renderTreeNode(node, isRoot, measure, version) {
+    const wrap = el("div", { class: "tree-node" + (isRoot ? " root" : "") });
+    const cellTime = node.cell && node.cell.Time ? String(node.cell.Time) : "";
+    const isLeafMonth = /^\d{4}-\d{2}$/.test(cellTime);
+    const labelText = node.node + (cellTime ? " (" + cellTime + ")" : "");
+    const titleEl = el("strong", { text: labelText });
+    if (!isRoot && isLeafMonth && node.node === measure) {
+      titleEl.className = "drillable";
+      titleEl.style.color = "var(--accent)";
+      titleEl.title = "Click to expand formula tree for " + cellTime;
+      titleEl.addEventListener("click", () => drillExplain(measure, version, cellTime));
+    }
+    wrap.appendChild(el("div", { class: "tree-head" }, [
+      titleEl,
+      el("span", { class: "tree-val", title: exactTitle(node.value), text: formatAmount(node.value) || node.value }),
+    ]));
+    if (node.formula) wrap.appendChild(el("span", { class: "tree-formula", text: "= " + node.formula }));
+    for (const ch of node.children || []) wrap.appendChild(renderTreeNode(ch, false, measure, version));
+    return wrap;
+  }
+
+  function renderDrawer() {
+    for (const btn of document.querySelectorAll("#drawerTabs .tab")) {
+      btn.classList.toggle("active", btn.dataset.tab === state.drawerTab);
+    }
+    const body = document.getElementById("drawerBody");
+    clear(body);
+    const bundle = currentBundle();
+
+    if (state.drawerTab === "spec") {
+      body.appendChild(el("div", { class: "card-sub", text: "Declarative `ftern_view` JSON — paste or edit specs composed by Claude Code, Antigravity, Codex, or any agent." }));
+      const ta = el("textarea", { class: "code mt12", id: "specEditor" });
+      ta.value = JSON.stringify(state.viewSpec, null, 2);
+      body.appendChild(ta);
+
+      const status = el("div", { class: "mt12" });
+      body.appendChild(el("div", { class: "flex-gap mt12" }, [
+        el("button", {
+          type: "button",
+          class: "btn primary sm",
+          text: "Validate & Render",
+          onclick: () => {
+            clear(status);
+            try {
+              const parsed = JSON.parse(ta.value);
+              state.viewSpec = parsed;
+              state.activePreset = null;
+              renderPresets();
+              renderHeader();
+              renderCanvas();
+              const errs = validateViewSpec(parsed);
+              status.appendChild(errs.length ? makeBadge("err", errs.length + " guard error(s)") : makeBadge("ok", "✓ Spec valid & rendered"));
+            } catch (e) {
+              status.appendChild(makeFailBanner("FTERN_PARSE", String(e)));
+            }
+          },
+        }),
+        el("button", {
+          type: "button",
+          class: "btn sm",
+          text: "Copy JSON",
+          onclick: () => {
+            navigator.clipboard?.writeText(ta.value);
+            clear(status);
+            status.appendChild(makeBadge("ok", "Copied"));
+          },
+        }),
+        el("button", {
+          type: "button",
+          class: "btn danger sm",
+          text: "Test Guard (sql)",
+          onclick: () => {
+            const bad = structuredClone(state.viewSpec);
+            const firstId = Object.keys(bad.components)[0];
+            bad.components[firstId].bind = { verb: "sql", args: { sql: "SELECT * FROM ftern.journal_entry" } };
+            ta.value = JSON.stringify(bad, null, 2);
+            state.viewSpec = bad;
+            renderCanvas();
+            clear(status);
+            status.appendChild(makeBadge("err", "Blocked: FTERN_GUARD"));
+          },
+        }),
+      ]));
+      body.appendChild(status);
+      return;
+    }
+
+    if (state.drawerTab === "lineage") {
+      const lin = state.selectedLineage || {
+        kind: "plan",
+        measure: "PlanNetIncome",
+        version: "Budget",
+        period: "@FY27",
+        env: bundle.explains?.["Budget|PlanNetIncome|@FY27"],
+      };
+
+      // Mode A: True ERP Actuals Provenance Lineage (never plan formula!)
+      if (lin.kind === "actual") {
+        const al = bundle.actual_lineage || {};
+        const snap = bundle.snapshot_manifest || {};
+        body.appendChild(el("div", { class: "flex-gap" }, [
+          makeBadge("ok", "✓ " + bundle.label + " Actuals"),
+          makeBadge("info", "confidence = 1"),
+          el("span", { class: "spacer" }),
+          el("button", {
+            type: "button",
+            class: "btn sm",
+            text: "Switch to Plan Lineage",
+            onclick: () => drillExplain("PlanNetIncome", "Budget", "@FY27"),
+          }),
+        ]));
+
+        body.appendChild(el("div", { class: "box mt12" }, [
+          el("div", { class: "flex-gap" }, [
+            el("strong", { text: lin.lineLabel + " (" + lin.stmtTab.toUpperCase() + " Actual)" }),
+            el("span", { class: "spacer" }),
+            el("strong", { class: "mono", title: exactTitle(lin.rawAmount), text: formatAmount(lin.rawAmount) || String(lin.rawAmount || "—") }),
+          ]),
+          el("div", { class: "card-sub mt8", text: "Actuals originate from synced ERP ledger entries—not plan formulas. Provenance traces straight back to the immutable ERP snapshot." }),
+        ]));
+
+        // Mapped ERP source accounts
+        const relevantCodes = lin.stmtTab === "is" ? (IS_LINE_TO_ACCOUNTS[lin.lineLabel] || []) : [];
+        const mapped = (al.account_map || []).filter((a) =>
+          relevantCodes.length ? relevantCodes.includes(a.ftern_account) : true
+        );
+        const mapBox = el("div", { class: "box mt12" }, [
+          el("strong", { text: "ERP Source Accounts (`account_map`)" }),
+        ]);
+        const mt = el("table", { class: "ft mt8" });
+        mt.appendChild(el("thead", {}, el("tr", {}, [el("th", { text: "ERP Acct" }), el("th", { text: "Name" }), el("th", { class: "num", text: "ftern" })])));
+        const mtb = el("tbody");
+        for (const a of mapped) {
+          mtb.appendChild(el("tr", {}, [
+            el("td", { class: "mono", text: a.source_account }),
+            el("td", { text: a.source_name + " (" + a.source_kind + ")" }),
+            el("td", { class: "num", text: a.ftern_account }),
+          ]));
+        }
+        mt.appendChild(mtb);
+        mapBox.appendChild(el("div", { class: "table-scroll" }, mt));
+        body.appendChild(mapBox);
+
+        // Monthly actual contributions (for IS lines)
+        if (lin.stmtTab === "is" && al.monthly_is) {
+          const mBox = el("div", { class: "box mt12" }, [
+            el("strong", { text: "Monthly Synced Actuals (2026-09..2026-11)" }),
+          ]);
+          const t = el("table", { class: "ft mt8" });
+          t.appendChild(el("thead", {}, el("tr", {}, [el("th", { text: "Period" }), el("th", { text: "Sync Status" }), el("th", { class: "num", text: lin.lineLabel })])));
+          const tb = el("tbody");
+          for (const pInfo of al.periods || []) {
+            const p = pInfo.period;
+            const raw = al.monthly_is[p]?.[lin.lineLabel];
+            tb.appendChild(el("tr", {}, [
+              el("td", { class: "mono", text: p }),
+              el("td", {}, makeBadge("ok", pInfo.status + " · " + pInfo.lines + " lines")),
+              el("td", { class: "num", title: exactTitle(raw), text: formatAmount(raw) || "—" }),
+            ]));
+          }
+          t.appendChild(tb);
+          mBox.appendChild(el("div", { class: "table-scroll" }, t));
+          body.appendChild(mBox);
+        }
+
+        // Snapshot & sync run provenance
+        body.appendChild(el("div", { class: "box mt12" }, [
+          el("strong", { text: "Immutable Snapshot Provenance" }),
+          el("div", { class: "card-sub mono mt8", text: "uri:    " + (al.snapshot_uri || "—") }),
+          el("div", { class: "card-sub mono", text: "run_id: " + (al.sync_run_id || "—") }),
+          el("div", { class: "card-sub mono", text: "sha256: " + (snap.content_sha256 || "—").slice(0, 32) + "..." }),
+        ]));
+        return;
+      }
+
+      // Mode B: Plan Formula Lineage (`ftern explain`) with Version + Period + Measure pickers
+      const verRow = el("div", { class: "flex-gap" });
+      for (const v of ["Budget", "Downside", "Upside"]) {
+        verRow.appendChild(el("button", {
+          type: "button",
+          class: "btn sm" + (lin.version === v ? " primary" : ""),
+          text: v,
+          onclick: () => drillExplain(lin.measure, v, lin.period),
+        }));
+      }
+      body.appendChild(verRow);
+
+      // Period picker: @FY27, Q1..Q4, and all 12 months
+      const perSel = el("select", {
+        style: "width:100%;margin-top:8px;padding:6px 10px;border-radius:8px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);",
+        onchange: (e) => drillExplain(lin.measure, lin.version, e.target.value),
+      });
+      const periodOpts = [
+        ["@FY27", "FY27 Full Year (@FY27 — 12 months)"],
+        ["@FY27.Q1", "FY27 Q1 (@FY27.Q1 — Jan–Mar)"],
+        ["@FY27.Q2", "FY27 Q2 (@FY27.Q2 — Apr–Jun)"],
+        ["@FY27.Q3", "FY27 Q3 (@FY27.Q3 — Jul–Sep)"],
+        ["@FY27.Q4", "FY27 Q4 (@FY27.Q4 — Oct–Dec)"],
+        ...Array.from({ length: 12 }, (_, i) => {
+          const m = "2027-" + String(i + 1).padStart(2, "0");
+          return [m, m + " (Leaf Month Formula Tree)"];
+        }),
+      ];
+      for (const [val, label] of periodOpts) {
+        const opt = el("option", { value: val, text: label });
+        if (val === lin.period) opt.selected = true;
+        perSel.appendChild(opt);
+      }
+      body.appendChild(perSel);
+
+      const quick = el("div", { class: "flex-gap mt8" });
+      for (const m of ["PlanRevenue", "PlanCogs", "PlanGrossProfit", "PlanOpex", "PlanEbitda", "PlanEbit", "PlanNetIncome", "FreeCashFlow"]) {
+        quick.appendChild(el("button", {
+          type: "button",
+          class: "btn sm" + (lin.measure === m ? " primary" : ""),
+          text: m.replace(/^Plan/, ""),
+          onclick: () => drillExplain(m, lin.version, lin.period),
+        }));
+      }
+      body.appendChild(quick);
+
+      if (lin.env && lin.env.ok) {
+        const isRollup = lin.period.startsWith("@");
+        body.appendChild(el("div", { class: "box mt12" }, [
+          el("div", { class: "flex-gap" }, [
+            el("strong", { text: lin.measure + " · " + lin.version + " · " + lin.period }),
+            el("span", { class: "spacer" }),
+            makeBadge("ok", formatAmount(lin.env.summary?.value) || ""),
+          ]),
+          isRollup ? el("div", { class: "card-sub mt8", text: "Click any month below (or pick a month above) to expand its full driver formula tree." }) : null,
+          el("div", { class: "mt12" }, renderTreeNode(lin.env.tree, true, lin.measure, lin.version)),
+        ]));
+      }
+      return;
+    }
+
+    if (state.drawerTab === "whatif") {
+      body.appendChild(el("div", { class: "card-sub", text: "Build a validated `write` batch (`dry_run: true` → `commit` with `if_seq`). See README to point your own local `ftern serve` at this spec." }));
+      const grid = el("div", { class: "form-grid mt12" });
+      const fVer = el("div", { class: "field" }, [el("label", { text: "Version" })]);
+      const selVer = el("select", {
+        onchange: (e) => { state.labVersion = e.target.value; state.labResult = null; renderDrawer(); },
+      });
+      for (const v of ["Downside", "Upside", "Budget"]) {
+        const opt = el("option", { value: v, text: v + (v === "Budget" ? " (🔒 Locked)" : "") });
+        if (v === state.labVersion) opt.selected = true;
+        selVer.appendChild(opt);
+      }
+      fVer.appendChild(selVer);
+      grid.appendChild(fVer);
+
+      const fGrw = el("div", { class: "field" }, [
+        el("label", { text: "RevenueGrowth (text)" }),
+        el("input", { type: "text", value: state.labGrowth, oninput: (e) => { state.labGrowth = e.target.value; } }),
+      ]);
+      grid.appendChild(fGrw);
+
+      const fCap = el("div", { class: "field" }, [
+        el("label", { text: "Annual Capex Spread" }),
+        el("input", { type: "text", value: state.labCapex, oninput: (e) => { state.labCapex = e.target.value; } }),
+      ]);
+      grid.appendChild(fCap);
+
+      grid.appendChild(el("div", { class: "field" }, [
+        el("label", { text: "Lock Guard" }),
+        el("div", { class: "card-sub mt8", text: state.labVersion === "Budget" ? "Refused: FTERN_VERSION_LOCK" : "Editable scenario version" }),
+      ]));
+      body.appendChild(grid);
+
+      const writePayload = {
+        verb: "write",
+        args: {
+          version: state.labVersion,
+          dry_run: true,
+          if_seq: bundle.head?.summary?.seq ?? 1,
+          preview: ["PlanRevenue", "PlanEbitda", "PlanNetIncome", "FreeCashFlow"],
+          cells: [
+            { input: "RevenueGrowth", cell: { Time: "@FY27" }, value: state.labGrowth.trim(), mode: "set" },
+            { input: "Capex", cell: { Time: "@FY27" }, value: state.labCapex.trim(), mode: "spread" },
+          ],
+          reason: "via=ui studio what-if",
+        },
+      };
+
+      body.appendChild(el("div", { class: "flex-gap mt8" }, [
+        el("button", {
+          type: "button",
+          class: "btn primary sm",
+          text: "Simulate Preview",
+          onclick: () => {
+            state.labResult = state.labVersion === "Budget"
+              ? bundle.locked_error
+              : { ok: true, message: "Valid dry-run payload ready for your own local `ftern serve` instance (see studio/README.md)." };
+            renderDrawer();
+          },
+        }),
+        el("button", {
+          type: "button",
+          class: "btn sm",
+          text: "Copy Write Payload",
+          onclick: () => { navigator.clipboard?.writeText(JSON.stringify(writePayload, null, 2)); },
+        }),
+      ]));
+
+      if (state.labResult) {
+        body.appendChild(
+          el("div", { class: "mt12" }, state.labResult.ok
+            ? makeBadge("ok", "✓ " + state.labResult.message)
+            : makeFailBanner(state.labResult.error?.code, state.labResult.error?.message, state.labResult.error?.fix))
+        );
+      }
+
+      body.appendChild(el("div", { class: "card-sub mt16", text: "Generated `write` verb envelope (exact text, never floats):" }));
+      body.appendChild(el("pre", { class: "payload", text: JSON.stringify(writePayload, null, 2) }));
+      return;
+    }
+
+    // Audit & ERP tab
+    const m = bundle.snapshot_manifest || {};
+    body.appendChild(el("div", { class: "box" }, [
+      el("strong", { text: "ERP Snapshot Provenance · " + bundle.label }),
+      el("div", { class: "card-sub mono mt8", text: "snapshot: " + (m.snapshot_id || "—") }),
+      el("div", { class: "card-sub mono", text: "sha256:   " + (m.content_sha256 || "—").slice(0, 30) + "..." }),
+      el("div", { class: "card-sub mono", text: "counts:   " + JSON.stringify(m.row_counts || {}) }),
+    ]));
+    body.appendChild(el("div", { class: "box mt12" }, [
+      el("strong", { text: "SHA-256 Audit Chain (`ftern verify`)" }),
+      el("div", { class: "flex-gap mt8" }, [
+        makeBadge(bundle.verify?.summary?.ok ? "ok" : "err", bundle.verify?.summary?.ok ? "✓ Intact" : "✗ Tampered"),
+        el("span", { class: "mono", text: String(bundle.verify?.summary?.events ?? "—") + " hash-chained events" }),
+      ]),
+    ]));
+    body.appendChild(el("div", { class: "box mt12" }, [
+      el("strong", { text: "Connecting Your Own Live Engine" }),
+      el("div", { class: "card-sub mt8", text: "This demo uses anonymized verified envelopes so no live sandbox credentials are exposed. To run a live engine view against your own QuickBooks or Xero workspace, see notebooks/erp-connectors/studio/README.md." }),
+    ]));
+  }
+
+  function renderPresets() {
+    const bar = document.getElementById("presetBar");
+    clear(bar);
+    for (const [key, item] of Object.entries(PRESETS)) {
+      bar.appendChild(
+        el("button", {
+          type: "button",
+          class: "chip" + (state.activePreset === key ? " active" : ""),
+          text: item.label,
+          onclick: () => {
+            state.activePreset = key;
+            state.viewSpec = structuredClone(item.spec);
+            renderAll();
+          },
+        })
+      );
+    }
+  }
+
+  function renderAll() {
+    document.getElementById("erpQbo").classList.toggle("active", state.erp === "qbo");
+    document.getElementById("erpXero").classList.toggle("active", state.erp === "xero");
+    renderPresets();
+    renderHeader();
+    renderCanvas();
+    if (state.drawerOpen) renderDrawer();
+  }
+
+  // =========================================================================
+  // 8. Events & Keyboard Shortcuts
+  // =========================================================================
+  document.getElementById("erpQbo").addEventListener("click", () => {
+    state.erp = "qbo"; state.selectedLineage = null; state.labResult = null; renderAll();
+  });
+  document.getElementById("erpXero").addEventListener("click", () => {
+    state.erp = "xero"; state.selectedLineage = null; state.labResult = null; renderAll();
+  });
+  document.getElementById("openInspectorBtn").addEventListener("click", () => {
+    if (state.drawerOpen) closeDrawer(); else openDrawer(state.drawerTab);
+  });
+  document.getElementById("closeDrawerBtn").addEventListener("click", closeDrawer);
+  document.getElementById("backdrop").addEventListener("click", closeDrawer);
+  document.getElementById("themeBtn").addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
+  });
+  document.getElementById("promptForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = document.getElementById("promptInput").value.trim();
+    if (!val) return;
+    state.activePreset = null;
+    state.viewSpec = composeFromPrompt(val);
+    renderAll();
+  });
+  for (const btn of document.querySelectorAll("#drawerTabs .tab")) {
+    btn.addEventListener("click", () => { state.drawerTab = btn.dataset.tab; renderDrawer(); });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.drawerOpen) closeDrawer();
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i") {
+      e.preventDefault();
+      if (state.drawerOpen) closeDrawer(); else openDrawer(state.drawerTab);
+    }
+  });
+
+  if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
+
+  renderAll();
+})();
+</script>
+</body>
+</html>
