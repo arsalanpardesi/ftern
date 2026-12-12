@@ -1044,6 +1044,15 @@ print(f"\\nAudit chain verified: {verify['summary']['events']} hash-chained even
 print("ALL XERO + FULL CPM CHECKS PASSED")
 """,
     ),
+    (
+        "markdown",
+        """## 12. Explore the Interactive Generative FP&A Studio
+
+Open `notebooks/erp-connectors/studio/index.html` in your browser to explore the accompanying interactive Generative FP&A Studio (Xero & QuickBooks Online switcher, declarative `ftern_view: "1"` JSON spec composer, slide-over Inspector for `explain` lineage, What-If payloads, and audit provenance).
+
+To wire a **live engine view** directly against your own freshly synced `.ftern` workspace, see `notebooks/erp-connectors/studio/README.md` (`ftern serve` / `serve_studio.py`).
+""",
+    ),
 ]
 
 
