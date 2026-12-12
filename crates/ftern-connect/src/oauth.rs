@@ -166,7 +166,8 @@ pub(crate) fn require_credentials_path(spec: &OAuthSpec) -> Result<std::path::Pa
     })
 }
 
-/// Run the one-shot loopback authorization-code flow on `127.0.0.1:port` and save the tokens
+/// Run the one-shot loopback authorization-code flow on `http://localhost:<port>/callback`
+/// (binding loopback `127.0.0.1` and, when available, `[::1]`) and save the tokens
 /// to `cred_path`, waiting at most `timeout` for the browser to call back.
 /// `authorize_url` builds the vendor's consent URL from `(client_id, redirect_uri, state)`.
 /// `check_callback` may reject the callback parameters (e.g. a QuickBooks realm mismatch).
@@ -188,11 +189,17 @@ pub(crate) fn auth_loopback(
             format!("{p}_CLIENT_ID and {p}_CLIENT_SECRET must be set", p = spec.env_prefix),
         ));
     }
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let v4 = TcpListener::bind(("127.0.0.1", port)).map_err(|e| Error::new(Code::Io, format!("cannot bind 127.0.0.1:{port}: {e}")))?;
+    let bound_port = v4.local_addr().map(|a| a.port()).unwrap_or(port);
+    let mut listeners = vec![v4];
+    if let Ok(v6) = TcpListener::bind(("::1", bound_port)) {
+        listeners.push(v6);
+    }
+
+    let redirect_uri = format!("http://localhost:{bound_port}/callback");
     let state = random_state();
     let url = authorize_url(&c.client_id, &redirect_uri, &state);
 
-    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| Error::new(Code::Io, format!("cannot bind 127.0.0.1:{port}: {e}")))?;
     eprintln!(
         "Open this URL in your browser to authorize {}:\n  {url}\nWaiting on {redirect_uri} ...",
         spec.vendor
@@ -200,22 +207,31 @@ pub(crate) fn auth_loopback(
 
     // Ignore unrelated requests (e.g. /favicon.ico) until the callback arrives, and give up
     // after AUTH_TIMEOUT.
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| Error::new(Code::Io, format!("cannot configure listener: {e}")))?;
+    for listener in &listeners {
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| Error::new(Code::Io, format!("cannot configure listener: {e}")))?;
+    }
     let deadline = std::time::Instant::now() + timeout;
     let params = loop {
-        let mut stream = match listener.accept() {
-            Ok((s, _)) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(Error::new(Code::Connect, format!("no OAuth callback within {} seconds", timeout.as_secs()))
-                        .fix("Re-run `ftern connect auth` and complete the sign-in in the browser."));
+        let mut accepted = None;
+        for listener in &listeners {
+            match listener.accept() {
+                Ok((s, _)) => {
+                    accepted = Some(s);
+                    break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                continue;
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(Error::new(Code::Io, format!("accept failed: {e}"))),
             }
-            Err(e) => return Err(Error::new(Code::Io, format!("accept failed: {e}"))),
+        }
+        let Some(mut stream) = accepted else {
+            if std::time::Instant::now() >= deadline {
+                return Err(Error::new(Code::Connect, format!("no OAuth callback within {} seconds", timeout.as_secs()))
+                    .fix("Re-run `ftern connect auth` and complete the sign-in in the browser."));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
         };
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
@@ -368,7 +384,10 @@ mod tests {
             port,
             &path,
             std::time::Duration::from_millis(300),
-            |_, _, _| String::new(),
+            |_, redirect_uri, _| {
+                assert_eq!(redirect_uri, format!("http://localhost:{port}/callback"));
+                String::new()
+            },
             |_| Ok(()),
         )
         .unwrap_err();
@@ -384,5 +403,82 @@ mod tests {
         let b = random_state();
         assert_eq!(a.len(), 64);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn loopback_uses_localhost_redirect_uri_and_exchanges_code() {
+        let token_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let token_addr = token_srv.local_addr().unwrap();
+        let token_body = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let tb = token_body.clone();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = token_srv.accept() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                *tb.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let resp = r#"{"access_token":"tok_1","refresh_token":"ref_1","expires_in":3600}"#;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                    resp.len()
+                );
+            }
+        });
+
+        let spec = OAuthSpec {
+            vendor: "Test",
+            env_prefix: "FTERN_TEST",
+            token_path: "/token",
+        };
+        let cfg = crate::config::ConnectorConfig::parse("connector = \"quickbooks\"\nname = \"t\"\naccount = \"913035\"\n").unwrap();
+        let c = OAuthCreds {
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            ..OAuthCreds::default()
+        };
+        let token = HttpClient::new(&format!("http://{token_addr}")).unwrap();
+        let path = std::env::temp_dir().join(format!("ftern-oauth-localhost-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        let seen_redirect = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let sr = seen_redirect.clone();
+        auth_loopback(
+            &spec,
+            &token,
+            &cfg,
+            &c,
+            0,
+            &path,
+            std::time::Duration::from_secs(5),
+            move |_, redirect_uri, state| {
+                *sr.lock().unwrap() = redirect_uri.to_string();
+                let port: u16 = redirect_uri
+                    .strip_prefix("http://localhost:")
+                    .and_then(|s| s.strip_suffix("/callback"))
+                    .expect("redirect_uri must be http://localhost:<port>/callback")
+                    .parse()
+                    .unwrap();
+                let st = state.to_string();
+                std::thread::spawn(move || {
+                    let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    let _ = write!(
+                        conn,
+                        "GET /callback?code=authcode123&state={st}&realmId=913035 HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+                    );
+                    let mut reply = String::new();
+                    let _ = conn.read_to_string(&mut reply);
+                });
+                format!("https://example.invalid/auth?redirect_uri={}&state={state}", pct_encode(redirect_uri))
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+
+        let ruri = seen_redirect.lock().unwrap().clone();
+        assert!(ruri.starts_with("http://localhost:") && ruri.ends_with("/callback"), "got {ruri}");
+        let req = token_body.lock().unwrap().clone();
+        assert!(req.contains(&format!("redirect_uri={}", pct_encode(&ruri))), "token request: {req}");
+        assert!(path.exists());
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -372,9 +372,9 @@ fn qbo_expired_saved_token_is_refreshed_before_use() {
 
 #[test]
 fn qbo_authorize_url_is_encoded() {
-    let u = QuickBooks::authorize_url("id 1", "http://127.0.0.1:8787/callback", "abc");
+    let u = QuickBooks::authorize_url("id 1", "http://localhost:8787/callback", "abc");
     assert!(u.contains("client_id=id%201"));
-    assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8787%2Fcallback"));
+    assert!(u.contains("redirect_uri=http%3A%2F%2Flocalhost%3A8787%2Fcallback"));
 }
 
 const MODEL_SEG: &str = r#"tern 1.0
