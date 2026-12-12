@@ -170,6 +170,9 @@ ftern --ws plan.ftern connect sync connectors/qbo_sandbox.toml --periods 2026-01
 
 1. Sign up at `https://developer.xero.com` (free), enable the **Demo Company**,
    and create a Web App with Redirect URI `http://localhost:8787/callback`.
+   `ftern connect auth` requests granular read-only scopes
+   (`offline_access accounting.settings.read accounting.reports.trialbalance.read`,
+   adding `accounting.journals.read` only when `grain = "journals"`).
 2. Copy your **Client ID**, **Client Secret**, and **Tenant ID** (available
    from `https://api.xero.com/connections` after authorizing).
 3. Run the end-to-end sync:
