@@ -26,7 +26,17 @@ ftern is the open finance engine for FP&A. You write driver models in **Tern**, 
 
 The same engine runs wherever your plan lives: the command line, Excel (as a live add-in), a Python notebook, a Node service, the browser (through WebAssembly), or an AI agent over MCP or HTTP. A workspace is one file, an embedded DuckDB database. There is no server to run and no vendor to call. The Node and WebAssembly bindings build from source today, and npm packages will follow in a later release.
 
-It ships with 27 financial operators. They cover close and subledger tie-outs, ASC 606 revenue recognition, price-volume-mix, allocations, SaaS ARR bridges, debt schedules, FX translation and multi-entity consolidation. It also has versions and scenarios with safe writeback, and 8 sector templates to start from, or you can add your own. Inputs, journals and runs are append-only and recorded in a hash-chained audit log. You can trace any cell back to its source and see the plan exactly as it stood on any date.
+It ships with 29 financial operators. They cover close and subledger tie-outs, ASC 606 revenue recognition, sensitivity grids and tornado rankings, automated close and plan review packs, price-volume-mix, allocations, SaaS ARR bridges, debt schedules, FX translation and multi-entity consolidation. It also has versions, structured diffs, and scenarios with safe writeback, and 8 sector templates to start from, or you can add your own. Inputs, journals and runs are append-only and recorded in a hash-chained audit log. You can trace any cell back to its source and see the plan exactly as it stood on any date.
+
+## What's New in v0.1.2
+
+See the [v0.1.2 release notes](https://github.com/arsalanpardesi/ftern/releases/tag/v0.1.2) for full details and prebuilt platform binaries.
+
+- **Host-Only ERP Connectors (`ftern-connect` / `ftern connect`)** — New crates.io crate and CLI subcommands for **QuickBooks Online** and **Xero** over OAuth 2.0 loopback (`http://localhost:<port>/callback`), gated behind `allow_remote_sources`, with immutable SHA-256 snapshots, three-way exact tie-outs, FX rates, QBO segments, and Xero tracking categories & granular scopes.
+- **New FP&A Analysis Verbs (`sensitivity_v1`, `diff`, `review_v1`)** — 1D/2D sensitivity grids and tornado driver rankings, structured diffs across versions or `as_recorded` instants, and one-shot close & plan health packs (29 built-in checked operators total).
+- **Hybrid Engine Default & Zero-Copy Arrow / Polars** — `calc_backend = "auto"` is now the default (all 52/52 conformance cases pass identically across `native`, `auto`, and `shadow`), alongside zero-copy `query_polars()`, `query_arrow()`, and `import_arrow()` with exact `Decimal128` in Python.
+- **Upgraded Excel Add-in (`ftern serve --addin`)** — Added the **Analyze** tab (Sensitivity, Diff, Review), 1-click 3-Statement Pack, active-cell auto-staging, cell holds, breakback, scenario switching, interactive lineage tree, and native chart insertion.
+- **Worked ERP → CPM Examples** — Standalone PyPI-first live sandbox notebooks ([`quickbooks_sandbox.ipynb`](notebooks/erp-connectors/quickbooks_sandbox.ipynb), [`xero_sandbox.ipynb`](notebooks/erp-connectors/xero_sandbox.ipynb)) plus a reference interactive CPM UI example ([`notebooks/erp-connectors/studio/`](notebooks/erp-connectors/studio/)) demonstrating how to ask any AI agent (Claude Code, Codex, Antigravity, etc.) to build an interactive FP&A app on top of `ftern`'s typed, guarded verbs.
 
 ## Why it matters
 
@@ -59,10 +69,10 @@ The [guide](guide/) covers each feature in depth:
 
 - **Exact Money & Dimensional Driver Models (`Tern`)** — Typed currencies (`money<USD>`), units (`quantity<seat>`), explicit aggregation, replication safety (never silently duplicates across dimensions), blank ≠ zero, and pure user/workspace KPI functions. Runs on a hybrid engine by default (`calc_backend = auto`): small nodes stay native in Rust while large eligible nodes push down to DuckDB with exact decimal arithmetic.
 - **Double-Entry Ledger & Three-Statement Plans** — Load multi-year trial balances (`load-tb`), post balanced journals, run `plan_postings_v1` to turn driver forecasts into double-entry plan entries, and produce tying **Income Statement**, **Balance Sheet**, **Direct & Indirect Cash Flow**, and **Cash Forecast**.
-- **27 Built-in Financial Operators** — Close, subledger tie-outs, ASC 606 revenue recognition, prepaid/accrual/depreciation schedules, variance explain, Price-Volume-Mix (PVM), waterfalls, rolling forecasts, direct/stepdown/reciprocal allocations, SaaS ARR bridges & cohort retention, headcount rosters, debt schedules, FX remeasurement/translation (CTA), and multi-entity consolidation.
-- **Versions, Scenarios & Safe Writeback** — Inherited scenarios (`Budget`, `Fcst`, `Downside`, `Upside`), `set` / exact largest-remainder `spread` / `adjust` / `clear` / `breakback`, cell `hold`s, atomic batch writes, optimistic concurrency (`if_seq` → `FTERN_CONFLICT`), `dry_run` previews, and version locks.
-- **Host-Only ERP Connectors** — Pull actuals and reference data from **QuickBooks Online** and **Xero** (`ftern connect`) through immutable SHA-256 snapshots, three-way exact tie-outs against ERP control totals, idempotent re-syncs, and append-only period reloads. Gated behind `allow_remote_sources` and never reachable by agents.
-- **Live Excel Add-in, `.xlsx` / Parquet & Zero-Copy Arrow I/O** — Thin Office.js add-in (`ftern serve --addin`) with 1-click Historical + Forecast Three Statements, a visual Pivot Builder (dates across columns, line items as rows), staged writeback, cell lineage `Explain`, and custom functions (`FTERN.VALUE`, `FTERN.QUERY`, `FTERN.STAMP`). Plus host-side Excel/CSV/Parquet import/export and zero-copy Arrow / Polars interchange with exact `Decimal128` columns.
+- **29 Built-in Financial Operators** — Close, subledger tie-outs, ASC 606 revenue recognition, prepaid/accrual/depreciation schedules, variance explain, Price-Volume-Mix (PVM), waterfalls, 1D/2D sensitivity grids & tornado rankings (`sensitivity_v1`), automated close & plan health review (`review_v1`), rolling forecasts, direct/stepdown/reciprocal allocations, SaaS ARR bridges & cohort retention, headcount rosters, debt schedules, FX remeasurement/translation (CTA), and multi-entity consolidation.
+- **Versions, Scenarios, Diff & Safe Writeback** — Inherited scenarios (`Budget`, `Fcst`, `Downside`, `Upside`), structured version & time-travel `diff`, `set` / exact largest-remainder `spread` / `adjust` / `clear` / `breakback`, cell `hold`s, atomic batch writes, optimistic concurrency (`if_seq` → `FTERN_CONFLICT`), `dry_run` previews, and version locks.
+- **Host-Only ERP Connectors (`ftern-connect`)** — Pull actuals and reference data from **QuickBooks Online** and **Xero** (`ftern connect`) over OAuth 2.0 loopback through immutable SHA-256 snapshots, three-way exact tie-outs against ERP control totals, FX rates, segments/tracking categories, idempotent re-syncs, and append-only period reloads. Gated behind `allow_remote_sources` and never reachable by agents.
+- **Live Excel Add-in, `.xlsx` / Parquet & Zero-Copy Arrow I/O** — Thin Office.js add-in (`ftern serve --addin`) with 1-click Historical + Forecast 3-Statement Pack, a visual Pivot Builder (dates across columns, line items as rows), Analyze tab (Sensitivity, Diff, Review), active-cell auto-staging, cell holds, breakback, scenario switching, interactive lineage tree, native charts, and custom functions (`FTERN.VALUE`, `FTERN.QUERY`, `FTERN.STAMP`). Plus host-side Excel/CSV/Parquet import/export and zero-copy Arrow / Polars interchange with exact `Decimal128` columns.
 - **Agent-First & Auditable** — One audited `Agent::call(verb, args)` entrypoint shared by the CLI, **MCP** (`ftern mcp --read-only`), **HTTP** (`ftern serve`), Python, Node, and Excel. Append-only storage, SHA-256 hash-chained audit log (`ftern verify`), bi-temporal time travel (`--as-recorded`), and guarded read-only SQL.
 
 ---
@@ -70,9 +80,9 @@ The [guide](guide/) covers each feature in depth:
 ## Install
 
 ```sh
-cargo install ftern-cli      # the `ftern` CLI (or download a binary from GitHub Releases)
-pip install ftern            # Python (or with uv: `uv add ftern`, or `uv pip install ftern`)
-cargo add ftern              # Rust library
+cargo install ftern-cli --locked   # the `ftern` CLI (or download a prebuilt binary from GitHub Releases)
+pip install ftern                  # Python (or with uv: `uv add ftern`, or `uv pip install ftern`)
+cargo add ftern                    # Rust library (plus `cargo add ftern-connect` for host-only ERP connectors)
 ```
 
 ## Quick Start
@@ -110,7 +120,7 @@ $B --ws plan.ftern --as-recorded 2026-11-21T10:00:00Z query "query Revenue by Pr
 $B --ws plan.ftern verify
 ```
 
-Guided walkthrough notebooks are in [`notebooks/`](notebooks/): a CLI tour from a public 10-K, a three-statement SaaS plan, ASC 606 revenue recognition, price-volume-mix, SaaS ARR and retention, and host-only ERP connectors with zero-copy Arrow interchange.
+Guided walkthrough notebooks are in [`notebooks/`](notebooks/): a full end-to-end trial-balance FP&A walkthrough, a CLI tour from a public 10-K, a three-statement SaaS plan, ASC 606 revenue recognition, price-volume-mix, SaaS ARR and retention, standalone PyPI-first QuickBooks Online and Xero sandbox notebooks ([`quickbooks_sandbox.ipynb`](notebooks/erp-connectors/quickbooks_sandbox.ipynb), [`xero_sandbox.ipynb`](notebooks/erp-connectors/xero_sandbox.ipynb)), and a reference agent-built interactive CPM UI example ([`notebooks/erp-connectors/studio/`](notebooks/erp-connectors/studio/)).
 
 ---
 
@@ -148,10 +158,11 @@ ftern --ws plan.ftern serve --http 127.0.0.1:7471 --addin
 ```
 
 Sideload [`addin/manifest.xml`](addin/manifest.xml) in Excel (Mac, Windows, Excel for the Web, or M365 Admin Center) to access:
-- **Statements tab:** 1-click Historical + Forecast P&L, Balance Sheet, and Cash Flow (dates across columns, line items as rows, `identity_ok` verified).
+- **Statements tab:** 1-click 3-Statement Pack and Historical + Forecast P&L, Balance Sheet, and Cash Flow (dates across columns, line items as rows, `identity_ok` verified).
 - **Pivot tab:** Visual PivotTable-style builder over every model measure, metric, and input — no manual query typing required.
-- **Plan tab:** Staged writeback with `dry_run` preview, atomic batch commit, and `FTERN_CONFLICT` refresh-and-replay.
-- **Inspect tab:** Active-cell `Explain` lineage tree, drill-down, and Refresh All + `_ftern_pack_stamp`.
+- **Plan tab:** Active-cell auto-staging, cell holds, top-down breakback, scenario switching, staged writeback with `dry_run` preview, atomic batch commit, and `FTERN_CONFLICT` refresh-and-replay.
+- **Analyze tab:** Built-in Sensitivity grids & tornado rankings, structured version `Diff`, and one-shot `Review` close/plan health packs.
+- **Inspect tab:** Active-cell interactive `Explain` lineage tree, native chart insertion, drill-down, and Refresh All + `_ftern_pack_stamp`.
 - **Custom Functions:** `=FTERN.VALUE(...)`, `=FTERN.QUERY(...)`, and `=FTERN.STAMP()`.
 
 ### Host-Side Excel, CSV & Parquet Export / Import
@@ -173,7 +184,7 @@ Every surface calls the exact same `Agent::call(verb, args)` interface, with ide
 
 | Surface | Usage |
 |---|---|
-| **MCP (AI Assistants)** | `ftern --ws plan.ftern mcp --read-only`. Every tool carries its argument schema and a worked example; `ftern_run` lists all 27 operators |
+| **MCP (AI Assistants)** | `ftern --ws plan.ftern mcp --read-only`. Every tool carries its argument schema and a worked example; `ftern_run` lists all 29 operators |
 | **JSON over HTTP(S)** | `ftern --ws plan.ftern serve --http 127.0.0.1:7470 --read-only` (loopback default; `--allow-remote` requires `FTERN_SERVE_TOKEN`) |
 | **Python** (`crates/ftern-py`) | `pip install ftern` or `uv add ftern` (or `cd crates/ftern-py && maturin develop` from a clone). Exact `Decimal` amounts, pandas frames, and zero-copy Arrow / Polars interchange (`Decimal128`) |
 | **Node** (`crates/ftern-node`) | Development build from a clone (not on npm yet): see [Node binding](#node-binding-development-build) below. Exact string/decimal `Money` values |
