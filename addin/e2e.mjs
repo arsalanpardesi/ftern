@@ -401,8 +401,18 @@ async function explainScenario(pane, label, pivots) {
     excel.book.selected = { rowIndex: 3, columnIndex: 1 };
     const key = keys.find((k) => k[0] === `${p}!R4C2`);
     await click("btn-explain");
-    const out = el("explain-output").textContent;
-    if (key) assert.ok(out.startsWith(`${key[1]}:`), `${label}: explain on ${p} R4C2 explains ${key[1]}, got ${out.split("\n")[0]}`);
+    const tree = el("explain-tree");
+    const findName = (node) => {
+      if (!node) return "";
+      if (node.classList?.contains("tree-name")) return node.textContent;
+      for (const ch of node.children ?? []) {
+        const hit = findName(ch);
+        if (hit) return hit;
+      }
+      return "";
+    };
+    const rootName = findName(tree);
+    if (key) assert.equal(rootName, key[1], `${label}: explain on ${p} R4C2 explains ${key[1]}, got ${JSON.stringify(rootName)}`);
   }
 }
 

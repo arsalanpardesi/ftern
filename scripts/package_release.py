@@ -183,7 +183,7 @@ def checksums(out, target):
     for path in sorted(glob.glob(os.path.join(out, "*", "*"))):
         with open(path, "rb") as f:
             lines.append("%s  %s" % (hashlib.sha256(f.read()).hexdigest(), os.path.relpath(path, out).replace(os.sep, "/")))
-    with open(os.path.join(out, "SHA256SUMS-%s.txt" % target), "w") as f:
+    with open(os.path.join(out, "SHA256SUMS-%s.txt" % target), "w", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
 
 
