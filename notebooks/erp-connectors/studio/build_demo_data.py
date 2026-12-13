@@ -28,13 +28,38 @@ Q6 = lambda x: x.quantize(D("0.000001"), ROUND_HALF_EVEN)
 
 
 def find_ftern() -> Path:
-    candidates = [
+    candidates: list[Path] = []
+    env_bin = os.environ.get("FTERN_BIN", "").strip()
+    if env_bin:
+        p = Path(os.path.expanduser(env_bin)).resolve()
+        if p.exists():
+            candidates.append(p)
+    on_path = shutil.which("ftern")
+    if on_path:
+        candidates.append(Path(on_path).resolve())
+    cargo_bin = Path.home() / ".cargo" / "bin" / ("ftern.exe" if os.name == "nt" else "ftern")
+    if cargo_bin.exists():
+        candidates.append(cargo_bin.resolve())
+    local = [
         p
         for p in [REPO / "target" / "release" / "ftern", REPO / "target" / "debug" / "ftern"]
         if p.exists()
     ]
-    assert candidates, "Build ftern-cli first (`cargo build -p ftern-cli`)"
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+    if local:
+        candidates.append(max(local, key=lambda p: p.stat().st_mtime).resolve())
+
+    seen: set[Path] = set()
+    for p in candidates:
+        if p in seen:
+            continue
+        seen.add(p)
+        if subprocess.run([str(p), "connect", "--help"], capture_output=True, text=True).returncode == 0:
+            return p
+
+    raise RuntimeError(
+        "Install ftern>=0.1.2 CLI via GitHub Releases (https://github.com/arsalanpardesi/ftern/releases/latest) "
+        "or `cargo install ftern-cli --version 0.1.2 --locked` (or set FTERN_BIN)."
+    )
 
 
 FUNCTIONS_TERN = """# Pure reusable FP&A KPI functions
@@ -159,7 +184,7 @@ def write_snapshot(
         "account": account,
         "grain": "trial_balance",
         "extracted_at": "2026-12-12T00:00:00Z",
-        "extracted_by": f"{connector}@0.1.1",
+        "extracted_by": f"{connector}@0.1.2",
         "content_sha256": hashlib.sha256(raw).hexdigest(),
         "row_counts": {
             "accounts": len(accounts),
