@@ -69,9 +69,10 @@ const tree   = await callVerb("explain", {
 
 ### Option B: Use the included local proxy (`serve_studio.py`)
 
-[`serve_studio.py`](serve_studio.py) is a reference zero-dependency Python loopback server (`127.0.0.1:7480`) that exposes a same-origin verb proxy (`/api/<erp>/call/<verb>`) enforcing the strict view-kit allowlist (`orient`, `head`, `query`, `run`, `explain`, `diff`, `verify`, `members`, `detail`, `lineage`, `tools`, `write`, `hold`) and rejecting `sql`, `post`, `data`, `model_apply`, and host-only commands with `403 FTERN_GUARD`:
+[`serve_studio.py`](serve_studio.py) is a reference Python loopback server (`127.0.0.1:7480`) that runs directly against the **PyPI `ftern>=0.1.2` package** (`pip install "ftern>=0.1.2"`, or falls back to an installed `ftern` CLI binary) and exposes a same-origin verb proxy (`/api/<erp>/call/<verb>`) enforcing the strict view-kit allowlist (`orient`, `head`, `query`, `run`, `explain`, `diff`, `verify`, `members`, `detail`, `lineage`, `tools`, `write`, `hold`) and rejecting `sql`, `post`, `data`, `model_apply`, and host-only commands with `403 FTERN_GUARD`:
 
 ```sh
+pip install "ftern>=0.1.2"
 python3 notebooks/erp-connectors/studio/serve_studio.py \
   --qbo /tmp/ftern_qbo_sandbox/qbo_sandbox.ftern \
   --xero /tmp/ftern_xero_sandbox/xero_sandbox.ftern \
@@ -106,6 +107,8 @@ To commit a previewed edit safely with optimistic concurrency, pass `"dry_run": 
 - **Content is data (XSS-safe):** Every engine label, account name, and identifier is rendered via `textContent`, never `innerHTML`.
 
 ## Regenerating `demo_data.js`
+
+Requires an `ftern>=0.1.2` CLI binary on `PATH` (from [GitHub Releases](https://github.com/arsalanpardesi/ftern/releases/latest) or `cargo install ftern-cli --version 0.1.2 --locked`):
 
 ```sh
 python3 notebooks/erp-connectors/studio/build_demo_data.py

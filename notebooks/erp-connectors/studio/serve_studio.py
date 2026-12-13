@@ -20,7 +20,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -61,19 +64,36 @@ STATIC_FILES: dict[str, tuple[Path, str]] = {
 MAX_BODY_BYTES = 256 * 1024
 
 
-def find_ftern() -> Path:
-    candidates = [
-        p
-        for p in [REPO / "target" / "release" / "ftern", REPO / "target" / "debug" / "ftern"]
-        if p.exists()
-    ]
-    if not candidates:
-        raise SystemExit("Build ftern-cli first: `cargo build -p ftern-cli`")
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+def find_ftern() -> Path | None:
+    """Locate an installed ftern>=0.1.2 CLI binary (fallback when PyPI `ftern` is not installed)."""
+    candidates: list[Path] = []
+    env_bin = os.environ.get("FTERN_BIN", "").strip()
+    if env_bin:
+        p = Path(os.path.expanduser(env_bin)).resolve()
+        if p.exists():
+            candidates.append(p)
+    on_path = shutil.which("ftern")
+    if on_path:
+        candidates.append(Path(on_path).resolve())
+    cargo_bin = Path.home() / ".cargo" / "bin" / ("ftern.exe" if os.name == "nt" else "ftern")
+    if cargo_bin.exists():
+        candidates.append(cargo_bin.resolve())
+    for p in [REPO / "target" / "release" / "ftern", REPO / "target" / "debug" / "ftern"]:
+        if p.exists():
+            candidates.append(p.resolve())
+    seen: set[Path] = set()
+    for p in candidates:
+        if p in seen:
+            continue
+        seen.add(p)
+        if subprocess.run([str(p), "connect", "--help"], capture_output=True, text=True).returncode == 0:
+            return p
+    return None
 
 
 class StudioState:
-    def __init__(self, ftern_bin: Path, workspaces: dict[str, Path], read_only: bool) -> None:
+    def __init__(self, ftern_py, ftern_bin: Path | None, workspaces: dict[str, Path], read_only: bool) -> None:
+        self.ftern_py = ftern_py
         self.ftern_bin = ftern_bin
         self.workspaces = workspaces
         self.read_only = read_only
@@ -131,24 +151,34 @@ class StudioState:
                 },
             }
 
-        cmd = [str(self.ftern_bin), "--ws", str(ws_path), "--actor", "studio"]
-        if as_recorded:
-            cmd.extend(["--as-recorded", str(as_recorded)])
-        cmd.append("call")
-        if self.read_only:
-            cmd.append("--read-only")
-        cmd.extend([verb, json.dumps(args)])
+        if self.ftern_py is not None:
+            with self.locks[erp]:
+                ws = self.ftern_py.open(ws_path, actor="studio", read_only=self.read_only)
+                try:
+                    target = ws.as_recorded(str(as_recorded)) if as_recorded else ws
+                    raw = target._w.call(verb, json.dumps(args))
+                finally:
+                    del ws
+        else:
+            assert self.ftern_bin is not None
+            cmd = [str(self.ftern_bin), "--ws", str(ws_path), "--actor", "studio"]
+            if as_recorded:
+                cmd.extend(["--as-recorded", str(as_recorded)])
+            cmd.append("call")
+            if self.read_only:
+                cmd.append("--read-only")
+            cmd.extend([verb, json.dumps(args)])
 
-        with self.locks[erp]:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        raw = (res.stdout or res.stderr).strip()
+            with self.locks[erp]:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            raw = (res.stdout or res.stderr).strip()
         try:
             payload = json.loads(raw)
         except json.JSONDecodeError:
             return 500, {
                 "ok": False,
                 "verb": verb,
-                "error": {"code": "FTERN_INTERNAL", "message": raw or f"ftern exited {res.returncode}"},
+                "error": {"code": "FTERN_INTERNAL", "message": raw or "ftern call failed"},
             }
         status = 200 if payload.get("ok") else 400
         return status, payload
@@ -233,12 +263,20 @@ def main() -> None:
     ap.add_argument("--open", action="store_true", help="Open the studio in your default browser")
     args = ap.parse_args()
 
-    ftern_bin = find_ftern()
-    state = StudioState(ftern_bin, {"qbo": args.qbo, "xero": args.xero}, args.read_only)
+    ftern_py = None
+    if importlib.util.find_spec("ftern") is not None:
+        import ftern as ftern_py  # type: ignore[no-redef]
+    ftern_bin = None if ftern_py is not None else find_ftern()
+    if ftern_py is None and ftern_bin is None:
+        raise SystemExit(
+            "Install ftern from PyPI (`pip install 'ftern>=0.1.2'`) or install the ftern>=0.1.2 CLI "
+            "(`cargo install ftern-cli --version 0.1.2 --locked` or download from GitHub Releases)."
+        )
+    state = StudioState(ftern_py, ftern_bin, {"qbo": args.qbo, "xero": args.xero}, args.read_only)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
     url = f"http://127.0.0.1:{args.port}/"
     print(f"ftern Generative Studio listening on {url}")
-    print(f"  ftern CLI: {ftern_bin}")
+    print(f"  backend:   {'PyPI ftern (in-process)' if ftern_py is not None else f'CLI ({ftern_bin})'}")
     print(f"  QBO ws:    {args.qbo} ({'found' if args.qbo.exists() else 'not found - Demo Mode available'})")
     print(f"  Xero ws:   {args.xero} ({'found' if args.xero.exists() else 'not found - Demo Mode available'})")
     print(f"  mode:      {'read-only' if args.read_only else 'read-write (preview -> commit)'}")

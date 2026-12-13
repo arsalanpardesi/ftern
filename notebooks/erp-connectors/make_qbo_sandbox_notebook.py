@@ -34,58 +34,132 @@ Use this notebook to connect `ftern` live to a free **Intuit QuickBooks Online S
    - `FTERN_QBO_CLIENT_SECRET`
    - `FTERN_QBO_REALM_ID` (your Sandbox Company ID)
    - `FTERN_CONNECT_CREDENTIALS` (defaults to `~/.config/ftern/credentials.json`, kept outside the repo with mode `0600`)
-4. Build the `ftern` CLI once from the repository root:
-   ```sh
-   cargo build -p ftern-cli
-   ```
+4. **Install `ftern` (no source checkout or Rust build required):**
+   - **Python FP&A / CPM engine (Part B):** installed automatically from **PyPI** (`pip install "ftern>=0.1.2"`) by the first code cell below.
+   - **Host-only ERP connector CLI (Part A — `ftern connect`):** `ftern-connect` is intentionally host-only (not bundled in the Python wheel so agents/sandboxes cannot make outbound network calls). Install the `ftern` CLI once via either:
+     - Download a prebuilt archive from [GitHub Releases](https://github.com/arsalanpardesi/ftern/releases/latest) and place `ftern` on your `PATH` (or set `FTERN_BIN`), **or**
+     - `cargo install ftern-cli --version 0.1.2 --locked`
 
 ## What this notebook covers
 
-**Part A — Live QuickBooks Online Sandbox Sync**
-1. **Credentials & `.env` loading** (never prints secrets)
+**Part A — Live QuickBooks Online Sandbox Sync (host-only `ftern connect` CLI)**
+1. **PyPI `ftern` install, CLI check & `.env` loading** (never prints secrets)
 2. **Host-only network gate** (`allow_remote_sources = false` refuses live calls until explicitly enabled)
 3. **OAuth 2.0 loopback flow** (`ftern connect auth` on `http://localhost:8787/callback`)
 4. **Live connectivity check** (`ftern connect test`)
 5. **Chart of accounts discovery & mapping** (`ftern connect propose` → `account_map`)
 6. **Dry-run tie-out, live sync with immutable SHA-256 snapshot, idempotent replay & actual statements**
 
-**Part B — Full CPM, Budgeting, Forecasting & Governance on Top of QuickBooks**
-7. **Driver-based Budget calibrated from live QuickBooks actuals**, top-down **spread**, **hold + breakback**, KPI queries & formula lineage (`ftern explain`)
+**Part B — Full CPM, Budgeting, Forecasting & Governance on Top of QuickBooks (PyPI `ftern` Python API)**
+7. **Driver-based Budget calibrated from live QuickBooks actuals**, top-down **spread**, **hold + breakback**, KPI queries & formula lineage (`ws.explain`)
 8. **Period close & integrated Three-Statement Budget + Cash Forecast** (`close_period_v1`, `plan_postings_v1`, `income_statement_v1`, `balance_sheet_v1`, `cash_flow_indirect_v1`, `cash_forecast_v1`)
 9. **Rolling Forecast & Exact Cost Allocation** (`rolling_forecast_v1`, `allocate_v1`)
 10. **Multi-Scenario Modeling (`Budget` vs `Downside` vs `Upside`), Variance Explain, Waterfall Bridge & 2D/Tornado Sensitivity** (`variance_explain_v1`, `waterfall_v1`, `sensitivity_v1`)
-11. **CPM Governance & Board Pack:** version diff, automated close/plan health review (`review_v1`), workspace KPI functions, version lock (`FTERN_VERSION_LOCK`), time travel (`--as-recorded`), Excel `.xlsx` exports, guarded read-only SQL & SHA-256 audit verification (`ftern verify`)
+11. **CPM Governance & Board Pack:** version diff (`ws.diff`), automated close/plan health review (`review_v1`), workspace KPI functions (`ws.define_function`), version lock (`FTERN_VERSION_LOCK`), time travel (`ws.as_recorded`), Excel `.xlsx` exports (`ws.export_statement` / `ws.export_query`), guarded read-only SQL (`ws.sql`) & SHA-256 audit verification (`ws.verify`)
 """,
     ),
     (
         "code",
         """import datetime
+import importlib.metadata
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import webbrowser
 from decimal import Decimal as D, ROUND_HALF_EVEN
 from pathlib import Path
 
-# 1. Locate repository root and newest built ftern CLI binary
-REPO = Path.cwd().resolve()
-while not (REPO / "Cargo.toml").exists() and REPO != REPO.parent:
-    REPO = REPO.parent
-
-candidates = [
-    p
-    for p in [REPO / "target" / "release" / "ftern", REPO / "target" / "debug" / "ftern"]
-    if p.exists()
-]
-assert candidates, "Build ftern-cli first: `cargo build -p ftern-cli` (or `--release`)"
-FTERN = max(candidates, key=lambda p: p.stat().st_mtime)
+# 1. Install/upgrade ftern>=0.1.2 from PyPI if missing or older (used directly for all Part B CPM/FP&A cells)
+def _ver_tuple(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\\d+", v)[:3])
 
 
-# 2. Load .env from repository root (reloads edited non-empty values; never prints secrets)
+if importlib.util.find_spec("ftern") is None or _ver_tuple(importlib.metadata.version("ftern")) < (0, 1, 2):
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "--upgrade", "ftern>=0.1.2"])
+import ftern
+
+
+# 2. Locate an ftern>=0.1.2 CLI binary with `ftern connect` (used for host-only Part A; no repo checkout needed)
+def _cli_supports_connect(path: Path) -> bool:
+    res = subprocess.run([str(path), "connect", "--help"], capture_output=True, text=True)
+    return res.returncode == 0
+
+
+def find_ftern_cli() -> Path:
+    found_old: list[str] = []
+    candidates: list[Path] = []
+
+    env_bin = os.environ.get("FTERN_BIN", "").strip()
+    if env_bin:
+        p = Path(os.path.expanduser(env_bin)).resolve()
+        if not p.exists():
+            raise RuntimeError(f"FTERN_BIN points to a missing file: {p}")
+        candidates.append(p)
+
+    on_path = shutil.which("ftern")
+    if on_path:
+        candidates.append(Path(on_path).resolve())
+
+    cargo_bin = Path.home() / ".cargo" / "bin" / ("ftern.exe" if os.name == "nt" else "ftern")
+    if cargo_bin.exists():
+        candidates.append(cargo_bin.resolve())
+
+    # Optional fallback if running inside a local source checkout
+    cur = Path.cwd().resolve()
+    while True:
+        if (cur / "Cargo.toml").exists():
+            local = [
+                p
+                for p in [cur / "target" / "release" / "ftern", cur / "target" / "debug" / "ftern"]
+                if p.exists()
+            ]
+            if local:
+                candidates.append(max(local, key=lambda p: p.stat().st_mtime).resolve())
+            break
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+
+    seen: set[Path] = set()
+    for p in candidates:
+        if p in seen:
+            continue
+        seen.add(p)
+        if _cli_supports_connect(p):
+            return p
+        ver = subprocess.run([str(p), "--version"], capture_output=True, text=True).stdout.strip() or "unknown"
+        found_old.append(f"{p} ({ver})")
+
+    note = f"Found older ftern CLI(s) without `ftern connect`: {', '.join(found_old)}\\n" if found_old else ""
+    raise RuntimeError(
+        f"{note}Could not find an `ftern>=0.1.2` CLI binary (needed for host-only `ftern connect` in Part A).\\n"
+        "Install/upgrade without cloning or building the source repo via either:\\n"
+        "  1. Prebuilt binary: https://github.com/arsalanpardesi/ftern/releases/latest (put `ftern` on PATH or set FTERN_BIN)\\n"
+        "  2. crates.io:       cargo install ftern-cli --version 0.1.2 --locked"
+    )
+
+
+FTERN = find_ftern_cli()
+
+
+# 3. Load .env (searches current directory upwards; reloads edited non-empty values; never prints secrets)
+def find_env_file() -> Path:
+    cur = Path.cwd().resolve()
+    while True:
+        cand = cur / ".env"
+        if cand.exists():
+            return cand
+        if cur == cur.parent:
+            return Path.cwd().resolve() / ".env"
+        cur = cur.parent
+
+
 def load_dotenv(path: Path) -> dict[str, str]:
     loaded: dict[str, str] = {}
     if not path.exists():
@@ -109,7 +183,7 @@ def load_dotenv(path: Path) -> dict[str, str]:
     return loaded
 
 
-ENV_FILE = REPO / ".env"
+ENV_FILE = find_env_file()
 load_dotenv(ENV_FILE)
 
 # Expand ~ in FTERN_CONNECT_CREDENTIALS (Rust reads the raw path without shell tilde expansion)
@@ -126,7 +200,11 @@ HAS_ENV_TOKENS = bool(
     or os.environ.get("FTERN_QBO_REFRESH_TOKEN", "").strip()
 )
 
-print("ftern binary:             ", FTERN.relative_to(REPO))
+print(
+    f"Python {sys.version.split()[0]} | ftern {importlib.metadata.version('ftern')} (PyPI) | "
+    f"spec {ftern.spec_version()}"
+)
+print("ftern CLI (Part A):       ", FTERN)
 print(".env file:                ", ENV_FILE if ENV_FILE.exists() else "MISSING (copy .env.example to .env)")
 print("FTERN_QBO_CLIENT_ID:      ", "[SET]" if HAS_CLIENT_ID else "[MISSING]")
 print("FTERN_QBO_CLIENT_SECRET:  ", "[SET]" if HAS_CLIENT_SECRET else "[MISSING]")
@@ -332,13 +410,25 @@ def cli(*args, check: bool = True):
     return res
 
 
-def run_op(operator: str, **args) -> dict:
-    res = cli("--json", "run", operator, "--args", json.dumps(args))
-    return json.loads(res.stdout)
+def money_dec(val) -> D:
+    if isinstance(val, ftern.Money):
+        return val.amount
+    if isinstance(val, D):
+        return val
+    return D(str(val).split()[0])
 
 
-def money_dec(text: str) -> D:
-    return D(str(text).split()[0])
+def print_table(rows: list[dict], columns: list[str] | None = None) -> None:
+    if not rows:
+        print("(no rows)")
+        return
+    cols = columns or list(rows[0].keys())
+    str_rows = [[str(r.get(c, "")) for c in cols] for r in rows]
+    widths = [max(len(c), *(len(r[i]) for r in str_rows)) for i, c in enumerate(cols)]
+    print("  " + " | ".join(c.ljust(widths[i]) for i, c in enumerate(cols)))
+    print("  " + "-+-".join("-" * w for w in widths))
+    for r in str_rows:
+        print("  " + " | ".join(r[i].ljust(widths[i]) for i in range(len(cols))))
 
 
 # Load model into workspace
@@ -586,31 +676,36 @@ assert all(p["status"] == "unchanged" and p["entries_posted"] == 0 for p in repl
     ),
     (
         "markdown",
-        """## 6. Inspect Synced QuickBooks Actuals (Statements & Snapshot Manifest)
+        """## 6. Inspect Synced QuickBooks Actuals via PyPI `ftern` (Statements & Snapshot Manifest)
 
-Verify that the live QuickBooks Online actuals tie through `trial_balance_v1`, `income_statement_v1`, and `balance_sheet_v1`, and inspect the archived snapshot manifest.
+From this point forward, we open the synced `.ftern` workspace directly in-process using the **PyPI `ftern` Python package** (`ws = ftern.open(WS_PATH)`). Every figure returns as an exact `ftern.Money` / `Decimal` value—no subprocess calls needed.
+
+*(Note: DuckDB holds a single-writer lock while `ws` is open; if you re-run Part A `ftern connect` commands later, run `del ws` or restart from Step 1 first.)*
 """,
     ),
     (
         "code",
-        """tb_act = run_op("trial_balance_v1", book="mgmt", period=P_TO)
-assert tb_act["ok"] and tb_act["summary"]["identity_ok"]
-print(f"Actual Trial Balance ({P_TO}): debit={tb_act['summary']['total_debit']} == credit={tb_act['summary']['total_credit']}")
+        """ws = ftern.open(WS_PATH)
 
-inc_act = run_op("income_statement_v1", book="mgmt", **{"from": P_FROM, "to": P_TO})
-assert inc_act["ok"] and inc_act["summary"]["identity_ok"]
+tb_act = ws.run("trial_balance_v1", book="mgmt", period=P_TO)
+assert tb_act.identity_ok
+print(f"Actual Trial Balance ({P_TO}): debit={tb_act.summary['total_debit']} == credit={tb_act.summary['total_credit']}")
+
+inc_act = ws.run("income_statement_v1", book="mgmt", **{"from": P_FROM, "to": P_TO})
+assert inc_act.identity_ok
 print(f"\\nActual Income Statement ({P_FROM}..{P_TO}):")
 act_lines = {}
-for row in inc_act["detail"]["first_page"]:
-    act_lines[row[0]] = money_dec(row[1])
-    print(f"  {row[0]:<18} {row[1]:>16}")
+for row in inc_act.first_page:
+    vals = list(row.values())
+    act_lines[vals[0]] = money_dec(vals[1])
+    print(f"  {vals[0]:<18} {str(vals[1]):>16}")
 
-bs_act = run_op("balance_sheet_v1", book="mgmt", period=P_TO)
-assert bs_act["ok"] and bs_act["summary"]["identity_ok"]
+bs_act = ws.run("balance_sheet_v1", book="mgmt", period=P_TO)
+assert bs_act.identity_ok
 print(
-    f"\\nActual Balance Sheet ({P_TO}): assets={bs_act['summary']['assets']} | "
-    f"liabilities={bs_act['summary']['liabilities']} | equity={bs_act['summary']['equity']} "
-    f"(CYE={bs_act['summary']['current_year_earnings']})"
+    f"\\nActual Balance Sheet ({P_TO}): assets={bs_act.summary['assets']} | "
+    f"liabilities={bs_act.summary['liabilities']} | equity={bs_act.summary['equity']} "
+    f"(CYE={bs_act.summary['current_year_earnings']})"
 )
 
 manifest = json.loads((SNAP_DIR / "manifest.json").read_text(encoding="utf-8"))
@@ -622,15 +717,15 @@ print(f"\\nArchived snapshot: {manifest['snapshot_id']} | sha256={manifest['cont
         """---
 # Part B — Full CPM, Budgeting, Forecasting & Governance on Top of QuickBooks
 
-Now that QuickBooks actuals are tied out in the `ftern` ledger, every FP&A / CPM capability runs on the same workspace—exact decimals, full lineage, and zero spreadsheet plugs.
+Now that QuickBooks actuals are tied out in the `ftern` ledger, every FP&A / CPM capability runs natively in Python through the PyPI `ftern` package—exact decimals, full lineage, and zero spreadsheet plugs.
 
 ## 7. Calibrate Driver-Based Budget from Live QuickBooks Actuals (+ Spread & Breakback)
 
 We calibrate exact ratios (`CogsRatio`, `OpexRatio`, run-rate monthly revenue, and other expense) directly from the synced QuickBooks income statement, then build the **12-month Budget (`FY+1`)** using three CPM input modes:
-- **Driver import (`import-inputs`):** load monthly calibrated baseline drivers into `Budget`.
-- **Top-down exact spread (`write --mode spread`):** spread an annual `$6,000.00` Capex plan across 12 months by largest remainder (exact to the cent).
-- **Hold + Breakback (`hold` + `breakback`):** lock Q1 `BaseRevenue` and raise the full-year `PlanRevenue` measure target by `+5%` (`via: BaseRevenue`); ftern solves backwards, preserves Q1, and scales Q2–Q4 to hit the exact annual revenue target.
-- **Lineage (`ftern explain`):** trace `PlanNetIncome` back to its formula and every input driver.
+- **Driver writes (`ws.write`):** load monthly calibrated baseline drivers into `Budget`.
+- **Top-down exact spread (`ws.spread`):** spread an annual `$6,000.00` Capex plan across 12 months by largest remainder (exact to the cent).
+- **Hold + Breakback (`ws.hold` + `breakback`):** lock Q1 `BaseRevenue` and raise the full-year `PlanRevenue` measure target by `+5%` (`via="BaseRevenue"`); ftern solves backwards, preserves Q1, and scales Q2–Q4 to hit the exact annual revenue target.
+- **Lineage (`ws.explain`):** trace `PlanNetIncome` back to its formula and every input driver.
 """,
     ),
     (
@@ -666,52 +761,52 @@ print("Calibrated Budget drivers (from live QuickBooks actuals):")
 for k, v in drivers.items():
     print(f"  {k:<18} = {v}")
 
-# 1. Import monthly drivers into Budget
+# 1. Write monthly drivers into Budget
 for k, v in drivers.items():
-    csv_path = WORK / f"driver_{k}.csv"
-    csv_path.write_text("Time,value\\n" + "".join(f"{m},{v}\\n" for m in PLAN_MONTHS), encoding="utf-8")
-    cli("import-inputs", str(csv_path), "--input", k, "--version", "Budget")
+    for m in PLAN_MONTHS:
+        ws.write("Budget", k, {"Time": m}, v)
 
 # 2. Top-down exact spread: $6,000 annual Capex across all 12 months
-cli("write", "Capex", "--version", "Budget", "--cell", f"Time={PLAN_FY}", "--value", "6000.00", "--mode", "spread", "--reason", "Annual Capex budget")
+ws.spread("Budget", "Capex", {"Time": PLAN_FY}, D("6000.00"), reason="Annual Capex budget")
 
 # 3. CPM Hold + Breakback: hold Q1 BaseRevenue fixed and solve backwards for a +5% higher full-year PlanRevenue target
-q_before = json.loads(cli("query", f"query PlanRevenue where Time = {PLAN_FY}", "--version", "Budget", "--format", "json").stdout)
-orig_fy_rev = money_dec(q_before["detail"]["first_page"][0]["PlanRevenue"])
+q_before = ws.query(f"query PlanRevenue where Time = {PLAN_FY}", versions=["Budget"])
+orig_fy_rev = money_dec(q_before.rows[0]["PlanRevenue"])
 target_fy_rev = q2(orig_fy_rev * D("1.05"))
-cli("call", "hold", json.dumps({"version": "Budget", "input": "BaseRevenue", "cell": {"Time": f"{PLAN_FY}.Q1"}, "held": True}))
-bb = json.loads(
-    cli(
-        "call",
-        "write",
-        json.dumps(
-            {
-                "version": "Budget",
-                "target": "PlanRevenue",
-                "cell": {"Time": PLAN_FY},
-                "value": str(target_fy_rev),
-                "mode": "breakback",
-                "via": "BaseRevenue",
-                "reason": "Q2-Q4 expansion target with Q1 held",
-            }
-        ),
-    ).stdout
+ws.hold("Budget", "BaseRevenue", {"Time": f"{PLAN_FY}.Q1"}, held=True)
+bb = ws.call(
+    "write",
+    version="Budget",
+    target="PlanRevenue",
+    cell={"Time": PLAN_FY},
+    value=target_fy_rev,
+    mode="breakback",
+    via="BaseRevenue",
+    reason="Q2-Q4 expansion target with Q1 held",
 )
 assert bb["ok"], bb
-cli("call", "hold", json.dumps({"version": "Budget", "input": "BaseRevenue", "cell": {"Time": f"{PLAN_FY}.Q1"}, "held": False}))
+ws.hold("Budget", "BaseRevenue", {"Time": f"{PLAN_FY}.Q1"}, held=False)
 
 print(f"\\nQuarterly Budget ({PLAN_FY}) after Q1-held breakback ({orig_fy_rev} -> {target_fy_rev} USD PlanRevenue):")
-print(cli("query", f"query BaseRevenue, PlanRevenue, PlanEbitda, PlanNetIncome, FreeCashFlow by Time.fiscal_quarter where Time in {PLAN_FY}", "--version", "Budget").stdout.strip())
+q_qtr = ws.query(
+    f"query BaseRevenue, PlanRevenue, PlanEbitda, PlanNetIncome, FreeCashFlow by Time.fiscal_quarter where Time in {PLAN_FY}",
+    versions=["Budget"],
+)
+print_table(q_qtr.rows, q_qtr.columns)
 
 print(f"\\nFull-year Budget KPIs ({PLAN_FY}):")
-print(cli("query", f"query PlanRevenue, PlanGrossProfit, PlanEbitda, PlanNetIncome, GrossMarginPct, EbitdaMarginPct, NetMarginPct where Time = {PLAN_FY}", "--version", "Budget").stdout.strip())
+q_kpi = ws.query(
+    f"query PlanRevenue, PlanGrossProfit, PlanEbitda, PlanNetIncome, GrossMarginPct, EbitdaMarginPct, NetMarginPct where Time = {PLAN_FY}",
+    versions=["Budget"],
+)
+print_table(q_kpi.rows, q_kpi.columns)
 
-# 4. Cell formula lineage (ftern explain)
-exp = json.loads(cli("explain", "PlanNetIncome", "--cell", f"Time={PLAN_MONTHS[0]}", "--version", "Budget", "--depth", "2").stdout)
+# 4. Cell formula lineage (ws.explain)
+exp = ws.explain("PlanNetIncome", {"Time": PLAN_MONTHS[0]}, version="Budget", depth=2)
 print(f"\\nLineage for PlanNetIncome ({PLAN_MONTHS[0]}, Budget):")
 def print_tree(node, indent=0):
     formula = f"   = {node['formula']}" if node.get("formula") else ""
-    print("  " * indent + f"{node['node']:<18} {node['value']:>16}{formula}")
+    print("  " * indent + f"{node['node']:<18} {str(node['value']):>16}{formula}")
     for child in node.get("children", []):
         print_tree(child, indent + 1)
 print_tree(exp["tree"])
@@ -731,20 +826,20 @@ QuickBooks gives you historical actuals; `ftern` closes the fiscal year (`close_
     (
         "code",
         """# 1. Close prior fiscal year actual earnings into Retained Earnings (3100)
-close_rep = run_op("close_period_v1", book="mgmt", entity="US", period=f"{CUR_YEAR:04d}-12", post=True)
-assert close_rep["ok"] and close_rep["summary"]["identity_ok"]
-print(f"Closed FY{CUR_YY:02d} into Retained Earnings: {close_rep['summary']}")
+close_rep = ws.run("close_period_v1", book="mgmt", entity="US", period=f"{CUR_YEAR:04d}-12", post=True)
+assert close_rep.identity_ok
+print(f"Closed FY{CUR_YY:02d} into Retained Earnings: {close_rep.summary}")
 
 # 2. Generate balanced double-entry plan postings for Budget
-pp = run_op("plan_postings_v1", version="Budget", book="mgmt")
-assert pp["ok"] and pp["summary"]["identity_ok"]
-print(f"Posted Budget plan entries: {pp['summary']}")
+pp = ws.run("plan_postings_v1", version="Budget", book="mgmt")
+assert pp.identity_ok
+print(f"Posted Budget plan entries: {pp.summary}")
 
 # 3. Run full 3-statement Budget + monthly cash forecast
-b_is = run_op("income_statement_v1", book="mgmt", **{"from": PLAN_MONTHS[0], "to": PLAN_MONTHS[-1], "version": "Budget"})
-b_bs = run_op("balance_sheet_v1", book="mgmt", period=PLAN_MONTHS[-1], version="Budget")
-b_cf = run_op("cash_flow_indirect_v1", book="mgmt", **{"from": PLAN_MONTHS[0], "to": PLAN_MONTHS[-1], "version": "Budget", "strict": True})
-b_cash = run_op("cash_forecast_v1", book="mgmt", **{"from": PLAN_MONTHS[0], "to": PLAN_MONTHS[-1], "version": "Budget"})
+b_is = ws.run("income_statement_v1", book="mgmt", **{"from": PLAN_MONTHS[0], "to": PLAN_MONTHS[-1], "version": "Budget"})
+b_bs = ws.run("balance_sheet_v1", book="mgmt", period=PLAN_MONTHS[-1], version="Budget")
+b_cf = ws.run("cash_flow_indirect_v1", book="mgmt", **{"from": PLAN_MONTHS[0], "to": PLAN_MONTHS[-1], "version": "Budget", "strict": True})
+b_cash = ws.run("cash_forecast_v1", book="mgmt", **{"from": PLAN_MONTHS[0], "to": PLAN_MONTHS[-1], "version": "Budget"})
 
 for label, rep in [
     ("income_statement_v1", b_is),
@@ -752,12 +847,13 @@ for label, rep in [
     ("cash_flow_indirect_v1", b_cf),
     ("cash_forecast_v1", b_cash),
 ]:
-    assert rep["ok"] and rep["summary"]["identity_ok"], (label, rep)
-    print(f"  {label:<24} identity_ok={rep['summary']['identity_ok']} | {rep['summary']}")
+    assert rep.identity_ok, (label, rep.summary)
+    print(f"  {label:<24} identity_ok={rep.identity_ok} | {rep.summary}")
 
 print(f"\\n{PLAN_FY} Budget Income Statement:")
-for row in b_is["detail"]["first_page"]:
-    print(f"  {row[0]:<18} {row[1]:>16}")
+for row in b_is.first_page:
+    vals = list(row.values())
+    print(f"  {vals[0]:<18} {str(vals[1]):>16}")
 """,
     ),
     (
@@ -773,35 +869,35 @@ for row in b_is["detail"]["first_page"]:
         """# 1. Populate Actual monthly revenue from QuickBooks synced months, and forecast remaining month(s) in Fcst
 act_rev_by_month = {}
 for m in SYNCED_MONTHS:
-    mi = run_op("income_statement_v1", book="mgmt", **{"from": m, "to": m})
-    m_rev = next((money_dec(r[1]) for r in mi["detail"]["first_page"] if r[0] == "Revenue"), D("0.00"))
+    mi = ws.run("income_statement_v1", book="mgmt", **{"from": m, "to": m})
+    m_rev = next((money_dec(list(r.values())[1]) for r in mi.first_page if list(r.values())[0] == "Revenue"), D("0.00"))
     act_rev_by_month[m] = m_rev
-    cli("write", "BaseRevenue", "--version", "Actual", "--cell", f"Time={m}", "--value", str(m_rev))
+    ws.write("Actual", "BaseRevenue", {"Time": m}, m_rev)
 
 fcst_months = [f"{CUR_YEAR:04d}-{m:02d}" for m in range(int(FCST_ACTUALS_THROUGH[5:7]) + 1, 13)]
 for m in fcst_months:
-    cli("write", "BaseRevenue", "--version", "Fcst", "--cell", f"Time={m}", "--value", str(monthly_base_rev))
-    cli("write", "RevenueGrowth", "--version", "Fcst", "--cell", f"Time={m}", "--value", "0.05")
+    ws.write("Fcst", "BaseRevenue", {"Time": m}, monthly_base_rev)
+    ws.write("Fcst", "RevenueGrowth", {"Time": m}, D("0.05"))
 
-rf = run_op("rolling_forecast_v1", measure="PlanRevenue", actual="Actual", forecast="Fcst")
-assert rf["ok"] and rf["summary"]["identity_ok"]
+rf = ws.run("rolling_forecast_v1", measure="PlanRevenue", actual="Actual", forecast="Fcst")
+assert rf.identity_ok
 print(f"Rolling Forecast ({CUR_FY}, actuals through {FCST_ACTUALS_THROUGH}):")
-print("  Summary:", rf["summary"])
-for row in rf["detail"]["first_page"]:
-    print(f"  {row[1]}  [{row[2]:<8}]  {row[3]}")
+print("  Summary:", rf.summary)
+for row in rf.first_page:
+    vals = list(row.values())
+    print(f"  {vals[1]}  [{str(vals[2]):<8}]  {vals[3]}")
 
 # 2. Exact overhead allocation (largest remainder: parts sum to pool to the cent)
 opex_pool = act_opex if act_opex > 0 else D("5000.00")
-alloc = run_op(
+alloc = ws.run(
     "allocate_v1",
-    pool=str(opex_pool),
+    pool=opex_pool,
     targets={"FieldServices": "55", "Design": "30", "Maintenance": "15"},
     currency="USD",
 )
-assert alloc["ok"] and alloc["summary"]["identity_ok"]
+assert alloc.identity_ok
 print(f"\\nExact Allocation of QuickBooks OpEx pool ({opex_pool} USD):")
-for row in alloc["detail"]["first_page"]:
-    print(" ", row)
+print_table(alloc.first_page, alloc.columns)
 """,
     ),
     (
@@ -815,7 +911,7 @@ for row in alloc["detail"]["first_page"]:
 Then we prove:
 - **`variance_explain_v1`:** decomposes `Downside − Budget` Net Income by month (`Σ contributions == total variance`).
 - **`waterfall_v1`:** bridges annualized QuickBooks Actual Net Income → `Budget` → `Downside`.
-- **`sensitivity_v1`:** runs both a **2D Grid** (`RevenueGrowth × CogsRatio`) and a **Tornado ranking** across `RevenueGrowth`, `CogsRatio`, and `OpexRatio`.
+- **`sensitivity_v1`:** runs both a **2D Grid** (`RevenueGrowth × OpexRatio`) and a **Tornado ranking** across `RevenueGrowth`, `CogsRatio`, and `OpexRatio`.
 """,
     ),
     (
@@ -825,55 +921,46 @@ down_cogs = q6(min(cogs_ratio + D("0.030000"), D("0.950000")))
 up_opex = q6(max(opex_ratio - D("0.020000"), D("0.050000")))
 
 for m in PLAN_MONTHS:
-    cli("write", "RevenueGrowth", "--version", "Downside", "--cell", f"Time={m}", "--value", "-0.05", "--reason", "Downside demand contraction")
-    cli("write", "CogsRatio", "--version", "Downside", "--cell", f"Time={m}", "--value", str(down_cogs), "--reason", "Downside input inflation")
-    cli("write", "RevenueGrowth", "--version", "Upside", "--cell", f"Time={m}", "--value", "0.15", "--reason", "Upside growth acceleration")
-    cli("write", "OpexRatio", "--version", "Upside", "--cell", f"Time={m}", "--value", str(up_opex), "--reason", "Upside operating leverage")
+    ws.write("Downside", "RevenueGrowth", {"Time": m}, D("-0.05"), reason="Downside demand contraction")
+    ws.write("Downside", "CogsRatio", {"Time": m}, down_cogs, reason="Downside input inflation")
+    ws.write("Upside", "RevenueGrowth", {"Time": m}, D("0.15"), reason="Upside growth acceleration")
+    ws.write("Upside", "OpexRatio", {"Time": m}, up_opex, reason="Upside operating leverage")
 
 print(f"Scenario Comparison ({PLAN_FY}):")
-print(
-    cli(
-        "query",
-        f"query PlanRevenue, PlanGrossProfit, PlanEbitda, PlanNetIncome, FreeCashFlow where Time = {PLAN_FY}",
-        "--version",
-        "Downside",
-        "--version",
-        "Budget",
-        "--version",
-        "Upside",
-    ).stdout.strip()
+q_scen = ws.query(
+    f"query PlanRevenue, PlanGrossProfit, PlanEbitda, PlanNetIncome, FreeCashFlow where Time = {PLAN_FY}",
+    versions=["Downside", "Budget", "Upside"],
 )
+print_table(q_scen.rows, q_scen.columns)
 
 # 2. Variance explain (Downside vs Budget by Time)
-var = run_op("variance_explain_v1", measure="PlanNetIncome", left="Downside", right="Budget", dim="Time")
-assert var["ok"] and var["summary"]["identity_ok"]
-print("\\nVariance Explain (Downside vs Budget PlanNetIncome):", var["summary"])
+var = ws.run("variance_explain_v1", measure="PlanNetIncome", left="Downside", right="Budget", dim="Time")
+assert var.identity_ok
+print("\\nVariance Explain (Downside vs Budget PlanNetIncome):", var.summary)
 
 # 3. Waterfall bridge: Annualized QuickBooks Actual -> Budget -> Downside
 ann_act_ni = q2(act_ni * D(12) / n_months)
-q_ni = json.loads(
-    cli("query", f"query PlanNetIncome where Time = {PLAN_FY}", "--version", "Budget", "--version", "Downside", "--format", "json").stdout
-)
-ni_by_ver = {row["version"]: money_dec(row["PlanNetIncome"]) for row in q_ni["detail"]["first_page"]}
+q_ni = ws.query(f"query PlanNetIncome where Time = {PLAN_FY}", versions=["Budget", "Downside"])
+ni_by_ver = {row["version"]: money_dec(row["PlanNetIncome"]) for row in q_ni.rows}
 bud_ni, down_ni = ni_by_ver["Budget"], ni_by_ver["Downside"]
 
-wf = run_op(
+wf = ws.run(
     "waterfall_v1",
-    opening=str(ann_act_ni),
+    opening=ann_act_ni,
     currency="USD",
     steps=[
-        ["Growth & Budget calibration", str(bud_ni - ann_act_ni)],
-        ["Downside contraction & COGS", str(down_ni - bud_ni)],
+        ["Growth & Budget calibration", bud_ni - ann_act_ni],
+        ["Downside contraction & COGS", down_ni - bud_ni],
     ],
-    close=str(down_ni),
+    close=down_ni,
 )
-assert wf["ok"] and wf["summary"]["identity_ok"]
+assert wf.identity_ok
 print("\\nNet Income Bridge (Annualized QBO Actual -> Budget -> Downside):")
-for step in wf["detail"]["first_page"]:
-    print(f"  {step[0]:<32} delta={step[1]:>14}  running={step[2]:>14}")
+for step in wf.first_page:
+    print(f"  {step['step']:<32} delta={str(step['amount']):>14}  running={str(step['running']):>14}")
 
 # 4. Sensitivity Analysis: 2D Grid + Tornado
-grid = run_op(
+grid = ws.run(
     "sensitivity_v1",
     measure="PlanNetIncome",
     version="Budget",
@@ -883,12 +970,11 @@ grid = run_op(
         {"input": "OpexRatio", "mode": "adjust", "values": ["-10%", "0%", "+10%"]},
     ],
 )
-assert grid["ok"] and grid["summary"]["identity_ok"]
+assert grid.identity_ok
 print("\\n2D Sensitivity Grid (PlanNetIncome: RevenueGrowth x OpexRatio):")
-for row in grid["detail"]["first_page"]:
-    print(" ", row)
+print_table(grid.first_page, grid.columns)
 
-tornado = run_op(
+tornado = ws.run(
     "sensitivity_v1",
     measure="PlanNetIncome",
     version="Budget",
@@ -899,109 +985,96 @@ tornado = run_op(
         {"input": "CogsRatio", "mode": "adjust", "low": "-20%", "high": "+20%"},
     ],
 )
-assert tornado["ok"] and tornado["summary"]["identity_ok"]
+assert tornado.identity_ok
 print("\\nTornado Driver Impact Ranking (PlanNetIncome):")
-for row in tornado["detail"]["first_page"]:
-    print(" ", row)
+print_table(tornado.first_page, tornado.columns)
 """,
     ),
     (
         "markdown",
         """## 11. CPM Governance: Version Diff, Review Pack, Functions, Lock, Time Travel, Excel Export & Audit Chain
 
-Everything an enterprise FP&A team needs to govern the plan built on top of QuickBooks:
-- **`ftern diff`:** structured diff between `Budget` and `Downside`.
+Everything an enterprise FP&A team needs to govern the plan built on top of QuickBooks—all called natively through PyPI `ftern`:
+- **`ws.diff`:** structured diff between `Budget` and `Downside`.
 - **`review_v1`:** one-shot close & plan health pack (model checks, audit chain, 3-statement ties, material variances).
-- **`ftern fn define` / `test`:** register a pure workspace KPI function (`ebitda_conversion`) without modifying model files.
-- **`ftern lock Budget`:** freeze the approved budget (`FTERN_VERSION_LOCK` refuses any subsequent write).
-- **`--as-recorded` time travel:** snapshot timestamp before a Q4 shock, apply the shock, and compare before vs. after.
-- **`ftern export`:** write exact-decimal `.xlsx` board packs (Budget Income Statement + Scenario comparison).
-- **`ftern sql` & `ftern verify`:** guarded read-only SQL over ledger entries + full SHA-256 hash-chained audit verification.
+- **`ws.define_function` / `ws.test_function`:** register a pure workspace KPI function (`ebitda_conversion`) without modifying model files.
+- **`ws.lock_version("Budget")`:** freeze the approved budget (`FTERN_VERSION_LOCK` refuses any subsequent write).
+- **`ws.as_recorded` time travel:** snapshot timestamp before a Q4 shock, apply the shock, and compare before vs. after.
+- **`ws.export_statement` / `ws.export_query`:** write exact-decimal `.xlsx` board packs (Budget Income Statement + Scenario comparison).
+- **`ws.sql` & `ws.verify`:** guarded read-only SQL over ledger entries + full SHA-256 hash-chained audit verification.
 """,
     ),
     (
         "code",
         """# 1. Structured version diff (Budget vs Downside)
-diff_res = json.loads(cli("--json", "diff", "Budget", "Downside").stdout)
-assert diff_res["ok"]
+diff_res = ws.diff("Budget", "Downside")
 print("Version diff (Budget -> Downside):", diff_res["summary"])
 
 # 2. Automated Close & Plan Review Health Pack (review_v1)
-rev = run_op(
+rev = ws.run(
     "review_v1",
     book="mgmt",
     **{"from": PLAN_MONTHS[0], "to": PLAN_MONTHS[-1], "version": "Budget", "compare": "Downside"},
 )
-assert rev["ok"] and rev["summary"]["identity_ok"]
-print("\\nClose & Plan Review Pack (review_v1):", rev["summary"])
-for row in rev["detail"]["first_page"][:10]:
-    print(f"  [{row[0]:<4}] {row[1]:<12} {row[2]:<24} {row[3]:<6} {row[4]}")
+assert rev.identity_ok
+print("\\nClose & Plan Review Pack (review_v1):", rev.summary)
+print_table(rev.first_page[:10], rev.columns)
 
 # 3. Workspace function library (pure, type-checked KPIs)
-cli(
-    "fn",
-    "define",
-    "--source",
+ws.define_function(
     "fn ebitda_conversion(fcf: money<C>, ebitda: money<C>) -> number = safe_div(fcf, ebitda, else: blank)",
-    "--description",
-    "Free cash flow as a share of EBITDA",
+    description="Free cash flow as a share of EBITDA",
 )
-fn_test = json.loads(cli("fn", "test", "ebitda_conversion(10000 USD, 12500 USD)").stdout)
-print("\\nWorkspace KPI function test (ebitda_conversion):", fn_test["rows"])
+fn_test = ws.test_function("ebitda_conversion(10000 USD, 12500 USD)")
+print("\\nWorkspace KPI function test (ebitda_conversion):", fn_test)
 
 # 4. Lock approved Budget -> writes are refused with FTERN_VERSION_LOCK
-print("\\n" + cli("lock", "Budget").stdout.strip())
-locked_try = cli("--json", "write", "RevenueGrowth", "--version", "Budget", "--cell", f"Time={PLAN_MONTHS[0]}", "--value", "0.50", check=False)
-err_code = json.loads(locked_try.stderr)["error"]["code"]
-print("Write to locked Budget refused with:", err_code)
-assert err_code == "FTERN_VERSION_LOCK"
+locked_cells = ws.lock_version("Budget")
+print(f"\\nLocked Budget ({locked_cells} cell(s) frozen)")
+try:
+    ws.write("Budget", "RevenueGrowth", {"Time": PLAN_MONTHS[0]}, D("0.50"))
+    raise AssertionError("Expected FTERN_VERSION_LOCK")
+except ftern.FternError as err:
+    print("Write to locked Budget refused with:", err.code)
+    assert err.code == "FTERN_VERSION_LOCK"
 
-# 5. Time travel (--as-recorded): compare Downside Q4 before and after a late shock
+# 5. Time travel (ws.as_recorded): compare Downside Q4 before and after a late shock
 before_shock = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 time.sleep(0.02)
 for m in PLAN_MONTHS[9:]:
-    cli("write", "RevenueGrowth", "--version", "Downside", "--cell", f"Time={m}", "--value", "-0.15", "--reason", "Q4 shock")
-after_q4 = cli("query", f"query PlanRevenue, PlanNetIncome where Time = {PLAN_FY}.Q4", "--version", "Downside", "--format", "csv").stdout.strip()
-before_q4 = cli("--as-recorded", before_shock, "query", f"query PlanRevenue, PlanNetIncome where Time = {PLAN_FY}.Q4", "--version", "Downside", "--format", "csv").stdout.strip()
+    ws.write("Downside", "RevenueGrowth", {"Time": m}, D("-0.15"), reason="Q4 shock")
+after_q4 = ws.query(f"query PlanRevenue, PlanNetIncome where Time = {PLAN_FY}.Q4", versions=["Downside"]).rows[0]
+before_q4 = ws.as_recorded(before_shock).query(
+    f"query PlanRevenue, PlanNetIncome where Time = {PLAN_FY}.Q4",
+    versions=["Downside"],
+).rows[0]
 print("\\nTime travel (Downside Q4):")
-print("  Before Q4 shock:", before_q4.splitlines()[-1])
-print("  After  Q4 shock:", after_q4.splitlines()[-1])
+print("  Before Q4 shock:", before_q4)
+print("  After  Q4 shock:", after_q4)
 
 # 6. Export Excel board pack (.xlsx with exact decimals preserved)
 is_xlsx = WORK / f"qbo_budget_{PLAN_YEAR}_income_statement.xlsx"
 plan_xlsx = WORK / f"qbo_scenarios_{PLAN_YEAR}.xlsx"
-cli(
-    "export",
-    "statement",
+ws.export_statement(
     "income_statement_v1",
-    "--args",
-    json.dumps({"book": "mgmt", "from": PLAN_MONTHS[0], "to": PLAN_MONTHS[-1], "version": "Budget"}),
-    "--to",
-    str(is_xlsx),
+    is_xlsx,
+    book="mgmt",
+    **{"from": PLAN_MONTHS[0], "to": PLAN_MONTHS[-1], "version": "Budget"},
 )
-cli(
-    "export",
-    "query",
+ws.export_query(
     f"query PlanRevenue, PlanEbitda, PlanNetIncome, FreeCashFlow by Time where Time in {PLAN_FY}",
-    "--version",
-    "Downside",
-    "--version",
-    "Budget",
-    "--version",
-    "Upside",
-    "--to",
-    str(plan_xlsx),
+    plan_xlsx,
+    versions=["Downside", "Budget", "Upside"],
 )
 print(f"\\nExported Excel board packs:\\n  {is_xlsx}\\n  {plan_xlsx}")
 assert is_xlsx.exists() and plan_xlsx.exists()
 
 # 7. Guarded read-only SQL + Full SHA-256 audit chain verification
 print("\\nLedger entries by type (guarded read-only SQL):")
-print(cli("sql", "SELECT entry_type, count(*) AS entries FROM ftern.journal_entry GROUP BY 1 ORDER BY 1").stdout.strip())
+print_table(ws.sql("SELECT entry_type, count(*) AS entries FROM ftern.journal_entry GROUP BY 1 ORDER BY 1"))
 
-verify = json.loads(cli("--json", "verify").stdout)
-assert verify["ok"] and verify["summary"]["ok"]
-print(f"\\nAudit chain verified: {verify['summary']['events']} hash-chained events intact")
+events = ws.verify()
+print(f"\\nAudit chain verified: {events} hash-chained events intact")
 print("ALL QUICKBOOKS + FULL CPM CHECKS PASSED")
 """,
     ),
