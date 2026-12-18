@@ -114,6 +114,17 @@ case("types.transcendental", "Reference transcendental digits (spec 03 §1.1).",
 case("types.blank", "Blank acts as 0 in + and propagates through * (spec 03 §7).", [
     q("query (1 + blank) as a, ((2 * blank) is blank) as b, (blank ?? 7) as c", ["Budget"], ok=True, at=[[FP+"a", "1"], [FP+"b", True], [FP+"c", "7"]]),
 ], model="basic")
+case("types.json_float_refused", "Fractional and >64-bit JSON numbers are refused; exact decimal strings and 64-bit integers succeed (spec 03 §1, 15 §3).", [
+    {"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": 12.5},
+     "expect": {"ok": False, "code": "FTERN_TYPE"}},
+    {"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": 100000000000000000001},
+     "expect": {"ok": False, "code": "FTERN_TYPE"}},
+    {"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": 10},
+     "expect": {"ok": True}},
+    {"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10000000000000000.01"},
+     "expect": {"ok": True}},
+    q("query Price where Product = Product.Widget and Time = @2026-01", ["Budget"], ok=True, at=[[FP+"Price", "10000000000000000.01 USD/seat"]]),
+], model="basic")
 
 # ---------- language refusals ----------
 HEAD = BASIC

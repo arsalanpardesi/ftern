@@ -1,0 +1,5 @@
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": 12.5}, "expect": {"ok": false, "code": "FTERN_TYPE"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": 100000000000000000001}, "expect": {"ok": false, "code": "FTERN_TYPE"}}
+{"verb": "write", "args": {"version": "Budget", "input": "Units", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": 10}, "expect": {"ok": true}}
+{"verb": "write", "args": {"version": "Budget", "input": "Price", "cell": {"Product": "Widget", "Time": "2026-01"}, "value": "10000000000000000.01"}, "expect": {"ok": true}}
+{"verb": "query", "args": {"query": "query Price where Product = Product.Widget and Time = @2026-01", "versions": ["Budget"]}, "expect": {"ok": true, "at": [["/detail/first_page/0/Price", "10000000000000000.01 USD/seat"]]}}

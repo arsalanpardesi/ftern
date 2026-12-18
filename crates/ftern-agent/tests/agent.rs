@@ -268,3 +268,69 @@ fn integer_arguments_accept_numbers_and_digit_strings() {
         assert_eq!(r["error"]["code"], "FTERN_TYPE", "{bad}");
     }
 }
+
+/// Generic JSON writes (`write`, `post`, `data`, `run`) must refuse fractional,
+/// scientific-notation, and >64-bit JSON numbers rather than silently losing precision through
+/// binary64, while exact decimal strings keep every digit.
+#[test]
+fn json_writes_refuse_inexact_numbers_and_keep_exact_strings() {
+    let mut ws = Workspace::memory().unwrap();
+    ws.load_model(read_model_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/three_statement")).unwrap())
+        .unwrap();
+    let mut a = Agent::new(ws, false);
+
+    // Single write: fractional and >64-bit JSON numbers are refused.
+    for raw in [
+        r#"{"version":"Fcst","input":"SeatPrice","cell":{"Product":"Core"},"value":10000000000000000.01}"#,
+        r#"{"version":"Fcst","input":"SeatPrice","cell":{"Product":"Core"},"value":12.5}"#,
+        r#"{"version":"Fcst","input":"SeatPrice","cell":{"Product":"Core"},"value":100000000000000000001}"#,
+        r#"{"version":"Fcst","input":"SeatPrice","cell":{"Product":"Core"},"value":1e5}"#,
+        // Batch write rejects fractional numbers too.
+        r#"{"cells":[{"version":"Fcst","input":"SeatPrice","cell":{"Product":"Core"},"value":0.1234567890123456789}]}"#,
+    ] {
+        let args: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let r = a.call("write", &args);
+        assert_eq!(r["ok"], false, "{raw}: {r}");
+        assert_eq!(r["error"]["code"], "FTERN_TYPE", "{raw}: {r}");
+    }
+
+    // Exact decimal string keeps all 19 digits (would lose .01 under f64).
+    let ok = a.call(
+        "write",
+        &json!({"version": "Fcst", "input": "SeatPrice", "cell": {"Product": "Core"}, "value": "10000000000000000.01"}),
+    );
+    assert_eq!(ok["ok"], true, "{ok}");
+    let q = a.call("query", &json!({"query": "query SeatPrice where Product = Product.Core", "versions": ["Fcst"]}));
+    assert_eq!(q["detail"]["first_page"][0]["SeatPrice"], "10000000000000000.01 USD/seat", "{q}");
+
+    // Journal post: an unbalanced entry whose debit rounds to the credit in f64 must be refused.
+    let bad_post: serde_json::Value = serde_json::from_str(
+        r#"{"entries":[{"book":"mgmt","entity":"US","period":"2026-01","currency":"USD","lines":[{"account":"1000","debit":10000000000000000.01},{"account":"4000","credit":10000000000000000.00}]}]}"#,
+    )
+    .unwrap();
+    let r = a.call("post", &bad_post);
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["error"]["code"], "FTERN_TYPE", "{r}");
+
+    // `data` (rates, trial_balance, members attrs) and `run` (allocate_v1) also refuse floats.
+    for (verb, raw) in [
+        (
+            "data",
+            r#"{"kind":"rates","rates":[{"base":"EUR","quote":"USD","type":"spot","valid_from":"2026-01-01","valid_to":"2026-01-31","price":1.0825}]}"#,
+        ),
+        (
+            "data",
+            r#"{"kind":"trial_balance","book":"mgmt","rows":[{"period":"2026-01","account":"1000","balance":100.50}]}"#,
+        ),
+        ("data", r#"{"kind":"members","dim":"Product","members":[{"key":"Core","attrs":{"tier":1.5}}]}"#),
+        (
+            "run",
+            r#"{"operator":"allocate_v1","args":{"pool":100.50,"targets":{"a":"1","b":"1"},"currency":"USD"}}"#,
+        ),
+    ] {
+        let args: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let r = a.call(verb, &args);
+        assert_eq!(r["ok"], false, "{verb} {raw}: {r}");
+        assert_eq!(r["error"]["code"], "FTERN_TYPE", "{verb} {raw}: {r}");
+    }
+}

@@ -85,8 +85,12 @@ Every reply is a JSON envelope that opens with a small summary:
              "total": "80.00 USD", "volume": "200.00 USD", "rate": "-100.00 USD", "cross": "-20.00 USD"}}
 ```
 
-Amounts are exact decimal strings with their currency. Errors carry a code, a
-location and, where possible, a fix (see [errors](errors.md)).
+Amounts are exact decimal strings with their currency. Pass input amounts in
+JSON arguments (`write`, `post`, `run`, `data`) as quoted decimal strings (for
+example `"12.50"`) or exact 64-bit integers; fractional, scientific-notation,
+and >64-bit JSON numbers are refused (`FTERN_TYPE`) so JSON parsing never
+silently loses precision. Errors carry a code, a location and, where possible,
+a fix (see [errors](errors.md)).
 
 ## What an agent cannot do
 

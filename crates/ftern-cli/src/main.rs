@@ -428,6 +428,17 @@ fn parse_json(s: &str) -> Result<J, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid JSON: {e}"))
 }
 
+/// Parse one `--arg key=value` value for `ftern run`. Structured JSON (objects, arrays,
+/// booleans, null) and exact 64-bit integers are parsed as JSON; fractional, scientific-notation,
+/// and >64-bit numeric values stay exact strings so they never pass through binary64.
+fn parse_cli_arg_value(v: &str) -> J {
+    match serde_json::from_str::<J>(v) {
+        Ok(J::Number(n)) if !n.is_i64() && !n.is_u64() => J::String(v.to_string()),
+        Ok(val) => val,
+        Err(_) => J::String(v.to_string()),
+    }
+}
+
 fn csv_rows(path: &str) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
@@ -813,8 +824,7 @@ fn main() -> ExitCode {
                 }
                 for kv in arg {
                     let (k, v) = kv.split_once('=').ok_or_else(|| format!("--arg needs key=value, not {kv}"))?;
-                    let val = serde_json::from_str::<J>(v).unwrap_or_else(|_| J::String(v.to_string()));
-                    args[k] = val;
+                    args[k] = parse_cli_arg_value(v);
                 }
                 print_reply(&a.call("run", &json!({"operator": operator, "args": args})), cli.json)
             }
@@ -1339,5 +1349,24 @@ fn parse_period_range(periods: Option<&str>) -> std::result::Result<Option<(Stri
             Ok(Some((a.to_string(), b.to_string())))
         }
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_arg_keeps_decimals_and_large_ints_exact() {
+        assert_eq!(parse_cli_arg_value("10000000000000000.01"), J::String("10000000000000000.01".into()));
+        assert_eq!(parse_cli_arg_value("12.50"), J::String("12.50".into()));
+        assert_eq!(parse_cli_arg_value("100000000000000000001"), J::String("100000000000000000001".into()));
+        assert_eq!(parse_cli_arg_value("1e5"), J::String("1e5".into()));
+        assert_eq!(parse_cli_arg_value("42"), json!(42));
+        assert_eq!(parse_cli_arg_value("-7"), json!(-7));
+        assert_eq!(parse_cli_arg_value("true"), J::Bool(true));
+        assert_eq!(parse_cli_arg_value("null"), J::Null);
+        assert_eq!(parse_cli_arg_value(r#"{"a":"1"}"#), json!({"a": "1"}));
+        assert_eq!(parse_cli_arg_value("Budget"), J::String("Budget".into()));
     }
 }
