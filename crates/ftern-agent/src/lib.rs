@@ -243,7 +243,7 @@ impl Agent {
                 let depth = uint_arg(a, "depth")?.unwrap_or(2) as u32;
                 let maxc = uint_arg(a, "max_children")?.unwrap_or(10) as usize;
                 let version = so(a, "version").map(String::from).or_else(|| e.default_version()).unwrap_or_default();
-                let x = e.explain(s(a, "measure")?, &version, &map_ss(a, "cell"), depth, maxc)?;
+                let x = e.explain(s(a, "measure")?, &version, &map_ss_exact(a, "cell")?, depth, maxc)?;
                 Ok(json!({"summary": {"value": e.node_value_text(&x.node, &x.cell, &x.value), "version": version}, "tree": explain_json(&x, e)}))
             }
             "diff" => {
@@ -327,7 +327,7 @@ impl Agent {
                         out.push(WriteReq {
                             version: version.into(),
                             target: target.into(),
-                            cell: map_ss(item, "cell"),
+                            cell: map_ss_exact(item, "cell")?,
                             value: d_opt(item, "value")?,
                             mode,
                             by,
@@ -341,7 +341,7 @@ impl Agent {
                     vec![WriteReq {
                         version: s(a, "version")?.into(),
                         target: s(a, "input").or_else(|_| s(a, "target"))?.into(),
-                        cell: map_ss(a, "cell"),
+                        cell: map_ss_exact(a, "cell")?,
                         value: d_opt(a, "value")?,
                         mode: parse_mode(so(a, "mode").unwrap_or("set"))?,
                         by: parse_by(so(a, "by").unwrap_or("even"))?,
@@ -372,7 +372,7 @@ impl Agent {
                 }))
             }
             "hold" => Ok(
-                json!({"cells": self.ws.hold(s(a, "version")?, s(a, "input")?, &map_ss(a, "cell"), a.get("held").and_then(|v| v.as_bool()).unwrap_or(true))?}),
+                json!({"cells": self.ws.hold(s(a, "version")?, s(a, "input")?, &map_ss_exact(a, "cell")?, a.get("held").and_then(|v| v.as_bool()).unwrap_or(true))?}),
             ),
             "post" => {
                 let mut entries = vec![];
@@ -599,20 +599,16 @@ impl Agent {
                     ms.push(Member {
                         name: so(&m, "name").unwrap_or(&key).to_string(),
                         key,
-                        attrs: map_ss(&m, "attrs").into_iter().map(|(k, v)| (k, Val::text(&v))).collect(),
+                        attrs: map_ss_exact(&m, "attrs")?.into_iter().map(|(k, v)| (k, Val::text(&v))).collect(),
                     });
                 }
                 self.ws.set_members(s(a, "dim")?, ms)?
             }
             "relation" => {
-                let rows: Vec<BTreeMap<String, Val>> = a
-                    .get("rows")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|r| map_ss(r, "fields").into_iter().map(|(k, v)| (k, Val::text(&v))).collect())
-                    .collect();
+                let mut rows: Vec<BTreeMap<String, Val>> = Vec::new();
+                for r in a.get("rows").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                    rows.push(map_ss_exact(&r, "fields")?.into_iter().map(|(k, v)| (k, Val::text(&v))).collect());
+                }
                 self.ws.set_relation_rows(s(a, "relation")?, rows)?
             }
             "rates" => self.ws.add_rate_json(a.get("rates").unwrap_or(&J::Null))?,

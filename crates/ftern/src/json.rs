@@ -142,7 +142,8 @@ pub fn b(a: &J, k: &str) -> bool {
     a.get(k).and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
-/// A decimal from a JSON string or integer. Floats are refused (spec 03 §1: use strings).
+/// A decimal from a JSON string or exact 64-bit integer. Fractional, scientific-notation, and
+/// >64-bit JSON numbers are parsed as binary64 by `serde_json` and are refused (spec 03 §1, 15 §3).
 pub fn dec_of(v: &J, what: &str) -> Result<Dec> {
     match v {
         J::String(x) => {
@@ -150,7 +151,12 @@ pub fn dec_of(v: &J, what: &str) -> Result<Dec> {
             Dec::parse(num)
         }
         J::Number(n) if n.is_i64() => Ok(Dec::from_i64(n.as_i64().unwrap_or(0))),
-        J::Number(n) => Dec::parse(&n.to_string()).map_err(|_| Error::new(Code::Type, format!("{what}: send decimals as strings"))),
+        J::Number(n) if n.is_u64() => Dec::new(n.as_u64().unwrap_or(0) as i128, 0),
+        J::Number(_) => Err(Error::new(
+            Code::Type,
+            format!("{what}: fractional or >64-bit JSON numbers are not exact; send decimals as strings"),
+        )
+        .fix(format!("Pass `{what}` as a quoted decimal string, e.g. \"12.50\"."))),
         _ => Err(Error::new(Code::Type, format!("{what} must be a decimal string"))),
     }
 }
@@ -185,6 +191,32 @@ pub fn map_ss(a: &J, k: &str) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Like [`map_ss`], but refuses fractional or >64-bit JSON numbers so values that may be
+/// parsed into `Dec` (member attributes, relation fields, cell coordinates) never pass through
+/// binary64.
+pub fn map_ss_exact(a: &J, k: &str) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let Some(m) = a.get(k).and_then(|v| v.as_object()) else {
+        return Ok(out);
+    };
+    for (fk, fv) in m {
+        let s = match fv {
+            J::String(s) => s.clone(),
+            J::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
+            J::Number(_) => {
+                return Err(Error::new(
+                    Code::Type,
+                    format!("{k}.{fk}: fractional or >64-bit JSON numbers are not exact; send decimals as strings"),
+                )
+                .fix(format!("Pass `{k}.{fk}` as a quoted string, e.g. \"12.50\".")));
+            }
+            other => other.to_string(),
+        };
+        out.insert(fk.clone(), s);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod int_arg_tests {
     use super::*;
@@ -202,5 +234,58 @@ mod int_arg_tests {
         }
         assert_eq!(uint_arg(&a, "s").unwrap(), Some(1000));
         assert_eq!(uint_arg(&a, "neg").unwrap_err().code, Code::Type);
+    }
+
+    #[test]
+    fn dec_of_refuses_floats_and_large_json_numbers() {
+        // Exact strings keep every digit and scale.
+        assert_eq!(dec_of(&json!("10000000000000000.01"), "value").unwrap().to_string(), "10000000000000000.01");
+        assert_eq!(dec_of(&json!("0.12345678901234567890"), "value").unwrap().to_string(), "0.12345678901234567890");
+        assert_eq!(dec_of(&json!("100000000000000000001"), "value").unwrap().to_string(), "100000000000000000001");
+        assert_eq!(dec_of(&json!("12.50 USD"), "value").unwrap().to_string(), "12.50");
+
+        // Exact 64-bit JSON integers are accepted.
+        assert_eq!(dec_of(&json!(0), "value").unwrap().to_string(), "0");
+        assert_eq!(dec_of(&json!(-42), "value").unwrap().to_string(), "-42");
+        assert_eq!(dec_of(&json!(i64::MIN), "value").unwrap().to_string(), i64::MIN.to_string());
+        assert_eq!(dec_of(&json!(u64::MAX), "value").unwrap().to_string(), u64::MAX.to_string());
+
+        // Fractional, scientific-notation, and >64-bit JSON numbers are refused instead of
+        // silently losing precision through binary64.
+        for raw in [
+            "12.5",
+            "1.0",
+            "0.1",
+            "10000000000000000.01",
+            "12345678901234567.89",
+            "0.1234567890123456789",
+            "1e5",
+            "100000000000000000001",
+            "-9223372036854775809",
+        ] {
+            let v: J = serde_json::from_str(raw).unwrap();
+            let err = dec_of(&v, "value").unwrap_err();
+            assert_eq!(err.code, Code::Type, "{raw}: {err}");
+            assert!(err.fix.is_some(), "{raw}: missing fix hint");
+        }
+    }
+
+    #[test]
+    fn map_ss_exact_refuses_floats() {
+        let ok: J = serde_json::from_str(r#"{"attrs":{"price":"10000000000000000.01","count":42,"active":true}}"#).unwrap();
+        let m = map_ss_exact(&ok, "attrs").unwrap();
+        assert_eq!(m["price"], "10000000000000000.01");
+        assert_eq!(m["count"], "42");
+        assert_eq!(m["active"], "true");
+
+        for raw in [
+            r#"{"attrs":{"price":10000000000000000.01}}"#,
+            r#"{"attrs":{"price":12.5}}"#,
+            r#"{"attrs":{"big":100000000000000000001}}"#,
+        ] {
+            let v: J = serde_json::from_str(raw).unwrap();
+            let err = map_ss_exact(&v, "attrs").unwrap_err();
+            assert_eq!(err.code, Code::Type, "{raw}: {err}");
+        }
     }
 }

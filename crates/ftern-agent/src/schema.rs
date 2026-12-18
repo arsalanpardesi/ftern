@@ -28,7 +28,7 @@ fn cell() -> J {
 
 fn amount() -> J {
     json!({"type": ["string", "integer"],
-           "description": "An exact decimal as a string (\"120\", \"12.50\", \"12.50 USD\") or an integer. Fractional JSON numbers are refused."})
+           "description": "An exact decimal as a string (\"120\", \"12.50\", \"12.50 USD\") or an exact 64-bit integer. Fractional, scientific-notation, and >64-bit JSON numbers are refused."})
 }
 
 const QUERY_SYNTAX: &str = "Tern query (not SQL): `query <expr> [as Name], ... [by Dim[.Level], ...] [where Dim = Dim.Member and Time = @2026-01 | Time in @FY26 | Time in (@2026-01, @2026-02)] [order by ...] [limit n]`. \

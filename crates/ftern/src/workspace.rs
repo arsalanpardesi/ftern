@@ -1431,7 +1431,7 @@ pub fn entry_from_json(v: &J) -> Result<Entry> {
         line.rate_id = so(l, "rate_id").map(String::from);
         line.counterparty = so(l, "counterparty").map(String::from);
         line.memo = so(l, "memo").map(String::from);
-        line.dims = map_ss(l, "dims");
+        line.dims = map_ss_exact(l, "dims")?;
         lines.push(line);
     }
     let mut e = Entry::new(s(v, "book")?, s(v, "entity")?, period, ty, date, s(v, "currency")?, lines);
