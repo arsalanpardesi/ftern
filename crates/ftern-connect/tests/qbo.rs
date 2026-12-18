@@ -137,6 +137,42 @@ fn query_param<'a>(path: &'a str, key: &str) -> &'a str {
         .unwrap_or("")
 }
 
+fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_len = 0usize;
+    while buf.len() < 65_536 {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    for line in headers.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                            && let Ok(len) = v.trim().parse::<usize>()
+                        {
+                            content_len = len;
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 /// Serve QuickBooks-like responses until the test process exits. A request bearing the token
 /// `stale_token` or `expired_token` is refused with HTTP 401.
 fn start_mock_qbo() -> (String, Arc<Counters>) {
@@ -147,16 +183,14 @@ fn start_mock_qbo() -> (String, Arc<Counters>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let req = read_http_request(&mut stream);
             let first = req.lines().next().unwrap_or("");
             let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
             let lower = req.to_ascii_lowercase();
 
             if !path.starts_with("/oauth2/") && (lower.contains("bearer stale_token") || lower.contains("bearer expired_token")) {
                 c.unauthorized.fetch_add(1, Ordering::SeqCst);
-                let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+                let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 continue;
             }
             let body = if path.starts_with("/oauth2/v1/tokens/bearer") {
@@ -207,7 +241,10 @@ fn start_mock_qbo() -> (String, Arc<Counters>) {
                 json!({})
             };
             let s = body.to_string();
-            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{s}", s.len());
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{s}",
+                s.len()
+            );
             let _ = stream.write_all(resp.as_bytes());
         }
     });

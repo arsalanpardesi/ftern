@@ -235,9 +235,21 @@ pub(crate) fn auth_loopback(
         };
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
-        let mut buf = [0u8; 8192];
-        let n = stream.read(&mut buf).unwrap_or(0);
-        let head = String::from_utf8_lossy(&buf[..n]);
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while raw.len() < 8192 {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let take = n.min(8192 - raw.len());
+                    raw.extend_from_slice(&chunk[..take]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+            }
+        }
+        let head = String::from_utf8_lossy(&raw);
         let req_line = head.lines().next().unwrap_or("");
         let target = req_line.split_whitespace().nth(1).unwrap_or("");
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
@@ -405,17 +417,51 @@ mod tests {
         assert_ne!(a, b);
     }
 
+    fn read_http_request(s: &mut std::net::TcpStream) -> String {
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        while buf.len() < 65_536 {
+            match s.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&buf[..pos]);
+                        for line in headers.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                                && let Ok(len) = v.trim().parse::<usize>()
+                            {
+                                content_len = len;
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
     #[test]
     fn loopback_uses_localhost_redirect_uri_and_exchanges_code() {
         let token_srv = TcpListener::bind("127.0.0.1:0").unwrap();
         let token_addr = token_srv.local_addr().unwrap();
         let token_body = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let tb = token_body.clone();
-        std::thread::spawn(move || {
+        let srv_handle = std::thread::spawn(move || {
             if let Ok((mut s, _)) = token_srv.accept() {
-                let mut buf = [0u8; 4096];
-                let n = s.read(&mut buf).unwrap_or(0);
-                *tb.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+                *tb.lock().unwrap() = read_http_request(&mut s);
                 let resp = r#"{"access_token":"tok_1","refresh_token":"ref_1","expires_in":3600}"#;
                 let _ = write!(
                     s,
@@ -474,6 +520,7 @@ mod tests {
         )
         .unwrap();
 
+        let _ = srv_handle.join();
         let ruri = seen_redirect.lock().unwrap().clone();
         assert!(ruri.starts_with("http://localhost:") && ruri.ends_with("/callback"), "got {ruri}");
         let req = token_body.lock().unwrap().clone();
