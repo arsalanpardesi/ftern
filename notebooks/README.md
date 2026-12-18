@@ -14,6 +14,7 @@ anything.
 | [`price-volume-mix/`](price-volume-mix/) | Price, volume and mix decomposition of revenue across products and channels, Budget against Actual |
 | [`saas-arr/`](saas-arr/) | B2B SaaS ARR bridges and cohort retention across currencies |
 | [`erp-connectors/`](erp-connectors/) | Host-only ERP connectors (`ftern connect`), `allow_remote_sources` gate, 3-way tie-out, reloads, period locks, and zero-copy Arrow interchange (`erp_connectors_demo.ipynb`), live end-to-end ERP → full CPM/FP&A notebooks for QuickBooks Online (`quickbooks_sandbox.ipynb`) and Xero (`xero_sandbox.ipynb`), plus the interactive [Generative FP&A Studio](erp-connectors/studio/) |
+| [`ui/`](ui/) | Interactive front-end demo (`serve_demo.mjs`) built directly on `/ui/ftern-ui.js` (`<ftern-view>` and all `<ftern-*>` web components across Executive Review, Three Statements, Planning & Writeback, Governance & Audit, and Guardrails Lab), plus a live MCP stdio client test (`test_mcp_client.mjs`) exercising `ftern_view`, `ui://ftern/view`, `ftern_view_check`, `ftern_runs`, `ftern_periods`, and `ftern_audit`. |
 
 [`EXCEL_ADDIN_GUIDE.md`](EXCEL_ADDIN_GUIDE.md) shows how to open any of these workspaces
 live in Excel.

@@ -20,7 +20,9 @@ import type { FternConnection, FternEnvelope } from "./connections.js";
 import {
   checkTie,
   compareAmounts,
+  decimalToString,
   formatAmount,
+  formatPercentRatio,
   parseAmount,
   scaleHeaderLabel,
   toGeometryNumber,
@@ -119,8 +121,8 @@ function makeAmountTd(
     );
   }
   const formatted =
-    opts.format === "percent" && parsed.unit === "" && parsed.dec
-      ? formatAmount(`${rawValue}%`, { signStyle: opts.signStyle })
+    opts.format === "percent"
+      ? formatPercentRatio(rawValue, opts.signStyle)
       : formatAmount(rawValue, { scale: opts.scale, signStyle: opts.signStyle });
   const td = h(
     "td",
@@ -150,6 +152,70 @@ function makeAmountTd(
   return td;
 }
 
+/**
+ * Normalize query / operator detail payloads regardless of whether `first_page` holds
+ * object rows (from `ftern serve` `query`) or array rows (from `run` / WASM).
+ */
+function extractTableData(
+  detail: Record<string, unknown> | undefined,
+  knownDims: ReadonlySet<string>,
+): { cols: string[]; dims: Set<string>; rows: unknown[][]; versions: string[] } {
+  const rawCols = Array.isArray(detail?.columns) ? (detail!.columns as string[]) : [];
+  const rawRows = Array.isArray(detail?.first_page) ? (detail!.first_page as unknown[]) : [];
+  const explicitDims = new Set(Array.isArray(detail?.dims) ? (detail!.dims as string[]) : []);
+  if (rawRows.length === 0) {
+    return { cols: rawCols, dims: explicitDims, rows: [], versions: [] };
+  }
+
+  const isObjRows =
+    rawRows[0] !== null && typeof rawRows[0] === "object" && !Array.isArray(rawRows[0]);
+
+  let cols: string[];
+  let rows: unknown[][];
+  const rowVersions: string[] = [];
+
+  if (isObjRows) {
+    const objs = rawRows as Array<Record<string, unknown>>;
+    const distinctVers = new Set<string>();
+    for (const o of objs) {
+      const v = typeof o.version === "string" ? o.version : "";
+      rowVersions.push(v);
+      if (v) distinctVers.add(v);
+    }
+    const baseCols = rawCols.length > 0 ? rawCols.slice() : Object.keys(objs[0]).filter((k) => k !== "version");
+    // Include `version` column automatically when rows span more than one version.
+    cols = distinctVers.size > 1 && !baseCols.includes("version") ? ["version", ...baseCols] : baseCols;
+    rows = objs.map((o) => cols.map((c) => o[c]));
+  } else {
+    cols = rawCols;
+    rows = rawRows as unknown[][];
+    const vIdx = cols.indexOf("version");
+    for (const r of rows) {
+      rowVersions.push(vIdx >= 0 && r[vIdx] != null ? String(r[vIdx]) : "");
+    }
+  }
+
+  const dims = new Set<string>(explicitDims);
+  for (const c of cols) {
+    if (c === "version") continue;
+    if (knownDims.has(c) || c === "Time") {
+      dims.add(c);
+    }
+  }
+  // If no explicit or known dims matched, detect non-numeric text columns heuristically.
+  if (dims.size === 0 && cols.length > 1) {
+    cols.forEach((c, idx) => {
+      if (c === "version") return;
+      const sample = rows.find((r) => r[idx] !== null && r[idx] !== undefined)?.[idx];
+      if (typeof sample === "string" && parseAmount(sample).dec === null) {
+        dims.add(c);
+      }
+    });
+  }
+
+  return { cols, dims, rows, versions: rowVersions };
+}
+
 /** Check whether a period key is actuals based on `actuals_through` lexical/order comparison. */
 function isActualPeriod(periodKey: string, actualsThrough?: string | null, periodOrder?: string[]): boolean {
   if (!actualsThrough || !periodKey) return false;
@@ -172,6 +238,7 @@ export abstract class FternElement extends BaseElement {
   protected _signStyle: SignStyle = "minus";
   protected _actualsThrough: string | null = null;
   protected _periodOrder: string[] = [];
+  protected _knownDims: Set<string> = new Set();
   protected _envelope: FternEnvelope | null = null;
   protected _loading = false;
   protected _refreshedAt = "";
@@ -243,6 +310,14 @@ export abstract class FternElement extends BaseElement {
   }
   set periodOrder(order: string[]) {
     this._periodOrder = order;
+    this.render();
+  }
+
+  get knownDims(): Set<string> {
+    return this._knownDims;
+  }
+  set knownDims(dims: Iterable<string>) {
+    this._knownDims = new Set(dims);
     this.render();
   }
 
@@ -365,6 +440,12 @@ export class FternStatementElement extends FternElement {
     const detail = env.detail ?? {};
     const cols = (detail.columns as string[]) ?? [];
     const rows = (detail.first_page as unknown[]) ?? [];
+    if (env.summary?.identity_ok === true) {
+      const hdr = card.querySelector(".ftern-header");
+      if (hdr) {
+        hdr.appendChild(h("span", { class: "ftern-badge ftern-badge-ok" }, "Identity OK"));
+      }
+    }
     if (rows.length === 0) {
       card.appendChild(h("div", { class: "ftern-state" }, "No statement lines returned."));
       return;
@@ -437,19 +518,17 @@ export class FternQueryGridElement extends FternElement {
   public drill = false;
 
   protected renderBody(card: HTMLElement, env: FternEnvelope): void {
-    const detail = env.detail ?? {};
-    const cols = (detail.columns as string[]) ?? [];
-    const dims = new Set((detail.dims as string[]) ?? []);
-    const rawRows = ((detail.first_page as unknown[][]) ?? []).slice();
+    const { cols, dims, rows: rawRows, versions: rowVersions } = extractTableData(env.detail, this._knownDims);
     if (rawRows.length === 0) {
       card.appendChild(h("div", { class: "ftern-state" }, "Query returned 0 rows."));
       return;
     }
 
+    const indexed = rawRows.map((row, idx) => ({ row, ver: rowVersions[idx] || undefined }));
     if (this.sortCol >= 0 && this.sortCol < cols.length) {
       const idx = this.sortCol;
       const dir = this.sortAsc ? 1 : -1;
-      rawRows.sort((a, b) => dir * compareAmounts(a[idx], b[idx]));
+      indexed.sort((a, b) => dir * compareAmounts(a.row[idx], b.row[idx]));
     }
 
     const versionIdx = cols.indexOf("version");
@@ -488,7 +567,7 @@ export class FternQueryGridElement extends FternElement {
     table.appendChild(thead);
 
     const tbody = h("tbody");
-    for (const row of rawRows) {
+    for (const { row, ver } of indexed) {
       const tr = h("tr");
       const cellMap: Record<string, string> = {};
       cols.forEach((c, idx) => {
@@ -497,7 +576,7 @@ export class FternQueryGridElement extends FternElement {
         }
       });
       const rowVersion =
-        versionIdx >= 0 && row[versionIdx] ? String(row[versionIdx]) : undefined;
+        versionIdx >= 0 && row[versionIdx] ? String(row[versionIdx]) : ver;
       const periodVal = timeIdx >= 0 && row[timeIdx] ? String(row[timeIdx]) : "";
 
       cols.forEach((col, i) => {
@@ -552,10 +631,7 @@ export class FternQueryGridElement extends FternElement {
 /** 3. `<ftern-kpi>` — single KPI value with optional comparison version & favorable_variance. */
 export class FternKpiElement extends FternElement {
   protected renderBody(card: HTMLElement, env: FternEnvelope): void {
-    const detail = env.detail ?? {};
-    const cols = (detail.columns as string[]) ?? [];
-    const dims = new Set((detail.dims as string[]) ?? []);
-    const rows = (detail.first_page as unknown[][]) ?? [];
+    const { cols, dims, rows, versions: rowVersions } = extractTableData(env.detail, this._knownDims);
     if (rows.length === 0) {
       card.appendChild(h("div", { class: "ftern-state" }, "No value returned."));
       return;
@@ -565,6 +641,7 @@ export class FternKpiElement extends FternElement {
     const measureName = valIdx >= 0 ? cols[valIdx] : cols[0] ?? "Value";
     const primaryRow = rows[0];
     const primaryRaw = valIdx >= 0 ? primaryRow[valIdx] : primaryRow[0];
+    const primaryVer = versionIdx >= 0 && primaryRow[versionIdx] ? String(primaryRow[versionIdx]) : rowVersions[0];
     const parsedPrimary = parseAmount(primaryRaw);
 
     const valNode = h(
@@ -584,7 +661,7 @@ export class FternKpiElement extends FternElement {
       });
       this.emit("ftern-select", {
         measure: measureName,
-        version: versionIdx >= 0 ? String(primaryRow[versionIdx] ?? "") : undefined,
+        version: primaryVer || undefined,
         cell,
         value: primaryRaw,
         cite: env.cite,
@@ -593,19 +670,19 @@ export class FternKpiElement extends FternElement {
     card.appendChild(valNode);
 
     const sub = h("div", { class: "ftern-kpi-sub" });
-    if (versionIdx >= 0 && primaryRow[versionIdx]) {
-      sub.appendChild(h("span", {}, `Version: ${String(primaryRow[versionIdx])}`));
+    if (primaryVer) {
+      sub.appendChild(h("span", { class: "ftern-badge ftern-badge-actual" }, primaryVer));
     }
     if (rows.length >= 2) {
       const cmpRow = rows[1];
       const cmpRaw = valIdx >= 0 ? cmpRow[valIdx] : cmpRow[0];
-      const cmpVer = versionIdx >= 0 ? String(cmpRow[versionIdx] ?? "Compare") : "Compare";
+      const cmpVer =
+        (versionIdx >= 0 && cmpRow[versionIdx] ? String(cmpRow[versionIdx]) : rowVersions[1]) || "Compare";
       const cmpFmt = parseAmount(cmpRaw).blank
         ? "∅"
         : formatAmount(cmpRaw, { scale: this._scale, signStyle: this._signStyle });
       sub.appendChild(h("span", {}, `vs ${cmpVer}: ${cmpFmt}`));
     }
-    // If operator summary carries favorable_variance, label explicitly with text (never sign alone).
     const fav = env.summary?.favorable_variance;
     if (typeof fav === "boolean") {
       sub.appendChild(
@@ -632,19 +709,19 @@ export class FternWaterfallElement extends FternElement {
       return;
     }
 
-    // Locate label and contribution/amount columns.
-    const amtIdx =
-      cols.findIndex((c) => ["amount", "contribution", "delta", "variance", "impact", "value"].includes(c.toLowerCase()));
+    // Locate label and contribution/amount columns cleanly.
+    const amtIdx = cols.findIndex((c) =>
+      ["amount", "contribution", "delta", "variance", "impact", "value"].includes(c.toLowerCase()),
+    );
     const valueCol = amtIdx >= 0 ? amtIdx : cols.length - 1;
-    const labelCol = valueCol === 0 ? 0 : 0;
+    const labelIdx = cols.findIndex((c) =>
+      ["member", "step", "label", "bucket", "component", "driver"].includes(c.toLowerCase()),
+    );
+    const labelCol = labelIdx >= 0 ? labelIdx : 0;
 
     // Extract step parts and expected total from summary.
     const steps: Array<{ label: string; raw: unknown }> = rows.map((r) => ({
-      label: cols
-        .slice(0, valueCol)
-        .map((_, idx) => String(r[idx] ?? ""))
-        .filter(Boolean)
-        .join(" / ") || String(r[labelCol] ?? ""),
+      label: String(r[labelCol] ?? ""),
       raw: r[valueCol],
     }));
 
@@ -748,11 +825,15 @@ export class FternWaterfallElement extends FternElement {
 
     card.appendChild(svg);
     if (expectedTotal !== undefined && expectedTotal !== null) {
+      const hdr = card.querySelector(".ftern-header");
+      if (hdr) {
+        hdr.appendChild(h("span", { class: "ftern-badge ftern-badge-ok" }, "Tie Verified"));
+      }
       card.appendChild(
         h(
           "div",
           { class: "ftern-meta" },
-          `Engine total: ${formatAmount(expectedTotal, { scale: this._scale, signStyle: this._signStyle })} (tie verified)`,
+          `Engine total: ${formatAmount(expectedTotal, { scale: this._scale, signStyle: this._signStyle })}`,
         ),
       );
     }
@@ -762,10 +843,7 @@ export class FternWaterfallElement extends FternElement {
 /** 5. `<ftern-timeseries>` — time chart that strictly distinguishes actuals vs forecast (§5.6). */
 export class FternTimeseriesElement extends FternElement {
   protected renderBody(card: HTMLElement, env: FternEnvelope): void {
-    const detail = env.detail ?? {};
-    const cols = (detail.columns as string[]) ?? [];
-    const dims = new Set((detail.dims as string[]) ?? []);
-    const rows = (detail.first_page as unknown[][]) ?? [];
+    const { cols, dims, rows } = extractTableData(env.detail, this._knownDims);
     if (rows.length === 0) {
       card.appendChild(h("div", { class: "ftern-state" }, "No time series rows returned."));
       return;
@@ -874,10 +952,7 @@ export class FternTimeseriesElement extends FternElement {
 /** 6. `<ftern-scenario-compare>` — side-by-side versions table. */
 export class FternScenarioCompareElement extends FternElement {
   protected renderBody(card: HTMLElement, env: FternEnvelope): void {
-    const detail = env.detail ?? {};
-    const cols = (detail.columns as string[]) ?? [];
-    const dims = new Set((detail.dims as string[]) ?? []);
-    const rows = (detail.first_page as unknown[][]) ?? [];
+    const { cols, dims, rows } = extractTableData(env.detail, this._knownDims);
     if (rows.length === 0) {
       card.appendChild(h("div", { class: "ftern-state" }, "No comparison rows returned."));
       return;
@@ -1282,6 +1357,7 @@ export class FternInputGridElement extends BaseElement {
   public readOnly = false;
   public actualsThrough: string | null = null;
   public periodOrder: string[] = [];
+  public knownDims: Set<string> = new Set();
 
   private gridData: FternEnvelope | null = null;
   private headSeq: number | null = null;
@@ -1447,10 +1523,7 @@ export class FternInputGridElement extends BaseElement {
       card.appendChild(h("div", { class: "ftern-toolbar" }, btn));
     }
 
-    const detail = this.gridData?.detail ?? {};
-    const cols = (detail.columns as string[]) ?? [];
-    const dims = new Set((detail.dims as string[]) ?? []);
-    const rows = (detail.first_page as unknown[][]) ?? [];
+    const { cols, dims, rows } = extractTableData(this.gridData?.detail, this.knownDims);
     const valIdx = cols.findIndex((c) => !dims.has(c) && c !== "version");
     const timeIdx = cols.indexOf("Time");
 
@@ -1481,7 +1554,8 @@ export class FternInputGridElement extends BaseElement {
             tr.appendChild(h("td", {}, String(r[i] ?? "")));
             return;
           }
-          const currentRaw = parseAmount(r[i]).raw;
+          const parsedCell = parseAmount(r[i]);
+          const currentNum = parsedCell.dec ? decimalToString(parsedCell.dec) : "";
           const pendingEdit = this.pending.get(cellKey);
           const locked = this.effectiveReadOnly || inActuals;
           if (locked) {
@@ -1490,13 +1564,14 @@ export class FternInputGridElement extends BaseElement {
             const inp = h("input", {
               type: "text",
               class: `ftern-input${pendingEdit ? " ftern-input-pending" : ""}${isHeld ? " ftern-input-held" : ""}`,
-              value: pendingEdit ? pendingEdit.text : currentRaw,
+              value: pendingEdit ? pendingEdit.text : currentNum,
+              title: parsedCell.unit ? `Exact: ${parsedCell.raw} (unit: ${parsedCell.unit})` : `Exact: ${parsedCell.raw}`,
               "aria-label": `${inputName} ${cellKey}`,
               disabled: isHeld,
             });
             inp.addEventListener("change", () => {
               const typed = inp.value.trim();
-              if (typed === currentRaw || typed === "") {
+              if (typed === currentNum || typed === "") {
                 this.pending.delete(cellKey);
               } else {
                 this.pending.set(cellKey, {
@@ -1662,9 +1737,9 @@ export class FternViewElement extends BaseElement {
     wrap.appendChild(
       h(
         "header",
-        { class: "ftern-header" },
+        { class: "ftern-view-header" },
         h("h2", { class: "ftern-title ftern-view-title" }, String(this._spec.title ?? "")),
-        this._spec.description ? h("span", { class: "ftern-meta" }, String(this._spec.description)) : null,
+        this._spec.description ? h("span", { class: "ftern-view-desc" }, String(this._spec.description)) : null,
       ),
     );
 
@@ -1791,6 +1866,9 @@ export class FternViewElement extends BaseElement {
     const activeVer = versionsList.find((v) => v.name === activeVerName);
     const actualsThrough = activeVer?.actuals_through ?? null;
     const periodOrder = ((this.periodsData?.periods as Array<{ key: string }>) ?? []).map((p) => p.key);
+    const knownDims = new Set(
+      ((this.orientData?.dimensions as Array<{ name: string }>) ?? []).map((d) => d.name),
+    );
     const resolved = (this.checkData.resolved as Record<string, Record<string, unknown>>) ?? {};
     const wsName = String(this.orientData?.model ?? "workspace");
 
@@ -1818,6 +1896,7 @@ export class FternViewElement extends BaseElement {
           el.readOnly = res.read_only === true;
           el.actualsThrough = actualsThrough;
           el.periodOrder = periodOrder;
+          el.knownDims = knownDims;
           el.writeBinding = { verb: String(res.verb), args: (res.args as Record<string, unknown>) ?? {} };
           if (res.query && typeof res.query === "object") {
             el.queryBinding = { verb: "query", args: res.query as Record<string, unknown> };
@@ -1835,6 +1914,7 @@ export class FternViewElement extends BaseElement {
           el.signStyle = compSpec.sign_style ?? "minus";
           el.actualsThrough = actualsThrough;
           el.periodOrder = periodOrder;
+          el.knownDims = knownDims;
           if (el instanceof FternQueryGridElement && compSpec.drill) {
             el.drill = true;
           }

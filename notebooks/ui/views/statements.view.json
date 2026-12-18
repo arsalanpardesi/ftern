@@ -1,0 +1,57 @@
+{
+  "ftern_view": "1",
+  "title": "Three-Statement Financial Pack (QBO Ledger + Plan Postings)",
+  "description": "Every statement ties to the double-entry ledger with identity_ok = true.",
+  "params": [
+    {"name": "version", "kind": "version", "label": "Version", "default": "Budget"},
+    {"name": "periods", "kind": "period_range", "label": "Fiscal Year", "default": ["2027-01", "2027-12"]}
+  ],
+  "layout": [
+    ["is_stmt"],
+    ["bs_stmt", "cf_stmt"]
+  ],
+  "components": {
+    "is_stmt": {
+      "type": "statement",
+      "title": "Income Statement (FY27)",
+      "bind": {
+        "verb": "run",
+        "args": {
+          "operator": "income_statement_v1",
+          "book": "mgmt",
+          "from": "$periods.from",
+          "to": "$periods.to",
+          "version": "$version"
+        }
+      }
+    },
+    "bs_stmt": {
+      "type": "statement",
+      "title": "Balance Sheet (Ending Period)",
+      "bind": {
+        "verb": "run",
+        "args": {
+          "operator": "balance_sheet_v1",
+          "book": "mgmt",
+          "period": "$periods.to",
+          "version": "$version"
+        }
+      }
+    },
+    "cf_stmt": {
+      "type": "statement",
+      "title": "Indirect Cash Flow (Strict Tie)",
+      "bind": {
+        "verb": "run",
+        "args": {
+          "operator": "cash_flow_indirect_v1",
+          "book": "mgmt",
+          "from": "$periods.from",
+          "to": "$periods.to",
+          "version": "$version",
+          "strict": true
+        }
+      }
+    }
+  }
+}

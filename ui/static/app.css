@@ -1,35 +1,44 @@
 :root {
-  --ftern-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --ftern-bg: #f8fafc;
+  --ftern-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
+  --ftern-bg: #f5f5f7;
   --ftern-surface: #ffffff;
-  --ftern-border: #e2e8f0;
-  --ftern-text: #0f172a;
-  --ftern-muted: #64748b;
-  --ftern-positive: #15803d;
-  --ftern-negative: #b91c1c;
-  --ftern-actual: #1d4ed8;
-  --ftern-forecast: #059669;
-  --ftern-accent: #1d4ed8;
+  --ftern-border: rgba(0, 0, 0, 0.07);
+  --ftern-text: #1d1d1f;
+  --ftern-muted: #6e6e73;
+  --ftern-positive: #1f7a34;
+  --ftern-negative: #c81e1e;
+  --ftern-actual: #0071e3;
+  --ftern-forecast: #248a3d;
+  --ftern-accent: #0071e3;
 }
+* { box-sizing: border-box; }
 body {
   margin: 0;
   font-family: var(--ftern-font);
   background: var(--ftern-bg);
   color: var(--ftern-text);
+  -webkit-font-smoothing: antialiased;
 }
 .shell-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 20px;
-  background: var(--ftern-surface);
-  border-bottom: 1px solid var(--ftern-border);
+  padding: 12px 24px;
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
   gap: 12px;
   flex-wrap: wrap;
 }
 .shell-header h1 {
   margin: 0;
   font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 .shell-controls {
   display: flex;
@@ -39,49 +48,57 @@ body {
 .token-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 12px;
   color: var(--ftern-muted);
 }
 .token-label input {
-  padding: 4px 8px;
-  border: 1px solid var(--ftern-border);
-  border-radius: 5px;
-  font-size: 12px;
+  padding: 6px 10px;
+  border: 1px solid rgba(60, 60, 67, 0.18);
+  border-radius: 9px;
+  font-size: 12.5px;
+  background: var(--ftern-surface);
 }
 .shell-controls button {
-  padding: 6px 12px;
-  border-radius: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
   border: 1px solid var(--ftern-accent);
   background: var(--ftern-accent);
   color: #ffffff;
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
 }
 .shell-main {
   max-width: 1200px;
-  margin: 16px auto;
-  padding: 0 16px;
+  margin: 24px auto;
+  padding: 0 24px 48px;
 }
 .spec-panel {
-  margin-bottom: 14px;
+  margin-bottom: 18px;
   background: var(--ftern-surface);
   border: 1px solid var(--ftern-border);
-  border-radius: 8px;
-  padding: 8px 12px;
+  border-radius: 14px;
+  padding: 12px 16px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+}
+.spec-panel summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
 }
 .spec-panel textarea {
   width: 100%;
-  box-sizing: border-box;
-  margin-top: 8px;
+  margin-top: 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
-  border: 1px solid var(--ftern-border);
-  border-radius: 6px;
-  padding: 8px;
+  border: 1px solid rgba(60, 60, 67, 0.16);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #fafafa;
 }
 .parse-error {
   color: var(--ftern-negative);
   font-size: 12px;
-  margin-top: 4px;
+  margin-top: 6px;
 }

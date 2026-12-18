@@ -1,0 +1,65 @@
+{
+  "ftern_view": "1",
+  "title": "QBO Driver Planning & Writeback",
+  "description": "Edit monthly BaseRevenue or Capex as exact text, preview P&L/Cash impact, toggle Holds, and confirm Commit.",
+  "params": [
+    {"name": "version", "kind": "version", "label": "Plan Version", "default": "Fcst"}
+  ],
+  "layout": [
+    ["base_rev_edit"],
+    ["capex_edit", "pnl_output"]
+  ],
+  "components": {
+    "base_rev_edit": {
+      "type": "input_grid",
+      "title": "Monthly Base Revenue (Q1–Q2 FY27)",
+      "hold": true,
+      "bind": {
+        "verb": "write",
+        "args": {
+          "version": "$version",
+          "input": "BaseRevenue",
+          "preview": ["PlanRevenue", "PlanEbitda", "PlanNetIncome", "FreeCashFlow"]
+        }
+      },
+      "query": {
+        "verb": "query",
+        "args": {
+          "query": "query BaseRevenue by Time where Time in (@2027-01, @2027-02, @2027-03, @2027-04, @2027-05, @2027-06)",
+          "versions": ["$version"]
+        }
+      }
+    },
+    "capex_edit": {
+      "type": "input_grid",
+      "title": "Monthly Capex Plan (Q1–Q2 FY27)",
+      "hold": true,
+      "bind": {
+        "verb": "write",
+        "args": {
+          "version": "$version",
+          "input": "Capex",
+          "preview": ["FreeCashFlow"]
+        }
+      },
+      "query": {
+        "verb": "query",
+        "args": {
+          "query": "query Capex by Time where Time in (@2027-01, @2027-02, @2027-03, @2027-04, @2027-05, @2027-06)",
+          "versions": ["$version"]
+        }
+      }
+    },
+    "pnl_output": {
+      "type": "query_grid",
+      "title": "Live Calculated P&L & Cash Flow",
+      "bind": {
+        "verb": "query",
+        "args": {
+          "query": "query PlanRevenue, PlanEbitda, PlanNetIncome, FreeCashFlow by Time where Time in (@2027-01, @2027-02, @2027-03, @2027-04, @2027-05, @2027-06)",
+          "versions": ["$version"]
+        }
+      }
+    }
+  }
+}

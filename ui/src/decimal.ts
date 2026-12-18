@@ -177,6 +177,7 @@ export function scaleHeaderLabel(unit: string, mode: ScaleMode | undefined): str
 
 /**
  * Scale an ExactDecimal by shifting its decimal point and rounding half-even.
+ * Defaults to 2 decimal places when scaled (`thousands`, `millions`, `billions`).
  */
 export function scaleDecimal(d: ExactDecimal, mode: ScaleMode, decimals?: number): ExactDecimal {
   const shift = scaleShift(mode);
@@ -187,9 +188,7 @@ export function scaleDecimal(d: ExactDecimal, mode: ScaleMode, decimals?: number
   if (shift === 0) {
     return shifted;
   }
-  // Default display precision for scaled amounts: 1 decimal if original was integer, else preserve original scale (min 1).
-  const target = Math.max(1, d.scale);
-  return roundHalfEven(shifted, target);
+  return roundHalfEven(shifted, 2);
 }
 
 /** Convert an ExactDecimal to canonical ungrouped string (e.g. "-1234.50"). */
@@ -238,15 +237,50 @@ export function formatDecimal(d: ExactDecimal, opts: FormatOptions = {}): string
   return (opts.signStyle ?? "minus") === "parens" ? `(${grouped})` : `-${grouped}`;
 }
 
+/** True when a unit text is an ISO currency ("USD") or per-unit currency ("USD/seat"). */
+function isCurrencyUnit(unit: string): boolean {
+  return /^[A-Z]{3}(?:\/.+)?$/.test(unit);
+}
+
+/**
+ * Format a decimal ratio (e.g. "0.441860465116279070") as a percentage ("44.19%")
+ * using pure BigInt scaling (× 100) and half-even rounding to `decimals` (default 2).
+ */
+export function formatPercentRatio(value: unknown, signStyle: SignStyle = "minus", decimals = 2): string {
+  const parsed = parseAmount(value);
+  if (parsed.blank) return "";
+  if (!parsed.dec) return parsed.raw;
+  if (parsed.unit === "%") {
+    return `${formatDecimal(parsed.dec, { signStyle, decimals })}%`;
+  }
+  // Multiply by 100 by decreasing scale by 2 (or multiplying coef by 10^(2-scale)).
+  const shifted: ExactDecimal =
+    parsed.dec.scale >= 2
+      ? { coef: parsed.dec.coef, scale: parsed.dec.scale - 2 }
+      : { coef: parsed.dec.coef * pow10(2 - parsed.dec.scale), scale: 0 };
+  return `${formatDecimal(shifted, { signStyle, decimals })}%`;
+}
+
 /**
  * Format a canonical amount string from ftern for display.
- * Blanks return `""` (never `"0"` or `"-"`). Exact value stays available in `raw`.
+ * Defaults to 2 decimal places (2dp, half-even) for currencies, percentages, unitless numbers,
+ * and scaled values while keeping exact precision on hover and copy.
+ * Blanks return `""` (never `"0"` or `"-"`).
  */
 export function formatAmount(value: unknown, opts: FormatOptions = {}): string {
   const parsed = parseAmount(value);
   if (parsed.blank) return "";
   if (!parsed.dec) return parsed.raw;
-  const formatted = formatDecimal(parsed.dec, opts);
+  const scaled = opts.scale !== undefined && opts.scale !== "units";
+  const defaultDecimals =
+    opts.decimals !== undefined
+      ? opts.decimals
+      : scaled || isCurrencyUnit(parsed.unit) || parsed.unit === "%" || parsed.unit === ""
+        ? 2
+        : parsed.dec.scale > 0
+          ? 2
+          : 0;
+  const formatted = formatDecimal(parsed.dec, { ...opts, decimals: defaultDecimals });
   const includeUnit = opts.includeUnit ?? true;
   if (!includeUnit || !parsed.unit) return formatted;
   if (parsed.unit === "%") return `${formatted}%`;

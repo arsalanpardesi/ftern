@@ -130,8 +130,7 @@ export function scaleDecimal(d, mode, decimals) {
     if (shift === 0) {
         return shifted;
     }
-    const target = Math.max(1, d.scale);
-    return roundHalfEven(shifted, target);
+    return roundHalfEven(shifted, 2);
 }
 export function decimalToString(d) {
     const neg = d.coef < 0n;
@@ -174,13 +173,38 @@ export function formatDecimal(d, opts = {}) {
         return grouped;
     return (opts.signStyle ?? "minus") === "parens" ? `(${grouped})` : `-${grouped}`;
 }
+function isCurrencyUnit(unit) {
+    return /^[A-Z]{3}(?:\/.+)?$/.test(unit);
+}
+export function formatPercentRatio(value, signStyle = "minus", decimals = 2) {
+    const parsed = parseAmount(value);
+    if (parsed.blank)
+        return "";
+    if (!parsed.dec)
+        return parsed.raw;
+    if (parsed.unit === "%") {
+        return `${formatDecimal(parsed.dec, { signStyle, decimals })}%`;
+    }
+    const shifted = parsed.dec.scale >= 2
+        ? { coef: parsed.dec.coef, scale: parsed.dec.scale - 2 }
+        : { coef: parsed.dec.coef * pow10(2 - parsed.dec.scale), scale: 0 };
+    return `${formatDecimal(shifted, { signStyle, decimals })}%`;
+}
 export function formatAmount(value, opts = {}) {
     const parsed = parseAmount(value);
     if (parsed.blank)
         return "";
     if (!parsed.dec)
         return parsed.raw;
-    const formatted = formatDecimal(parsed.dec, opts);
+    const scaled = opts.scale !== undefined && opts.scale !== "units";
+    const defaultDecimals = opts.decimals !== undefined
+        ? opts.decimals
+        : scaled || isCurrencyUnit(parsed.unit) || parsed.unit === "%" || parsed.unit === ""
+            ? 2
+            : parsed.dec.scale > 0
+                ? 2
+                : 0;
+    const formatted = formatDecimal(parsed.dec, { ...opts, decimals: defaultDecimals });
     const includeUnit = opts.includeUnit ?? true;
     if (!includeUnit || !parsed.unit)
         return formatted;
@@ -718,270 +742,331 @@ export async function copyText(text) {
 export const COMPONENT_CSS = `
 :host {
   display: block;
-  font-family: var(--ftern-font, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-family: var(--ftern-font, -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif);
   font-size: var(--ftern-font-size, 13px);
-  color: var(--ftern-text, #111827);
-  background: var(--ftern-surface, #ffffff);
+  color: var(--ftern-text, #1d1d1f);
+  background: transparent;
   box-sizing: border-box;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 *, *::before, *::after { box-sizing: border-box; }
 .ftern-card {
-  border: 1px solid var(--ftern-border, #e5e7eb);
-  border-radius: var(--ftern-radius, 8px);
-  padding: 12px 14px;
+  border: 1px solid var(--ftern-border, rgba(0, 0, 0, 0.07));
+  border-radius: var(--ftern-radius, 16px);
+  padding: 18px 20px;
   background: var(--ftern-surface, #ffffff);
+  box-shadow: var(--ftern-shadow, 0 2px 10px rgba(0, 0, 0, 0.035), 0 1px 2px rgba(0, 0, 0, 0.025));
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.ftern-card:hover {
+  box-shadow: var(--ftern-shadow-hover, 0 6px 20px rgba(0, 0, 0, 0.055), 0 1px 3px rgba(0, 0, 0, 0.03));
 }
 .ftern-header {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 8px;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
   flex-wrap: wrap;
 }
 .ftern-title {
+  font-family: var(--ftern-font-display, -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif);
   font-weight: 600;
-  font-size: 14px;
+  font-size: 15px;
+  letter-spacing: -0.015em;
   margin: 0;
+  color: var(--ftern-text, #1d1d1f);
 }
 .ftern-subtitle, .ftern-meta {
-  font-size: 11px;
-  color: var(--ftern-muted, #6b7280);
+  font-size: 11.5px;
+  color: var(--ftern-muted, #6e6e73);
 }
 .ftern-notes {
-  font-size: 12px;
-  color: var(--ftern-muted, #6b7280);
-  margin: 0 0 8px 0;
+  font-size: 12.5px;
+  color: var(--ftern-muted, #6e6e73);
+  margin: -4px 0 12px 0;
+  line-height: 1.45;
 }
 .ftern-state {
-  padding: 16px;
+  padding: 24px 16px;
   text-align: center;
-  color: var(--ftern-muted, #6b7280);
-  font-size: 12px;
+  color: var(--ftern-muted, #6e6e73);
+  font-size: 13px;
 }
 .ftern-banner {
-  padding: 8px 10px;
-  border-radius: 6px;
-  margin-bottom: 10px;
-  font-size: 12px;
-  line-height: 1.4;
+  padding: 12px 14px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 .ftern-banner-error {
-  background: var(--ftern-error-bg, #fef2f2);
-  border: 1px solid var(--ftern-error, #dc2626);
-  color: var(--ftern-error, #991b1b);
+  background: var(--ftern-error-bg, rgba(215, 0, 21, 0.07));
+  border: 1px solid var(--ftern-error-border, rgba(215, 0, 21, 0.24));
+  color: var(--ftern-error, #b42318);
 }
 .ftern-banner-warn {
-  background: var(--ftern-warn-bg, #fffbeb);
-  border: 1px solid var(--ftern-warn, #d97706);
-  color: var(--ftern-warn-text, #92400e);
+  background: var(--ftern-warn-bg, rgba(201, 52, 0, 0.07));
+  border: 1px solid var(--ftern-warn-border, rgba(201, 52, 0, 0.24));
+  color: var(--ftern-warn-text, #9a3412);
 }
 .ftern-banner-meta, .ftern-banner-fix {
-  margin-top: 3px;
-  font-size: 11px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  opacity: 0.9;
 }
 .ftern-table-wrap {
   overflow-x: auto;
   max-width: 100%;
+  border-radius: 10px;
 }
 table.ftern-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-variant-numeric: tabular-nums;
 }
 table.ftern-table th, table.ftern-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--ftern-border, #e5e7eb);
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--ftern-divider, rgba(60, 60, 67, 0.09));
   text-align: left;
   white-space: nowrap;
 }
+table.ftern-table tbody tr:last-child td {
+  border-bottom: none;
+}
 table.ftern-table th {
   font-weight: 600;
-  font-size: 12px;
-  background: var(--ftern-header-bg, #f9fafb);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ftern-muted, #6e6e73);
+  background: var(--ftern-header-bg, rgba(118, 118, 128, 0.06));
   cursor: pointer;
   user-select: none;
 }
+table.ftern-table th:first-child { border-top-left-radius: 8px; }
+table.ftern-table th:last-child { border-top-right-radius: 8px; }
 table.ftern-table td.num, table.ftern-table th.num {
   text-align: right;
 }
+table.ftern-table tbody tr {
+  transition: background 0.12s ease;
+}
+table.ftern-table tbody tr:hover td {
+  background: var(--ftern-row-hover, rgba(0, 113, 227, 0.035));
+}
 table.ftern-table tr.subtotal td {
   font-weight: 600;
-  background: var(--ftern-subtotal-bg, #f3f4f6);
-  border-top: 1px solid var(--ftern-border-strong, #d1d5db);
+  background: var(--ftern-subtotal-bg, rgba(118, 118, 128, 0.065));
+  border-top: 1px solid var(--ftern-border-strong, rgba(60, 60, 67, 0.18));
 }
 table.ftern-table td.clickable {
   cursor: pointer;
+  color: var(--ftern-accent, #0071e3);
 }
 table.ftern-table td.clickable:hover {
-  background: var(--ftern-hover-bg, #eff6ff);
+  background: var(--ftern-hover-bg, rgba(0, 113, 227, 0.09));
 }
 .ftern-blank {
-  color: var(--ftern-muted, #9ca3af);
+  color: var(--ftern-muted, #aeaeb2);
   font-style: italic;
 }
 .ftern-actual {
-  border-bottom: 2px solid var(--ftern-actual, #1d4ed8);
+  border-bottom: 2px solid var(--ftern-actual, #0071e3);
 }
 .ftern-forecast {
-  border-bottom: 2px dashed var(--ftern-forecast, #059669);
+  border-bottom: 2px dashed var(--ftern-forecast, #248a3d);
 }
 .ftern-badge {
-  display: inline-block;
-  padding: 1px 6px;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
 }
 .ftern-badge-actual {
-  background: var(--ftern-actual-bg, #dbeafe);
-  color: var(--ftern-actual, #1e40af);
+  background: var(--ftern-actual-bg, rgba(0, 113, 227, 0.11));
+  color: var(--ftern-actual, #0071e3);
 }
 .ftern-badge-forecast {
-  background: var(--ftern-forecast-bg, #d1fae5);
-  color: var(--ftern-forecast, #065f46);
+  background: var(--ftern-forecast-bg, rgba(36, 138, 61, 0.12));
+  color: var(--ftern-forecast, #1f7a34);
 }
 .ftern-badge-ok {
-  background: #dcfce7;
-  color: var(--ftern-positive, #166534);
+  background: var(--ftern-ok-bg, rgba(36, 138, 61, 0.12));
+  color: var(--ftern-positive, #1f7a34);
 }
 .ftern-badge-fail {
-  background: #fee2e2;
-  color: var(--ftern-negative, #991b1b);
+  background: var(--ftern-fail-bg, rgba(215, 0, 21, 0.11));
+  color: var(--ftern-negative, #c81e1e);
 }
 .ftern-badge-warn {
-  background: #fef3c7;
-  color: #92400e;
+  background: var(--ftern-warn-badge-bg, rgba(201, 52, 0, 0.11));
+  color: var(--ftern-warn-text, #b45309);
 }
-.ftern-positive { color: var(--ftern-positive, #15803d); }
-.ftern-negative { color: var(--ftern-negative, #b91c1c); }
+.ftern-positive { color: var(--ftern-positive, #1f7a34); }
+.ftern-negative { color: var(--ftern-negative, #c81e1e); }
 .ftern-kpi-val {
-  font-size: 26px;
+  font-family: var(--ftern-font-display, -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif);
+  font-size: 32px;
   font-weight: 700;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
-  line-height: 1.2;
+  line-height: 1.15;
+  color: var(--ftern-text, #1d1d1f);
+  cursor: pointer;
 }
 .ftern-kpi-sub {
-  margin-top: 6px;
+  margin-top: 8px;
   display: flex;
   gap: 10px;
   align-items: center;
-  font-size: 12px;
-  color: var(--ftern-muted, #6b7280);
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--ftern-muted, #6e6e73);
 }
 .ftern-btn {
-  padding: 5px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--ftern-border-strong, #d1d5db);
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--ftern-border-strong, rgba(60, 60, 67, 0.18));
   background: var(--ftern-surface, #ffffff);
-  color: var(--ftern-text, #111827);
-  font-size: 12px;
+  color: var(--ftern-text, #1d1d1f);
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
 }
 .ftern-btn:hover:not(:disabled) {
-  background: var(--ftern-hover-bg, #f3f4f6);
+  background: var(--ftern-header-bg, rgba(118, 118, 128, 0.1));
+}
+.ftern-btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 .ftern-btn-primary {
-  background: var(--ftern-accent, #1d4ed8);
-  border-color: var(--ftern-accent, #1d4ed8);
+  background: var(--ftern-accent, #0071e3);
+  border-color: var(--ftern-accent, #0071e3);
   color: #ffffff;
 }
 .ftern-btn-primary:hover:not(:disabled) {
-  opacity: 0.92;
+  background: var(--ftern-accent-hover, #0077ed);
 }
 .ftern-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 .ftern-input {
   width: 100%;
-  min-width: 80px;
-  padding: 4px 6px;
-  border: 1px solid var(--ftern-border-strong, #d1d5db);
-  border-radius: 4px;
+  min-width: 90px;
+  padding: 6px 10px;
+  border: 1px solid var(--ftern-border-strong, rgba(60, 60, 67, 0.2));
+  border-radius: 8px;
   font: inherit;
   font-variant-numeric: tabular-nums;
   text-align: right;
-  background: var(--ftern-surface, #ffffff);
-  color: var(--ftern-text, #111827);
+  background: var(--ftern-input-bg, rgba(118, 118, 128, 0.04));
+  color: var(--ftern-text, #1d1d1f);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.ftern-input:focus {
+  outline: none;
+  border-color: var(--ftern-accent, #0071e3);
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.16);
 }
 .ftern-input-pending {
-  border-color: var(--ftern-accent, #1d4ed8);
-  background: var(--ftern-pending-bg, #eff6ff);
+  border-color: var(--ftern-accent, #0071e3);
+  background: var(--ftern-pending-bg, rgba(0, 113, 227, 0.08));
 }
 .ftern-input-held {
-  background: var(--ftern-warn-bg, #fefce8);
+  background: var(--ftern-warn-bg, rgba(201, 52, 0, 0.08));
 }
 .ftern-toolbar {
   display: flex;
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
-  margin-top: 8px;
+  margin-top: 12px;
 }
 .ftern-select {
-  padding: 4px 8px;
-  border: 1px solid var(--ftern-border-strong, #d1d5db);
-  border-radius: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--ftern-border-strong, rgba(60, 60, 67, 0.18));
+  border-radius: 9px;
   font: inherit;
+  font-size: 12.5px;
   background: var(--ftern-surface, #ffffff);
-  color: var(--ftern-text, #111827);
+  color: var(--ftern-text, #1d1d1f);
+  cursor: pointer;
 }
 .ftern-tree-list {
   list-style: none;
   margin: 0;
-  padding-left: 16px;
+  padding-left: 18px;
 }
 .ftern-tree-root {
   padding-left: 0;
 }
 .ftern-tree-item {
-  padding: 4px 0;
-  border-left: 1px solid var(--ftern-border, #e5e7eb);
-  padding-left: 8px;
+  padding: 6px 0 6px 10px;
+  border-left: 2px solid var(--ftern-divider, rgba(60, 60, 67, 0.12));
+  margin-bottom: 4px;
 }
 .ftern-stamp-bar {
   display: flex;
-  gap: 12px;
+  gap: 14px;
   flex-wrap: wrap;
-  font-size: 11px;
-  color: var(--ftern-muted, #6b7280);
-  padding: 6px 10px;
-  background: var(--ftern-header-bg, #f9fafb);
-  border: 1px solid var(--ftern-border, #e5e7eb);
-  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--ftern-muted, #6e6e73);
+  padding: 10px 14px;
+  background: var(--ftern-surface, #ffffff);
+  border: 1px solid var(--ftern-border, rgba(0, 0, 0, 0.07));
+  border-radius: 12px;
+  margin-top: 4px;
+}
+.ftern-view-header {
+  margin-bottom: 16px;
 }
 .ftern-view-params {
   display: flex;
-  gap: 12px;
+  gap: 14px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  background: var(--ftern-header-bg, #f9fafb);
-  border: 1px solid var(--ftern-border, #e5e7eb);
-  border-radius: 8px;
+  align-items: center;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  background: var(--ftern-surface, #ffffff);
+  border: 1px solid var(--ftern-border, rgba(0, 0, 0, 0.07));
+  border-radius: 14px;
+  box-shadow: var(--ftern-shadow, 0 2px 10px rgba(0, 0, 0, 0.03));
 }
 .ftern-view-row {
   display: grid;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+@media (max-width: 820px) {
+  .ftern-view-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
 }
 .ftern-drawer {
-  margin-top: 12px;
-  padding: 10px;
-  border: 1px solid var(--ftern-accent, #1d4ed8);
-  border-radius: 8px;
+  margin-top: 16px;
+  margin-bottom: 16px;
+  padding: 16px 18px;
+  border: 1px solid var(--ftern-accent, #0071e3);
+  border-radius: 16px;
   background: var(--ftern-surface, #ffffff);
+  box-shadow: 0 8px 28px rgba(0, 113, 227, 0.10);
 }
 .ftern-confirm {
-  margin-top: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--ftern-accent, #1d4ed8);
-  border-radius: 6px;
-  background: var(--ftern-pending-bg, #eff6ff);
-  font-size: 12px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(0, 113, 227, 0.3);
+  border-radius: 12px;
+  background: var(--ftern-pending-bg, rgba(0, 113, 227, 0.06));
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 .ftern-chart-svg {
   width: 100%;
@@ -990,15 +1075,17 @@ table.ftern-table td.clickable:hover {
 }
 .ftern-legend {
   display: flex;
-  gap: 12px;
+  gap: 10px;
+  align-items: center;
   font-size: 11px;
-  color: var(--ftern-muted, #6b7280);
-  margin-top: 4px;
+  color: var(--ftern-muted, #6e6e73);
+  margin-top: 8px;
 }
-.ftern-stamp-footer { margin-top: 6px; }
-.ftern-audit-badge { margin-bottom: 8px; }
-.ftern-picker-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
-.ftern-view-title { font-size: 18px; }
+.ftern-stamp-footer { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ftern-divider, rgba(60, 60, 67, 0.07)); }
+.ftern-audit-badge { margin-bottom: 10px; }
+.ftern-picker-label { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 500; }
+.ftern-view-title { font-size: 24px; font-weight: 700; letter-spacing: -0.025em; }
+.ftern-view-desc { font-size: 13.5px; color: var(--ftern-muted, #6e6e73); margin-top: 4px; display: block; }
 .ftern-cols-1 { grid-template-columns: minmax(0, 1fr); }
 .ftern-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ftern-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -1039,8 +1126,8 @@ function makeAmountTd(rawValue, opts) {
     if (parsed.blank) {
         return h("td", { class: "num ftern-blank", "aria-label": "blank", title: "Blank (not zero)" }, "∅");
     }
-    const formatted = opts.format === "percent" && parsed.unit === "" && parsed.dec
-        ? formatAmount(`${rawValue}%`, { signStyle: opts.signStyle })
+    const formatted = opts.format === "percent"
+        ? formatPercentRatio(rawValue, opts.signStyle)
         : formatAmount(rawValue, { scale: opts.scale, signStyle: opts.signStyle });
     const td = h("td", {
         class: opts.onSelect ? "num clickable" : "num",
@@ -1065,6 +1152,58 @@ function makeAmountTd(rawValue, opts) {
     }
     return td;
 }
+function extractTableData(detail, knownDims) {
+    const rawCols = Array.isArray(detail?.columns) ? detail.columns : [];
+    const rawRows = Array.isArray(detail?.first_page) ? detail.first_page : [];
+    const explicitDims = new Set(Array.isArray(detail?.dims) ? detail.dims : []);
+    if (rawRows.length === 0) {
+        return { cols: rawCols, dims: explicitDims, rows: [], versions: [] };
+    }
+    const isObjRows = rawRows[0] !== null && typeof rawRows[0] === "object" && !Array.isArray(rawRows[0]);
+    let cols;
+    let rows;
+    const rowVersions = [];
+    if (isObjRows) {
+        const objs = rawRows;
+        const distinctVers = new Set();
+        for (const o of objs) {
+            const v = typeof o.version === "string" ? o.version : "";
+            rowVersions.push(v);
+            if (v)
+                distinctVers.add(v);
+        }
+        const baseCols = rawCols.length > 0 ? rawCols.slice() : Object.keys(objs[0]).filter((k) => k !== "version");
+        cols = distinctVers.size > 1 && !baseCols.includes("version") ? ["version", ...baseCols] : baseCols;
+        rows = objs.map((o) => cols.map((c) => o[c]));
+    }
+    else {
+        cols = rawCols;
+        rows = rawRows;
+        const vIdx = cols.indexOf("version");
+        for (const r of rows) {
+            rowVersions.push(vIdx >= 0 && r[vIdx] != null ? String(r[vIdx]) : "");
+        }
+    }
+    const dims = new Set(explicitDims);
+    for (const c of cols) {
+        if (c === "version")
+            continue;
+        if (knownDims.has(c) || c === "Time") {
+            dims.add(c);
+        }
+    }
+    if (dims.size === 0 && cols.length > 1) {
+        cols.forEach((c, idx) => {
+            if (c === "version")
+                return;
+            const sample = rows.find((r) => r[idx] !== null && r[idx] !== undefined)?.[idx];
+            if (typeof sample === "string" && parseAmount(sample).dec === null) {
+                dims.add(c);
+            }
+        });
+    }
+    return { cols, dims, rows, versions: rowVersions };
+}
 function isActualPeriod(periodKey, actualsThrough, periodOrder) {
     if (!actualsThrough || !periodKey)
         return false;
@@ -1086,6 +1225,7 @@ export class FternElement extends BaseElement {
     _signStyle = "minus";
     _actualsThrough = null;
     _periodOrder = [];
+    _knownDims = new Set();
     _envelope = null;
     _loading = false;
     _refreshedAt = "";
@@ -1150,6 +1290,13 @@ export class FternElement extends BaseElement {
     }
     set periodOrder(order) {
         this._periodOrder = order;
+        this.render();
+    }
+    get knownDims() {
+        return this._knownDims;
+    }
+    set knownDims(dims) {
+        this._knownDims = new Set(dims);
         this.render();
     }
     get data() {
@@ -1267,6 +1414,12 @@ export class FternStatementElement extends FternElement {
         const detail = env.detail ?? {};
         const cols = detail.columns ?? [];
         const rows = detail.first_page ?? [];
+        if (env.summary?.identity_ok === true) {
+            const hdr = card.querySelector(".ftern-header");
+            if (hdr) {
+                hdr.appendChild(h("span", { class: "ftern-badge ftern-badge-ok" }, "Identity OK"));
+            }
+        }
         if (rows.length === 0) {
             card.appendChild(h("div", { class: "ftern-state" }, "No statement lines returned."));
             return;
@@ -1331,18 +1484,16 @@ export class FternQueryGridElement extends FternElement {
     sortAsc = true;
     drill = false;
     renderBody(card, env) {
-        const detail = env.detail ?? {};
-        const cols = detail.columns ?? [];
-        const dims = new Set(detail.dims ?? []);
-        const rawRows = (detail.first_page ?? []).slice();
+        const { cols, dims, rows: rawRows, versions: rowVersions } = extractTableData(env.detail, this._knownDims);
         if (rawRows.length === 0) {
             card.appendChild(h("div", { class: "ftern-state" }, "Query returned 0 rows."));
             return;
         }
+        const indexed = rawRows.map((row, idx) => ({ row, ver: rowVersions[idx] || undefined }));
         if (this.sortCol >= 0 && this.sortCol < cols.length) {
             const idx = this.sortCol;
             const dir = this.sortAsc ? 1 : -1;
-            rawRows.sort((a, b) => dir * compareAmounts(a[idx], b[idx]));
+            indexed.sort((a, b) => dir * compareAmounts(a.row[idx], b.row[idx]));
         }
         const versionIdx = cols.indexOf("version");
         const timeIdx = cols.indexOf("Time");
@@ -1375,7 +1526,7 @@ export class FternQueryGridElement extends FternElement {
         thead.appendChild(trHead);
         table.appendChild(thead);
         const tbody = h("tbody");
-        for (const row of rawRows) {
+        for (const { row, ver } of indexed) {
             const tr = h("tr");
             const cellMap = {};
             cols.forEach((c, idx) => {
@@ -1383,7 +1534,7 @@ export class FternQueryGridElement extends FternElement {
                     cellMap[c] = String(row[idx]);
                 }
             });
-            const rowVersion = versionIdx >= 0 && row[versionIdx] ? String(row[versionIdx]) : undefined;
+            const rowVersion = versionIdx >= 0 && row[versionIdx] ? String(row[versionIdx]) : ver;
             const periodVal = timeIdx >= 0 && row[timeIdx] ? String(row[timeIdx]) : "";
             cols.forEach((col, i) => {
                 const val = row[i];
@@ -1427,10 +1578,7 @@ export class FternQueryGridElement extends FternElement {
 }
 export class FternKpiElement extends FternElement {
     renderBody(card, env) {
-        const detail = env.detail ?? {};
-        const cols = detail.columns ?? [];
-        const dims = new Set(detail.dims ?? []);
-        const rows = detail.first_page ?? [];
+        const { cols, dims, rows, versions: rowVersions } = extractTableData(env.detail, this._knownDims);
         if (rows.length === 0) {
             card.appendChild(h("div", { class: "ftern-state" }, "No value returned."));
             return;
@@ -1440,6 +1588,7 @@ export class FternKpiElement extends FternElement {
         const measureName = valIdx >= 0 ? cols[valIdx] : cols[0] ?? "Value";
         const primaryRow = rows[0];
         const primaryRaw = valIdx >= 0 ? primaryRow[valIdx] : primaryRow[0];
+        const primaryVer = versionIdx >= 0 && primaryRow[versionIdx] ? String(primaryRow[versionIdx]) : rowVersions[0];
         const parsedPrimary = parseAmount(primaryRaw);
         const valNode = h("div", {
             class: parsedPrimary.blank ? "ftern-kpi-val ftern-blank" : "ftern-kpi-val",
@@ -1455,7 +1604,7 @@ export class FternKpiElement extends FternElement {
             });
             this.emit("ftern-select", {
                 measure: measureName,
-                version: versionIdx >= 0 ? String(primaryRow[versionIdx] ?? "") : undefined,
+                version: primaryVer || undefined,
                 cell,
                 value: primaryRaw,
                 cite: env.cite,
@@ -1463,13 +1612,13 @@ export class FternKpiElement extends FternElement {
         });
         card.appendChild(valNode);
         const sub = h("div", { class: "ftern-kpi-sub" });
-        if (versionIdx >= 0 && primaryRow[versionIdx]) {
-            sub.appendChild(h("span", {}, `Version: ${String(primaryRow[versionIdx])}`));
+        if (primaryVer) {
+            sub.appendChild(h("span", { class: "ftern-badge ftern-badge-actual" }, primaryVer));
         }
         if (rows.length >= 2) {
             const cmpRow = rows[1];
             const cmpRaw = valIdx >= 0 ? cmpRow[valIdx] : cmpRow[0];
-            const cmpVer = versionIdx >= 0 ? String(cmpRow[versionIdx] ?? "Compare") : "Compare";
+            const cmpVer = (versionIdx >= 0 && cmpRow[versionIdx] ? String(cmpRow[versionIdx]) : rowVersions[1]) || "Compare";
             const cmpFmt = parseAmount(cmpRaw).blank
                 ? "∅"
                 : formatAmount(cmpRaw, { scale: this._scale, signStyle: this._signStyle });
@@ -1494,13 +1643,10 @@ export class FternWaterfallElement extends FternElement {
         }
         const amtIdx = cols.findIndex((c) => ["amount", "contribution", "delta", "variance", "impact", "value"].includes(c.toLowerCase()));
         const valueCol = amtIdx >= 0 ? amtIdx : cols.length - 1;
-        const labelCol = valueCol === 0 ? 0 : 0;
+        const labelIdx = cols.findIndex((c) => ["member", "step", "label", "bucket", "component", "driver"].includes(c.toLowerCase()));
+        const labelCol = labelIdx >= 0 ? labelIdx : 0;
         const steps = rows.map((r) => ({
-            label: cols
-                .slice(0, valueCol)
-                .map((_, idx) => String(r[idx] ?? ""))
-                .filter(Boolean)
-                .join(" / ") || String(r[labelCol] ?? ""),
+            label: String(r[labelCol] ?? ""),
             raw: r[valueCol],
         }));
         const expectedTotal = summary.total ??
@@ -1578,16 +1724,17 @@ export class FternWaterfallElement extends FternElement {
         });
         card.appendChild(svg);
         if (expectedTotal !== undefined && expectedTotal !== null) {
-            card.appendChild(h("div", { class: "ftern-meta" }, `Engine total: ${formatAmount(expectedTotal, { scale: this._scale, signStyle: this._signStyle })} (tie verified)`));
+            const hdr = card.querySelector(".ftern-header");
+            if (hdr) {
+                hdr.appendChild(h("span", { class: "ftern-badge ftern-badge-ok" }, "Tie Verified"));
+            }
+            card.appendChild(h("div", { class: "ftern-meta" }, `Engine total: ${formatAmount(expectedTotal, { scale: this._scale, signStyle: this._signStyle })}`));
         }
     }
 }
 export class FternTimeseriesElement extends FternElement {
     renderBody(card, env) {
-        const detail = env.detail ?? {};
-        const cols = detail.columns ?? [];
-        const dims = new Set(detail.dims ?? []);
-        const rows = detail.first_page ?? [];
+        const { cols, dims, rows } = extractTableData(env.detail, this._knownDims);
         if (rows.length === 0) {
             card.appendChild(h("div", { class: "ftern-state" }, "No time series rows returned."));
             return;
@@ -1670,10 +1817,7 @@ export class FternTimeseriesElement extends FternElement {
 }
 export class FternScenarioCompareElement extends FternElement {
     renderBody(card, env) {
-        const detail = env.detail ?? {};
-        const cols = detail.columns ?? [];
-        const dims = new Set(detail.dims ?? []);
-        const rows = detail.first_page ?? [];
+        const { cols, dims, rows } = extractTableData(env.detail, this._knownDims);
         if (rows.length === 0) {
             card.appendChild(h("div", { class: "ftern-state" }, "No comparison rows returned."));
             return;
@@ -1961,6 +2105,7 @@ export class FternInputGridElement extends BaseElement {
     readOnly = false;
     actualsThrough = null;
     periodOrder = [];
+    knownDims = new Set();
     gridData = null;
     headSeq = null;
     pending = new Map();
@@ -2115,10 +2260,7 @@ export class FternInputGridElement extends BaseElement {
             btn.addEventListener("click", () => void this.refreshAndReplay());
             card.appendChild(h("div", { class: "ftern-toolbar" }, btn));
         }
-        const detail = this.gridData?.detail ?? {};
-        const cols = detail.columns ?? [];
-        const dims = new Set(detail.dims ?? []);
-        const rows = detail.first_page ?? [];
+        const { cols, dims, rows } = extractTableData(this.gridData?.detail, this.knownDims);
         const valIdx = cols.findIndex((c) => !dims.has(c) && c !== "version");
         const timeIdx = cols.indexOf("Time");
         if (rows.length === 0) {
@@ -2149,7 +2291,8 @@ export class FternInputGridElement extends BaseElement {
                         tr.appendChild(h("td", {}, String(r[i] ?? "")));
                         return;
                     }
-                    const currentRaw = parseAmount(r[i]).raw;
+                    const parsedCell = parseAmount(r[i]);
+                    const currentNum = parsedCell.dec ? decimalToString(parsedCell.dec) : "";
                     const pendingEdit = this.pending.get(cellKey);
                     const locked = this.effectiveReadOnly || inActuals;
                     if (locked) {
@@ -2159,13 +2302,14 @@ export class FternInputGridElement extends BaseElement {
                         const inp = h("input", {
                             type: "text",
                             class: `ftern-input${pendingEdit ? " ftern-input-pending" : ""}${isHeld ? " ftern-input-held" : ""}`,
-                            value: pendingEdit ? pendingEdit.text : currentRaw,
+                            value: pendingEdit ? pendingEdit.text : currentNum,
+                            title: parsedCell.unit ? `Exact: ${parsedCell.raw} (unit: ${parsedCell.unit})` : `Exact: ${parsedCell.raw}`,
                             "aria-label": `${inputName} ${cellKey}`,
                             disabled: isHeld,
                         });
                         inp.addEventListener("change", () => {
                             const typed = inp.value.trim();
-                            if (typed === currentRaw || typed === "") {
+                            if (typed === currentNum || typed === "") {
                                 this.pending.delete(cellKey);
                             }
                             else {
@@ -2305,7 +2449,7 @@ export class FternViewElement extends BaseElement {
             return;
         }
         const wrap = h("div", { class: "ftern-view-root" });
-        wrap.appendChild(h("header", { class: "ftern-header" }, h("h2", { class: "ftern-title ftern-view-title" }, String(this._spec.title ?? "")), this._spec.description ? h("span", { class: "ftern-meta" }, String(this._spec.description)) : null));
+        wrap.appendChild(h("header", { class: "ftern-view-header" }, h("h2", { class: "ftern-title ftern-view-title" }, String(this._spec.title ?? "")), this._spec.description ? h("span", { class: "ftern-view-desc" }, String(this._spec.description)) : null));
         if (!this.checkData) {
             wrap.appendChild(h("div", { class: "ftern-state" }, "Waiting for view_check…"));
             this.root.appendChild(wrap);
@@ -2414,6 +2558,7 @@ export class FternViewElement extends BaseElement {
         const activeVer = versionsList.find((v) => v.name === activeVerName);
         const actualsThrough = activeVer?.actuals_through ?? null;
         const periodOrder = (this.periodsData?.periods ?? []).map((p) => p.key);
+        const knownDims = new Set((this.orientData?.dimensions ?? []).map((d) => d.name));
         const resolved = this.checkData.resolved ?? {};
         const wsName = String(this.orientData?.model ?? "workspace");
         for (const rowIds of this._spec.layout) {
@@ -2439,6 +2584,7 @@ export class FternViewElement extends BaseElement {
                     el.readOnly = res.read_only === true;
                     el.actualsThrough = actualsThrough;
                     el.periodOrder = periodOrder;
+                    el.knownDims = knownDims;
                     el.writeBinding = { verb: String(res.verb), args: res.args ?? {} };
                     if (res.query && typeof res.query === "object") {
                         el.queryBinding = { verb: "query", args: res.query };
@@ -2457,6 +2603,7 @@ export class FternViewElement extends BaseElement {
                     el.signStyle = compSpec.sign_style ?? "minus";
                     el.actualsThrough = actualsThrough;
                     el.periodOrder = periodOrder;
+                    el.knownDims = knownDims;
                     if (el instanceof FternQueryGridElement && compSpec.drill) {
                         el.drill = true;
                     }

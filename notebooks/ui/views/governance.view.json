@@ -1,0 +1,52 @@
+{
+  "ftern_view": "1",
+  "title": "QBO Actuals, Close Calendar & Audit Chain",
+  "description": "Synced QuickBooks Online actuals (Sep–Nov 2026), close calendar, operator runs, and hash-chained audit trail.",
+  "layout": [
+    ["qbo_act_is", "qbo_act_bs"],
+    ["periods_tbl"],
+    ["runs_tbl", "audit_tbl"]
+  ],
+  "components": {
+    "qbo_act_is": {
+      "type": "statement",
+      "title": "QBO Synced Actuals — Income Statement (Sep–Nov 2026)",
+      "bind": {
+        "verb": "run",
+        "args": {
+          "operator": "income_statement_v1",
+          "book": "mgmt",
+          "from": "2026-09",
+          "to": "2026-11"
+        }
+      }
+    },
+    "qbo_act_bs": {
+      "type": "statement",
+      "title": "QBO Synced Actuals — Balance Sheet (Nov 2026)",
+      "bind": {
+        "verb": "run",
+        "args": {
+          "operator": "balance_sheet_v1",
+          "book": "mgmt",
+          "period": "2026-11"
+        }
+      }
+    },
+    "periods_tbl": {
+      "type": "periods",
+      "title": "Fiscal Calendar & Per-Book Close Status",
+      "bind": {"verb": "periods", "args": {"book": "mgmt", "offset": 56, "limit": 16}}
+    },
+    "runs_tbl": {
+      "type": "runs",
+      "title": "Recorded Operator Runs",
+      "bind": {"verb": "runs", "args": {"limit": 20}}
+    },
+    "audit_tbl": {
+      "type": "audit",
+      "title": "Hash-Chained Audit Timeline",
+      "bind": {"verb": "audit", "args": {"limit": 25}}
+    }
+  }
+}
