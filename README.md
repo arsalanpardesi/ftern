@@ -13,8 +13,8 @@
   <a href="LICENSE"><img src="assets/badges/license.svg" alt="License: Apache-2.0" /></a>
   <img src="assets/badges/rust.svg" alt="Rust 1.100+" />
   <img src="assets/badges/money.svg" alt="Money: Exact Decimal" />
-  <img src="assets/badges/conformance.svg" alt="Conformance: 52/52 passing" />
-  <img src="assets/badges/surfaces.svg" alt="Surfaces: CLI, MCP, HTTP, Excel" />
+  <img src="assets/badges/conformance.svg" alt="Conformance: 56/56 passing" />
+  <img src="assets/badges/surfaces.svg" alt="Surfaces: CLI, MCP, HTTP, Excel, UI Kit" />
   <img src="assets/badges/bindings.svg" alt="Bindings: Python, Node, WASM" />
 </p>
 
@@ -32,9 +32,10 @@ It ships with 29 financial operators. They cover close and subledger tie-outs, A
 
 See the [v0.1.2 release notes](https://github.com/arsalanpardesi/ftern/releases/tag/v0.1.2) for full details and prebuilt platform binaries.
 
+- **Verified Headless UI Components & MCP Apps (`ui/` / `ftern serve --ui`)** — Zero-dependency web components (`<ftern-statement>`, `<ftern-query-grid>`, `<ftern-kpi>`, `<ftern-waterfall>`, `<ftern-timeseries>`, `<ftern-scenario-compare>`, `<ftern-lineage>`, `<ftern-runs>`, `<ftern-periods>`, `<ftern-audit>`, `<ftern-stamp>`, `<ftern-input-grid>`, `<ftern-driver>`, `<ftern-view>`), thin React wrapper (`ftern-ui-react.js`), declarative JSON view specs validated by `view_check` (`ftern-view.schema.json`), exact `BigInt` decimal formatting and chart tie-rule verification, failures-first banners, preview-then-confirm planning writeback (`if_seq` / `FTERN_CONFLICT`), three new typed read verbs (`runs`, `periods`, `audit`), and self-contained MCP Apps rendering (`ui://ftern/view`, `ftern_view`).
 - **Host-Only ERP Connectors (`ftern-connect` / `ftern connect`)** — New crates.io crate and CLI subcommands for **QuickBooks Online** and **Xero** over OAuth 2.0 loopback (`http://localhost:<port>/callback`), gated behind `allow_remote_sources`, with immutable SHA-256 snapshots, three-way exact tie-outs, FX rates, QBO segments, and Xero tracking categories & granular scopes.
 - **New FP&A Analysis Verbs (`sensitivity_v1`, `diff`, `review_v1`)** — 1D/2D sensitivity grids and tornado driver rankings, structured diffs across versions or `as_recorded` instants, and one-shot close & plan health packs (29 built-in checked operators total).
-- **Hybrid Engine Default & Zero-Copy Arrow / Polars** — `calc_backend = "auto"` is now the default (all 52/52 conformance cases pass identically across `native`, `auto`, and `shadow`), alongside zero-copy `query_polars()`, `query_arrow()`, and `import_arrow()` with exact `Decimal128` in Python.
+- **Hybrid Engine Default & Zero-Copy Arrow / Polars** — `calc_backend = "auto"` is now the default (all 56/56 conformance cases pass identically across `native`, `auto`, and `shadow`), alongside zero-copy `query_polars()`, `query_arrow()`, and `import_arrow()` with exact `Decimal128` in Python.
 - **Upgraded Excel Add-in (`ftern serve --addin`)** — Added the **Analyze** tab (Sensitivity, Diff, Review), 1-click 3-Statement Pack, active-cell auto-staging, cell holds, breakback, scenario switching, interactive lineage tree, and native chart insertion.
 - **Worked ERP → CPM Examples** — Standalone PyPI-first live sandbox notebooks ([`quickbooks_sandbox.ipynb`](notebooks/erp-connectors/quickbooks_sandbox.ipynb), [`xero_sandbox.ipynb`](notebooks/erp-connectors/xero_sandbox.ipynb)) plus a reference interactive CPM UI example ([`notebooks/erp-connectors/studio/`](notebooks/erp-connectors/studio/)) demonstrating how to ask any AI agent (Claude Code, Codex, Antigravity, etc.) to build an interactive FP&A app on top of `ftern`'s typed, guarded verbs.
 
@@ -62,7 +63,7 @@ ftern builds the guarantees into the engine:
 The [guide](guide/) covers each feature in depth:
 - [getting started](guide/getting-started.md) and [the Tern language](guide/tern-language.md);
 - [planning](guide/planning.md), [ledger and statements](guide/ledger-and-statements.md) and [operators](guide/operators.md);
-- [templates](guide/templates.md), [Excel and files](guide/excel.md), [ERP connectors](guide/connectors.md), and [agents, MCP and HTTP](guide/agents.md);
+- [templates](guide/templates.md), [Excel and files](guide/excel.md), [UI components and MCP Apps](guide/ui.md), [ERP connectors](guide/connectors.md), and [agents, MCP and HTTP](guide/agents.md);
 - [bindings](guide/bindings.md), [audit and time travel](guide/audit.md), [errors](guide/errors.md), the [function reference](guide/functions.md) and the [CLI reference](guide/cli.md).
 
 ## Features
@@ -73,7 +74,8 @@ The [guide](guide/) covers each feature in depth:
 - **Versions, Scenarios, Diff & Safe Writeback** — Inherited scenarios (`Budget`, `Fcst`, `Downside`, `Upside`), structured version & time-travel `diff`, `set` / exact largest-remainder `spread` / `adjust` / `clear` / `breakback`, cell `hold`s, atomic batch writes, optimistic concurrency (`if_seq` → `FTERN_CONFLICT`), `dry_run` previews, and version locks.
 - **Host-Only ERP Connectors (`ftern-connect`)** — Pull actuals and reference data from **QuickBooks Online** and **Xero** (`ftern connect`) over OAuth 2.0 loopback through immutable SHA-256 snapshots, three-way exact tie-outs against ERP control totals, FX rates, segments/tracking categories, idempotent re-syncs, and append-only period reloads. Gated behind `allow_remote_sources` and never reachable by agents.
 - **Live Excel Add-in, `.xlsx` / Parquet & Zero-Copy Arrow I/O** — Thin Office.js add-in (`ftern serve --addin`) with 1-click Historical + Forecast 3-Statement Pack, a visual Pivot Builder (dates across columns, line items as rows), Analyze tab (Sensitivity, Diff, Review), active-cell auto-staging, cell holds, breakback, scenario switching, interactive lineage tree, native charts, and custom functions (`FTERN.VALUE`, `FTERN.QUERY`, `FTERN.STAMP`). Plus host-side Excel/CSV/Parquet import/export and zero-copy Arrow / Polars interchange with exact `Decimal128` columns.
-- **Agent-First & Auditable** — One audited `Agent::call(verb, args)` entrypoint shared by the CLI, **MCP** (`ftern mcp --read-only`), **HTTP** (`ftern serve`), Python, Node, and Excel. Append-only storage, SHA-256 hash-chained audit log (`ftern verify`), bi-temporal time travel (`--as-recorded`), and guarded read-only SQL.
+- **Verified Headless UI Components & MCP Apps** — Zero-dependency `<ftern-*>` web components and thin React wrapper (`ui/`), declarative script-free JSON view specs checked by `view_check` (`ftern view-schema`), `ftern serve --ui` with strict CSP, exact `BigInt` formatting and chart tie checks, failures-first display, preview-then-confirm planning writeback, `serveConnection` / `wasmConnection` / `mcpAppConnection`, and self-contained MCP Apps rendering (`ui://ftern/view`, `ftern_view`).
+- **Agent-First & Auditable** — One audited `Agent::call(verb, args)` entrypoint shared by the CLI, **MCP** (`ftern mcp --read-only`), **HTTP** (`ftern serve`), the UI kit, Python, Node, and Excel. Append-only storage, SHA-256 hash-chained audit log (`ftern verify`), typed `runs` / `periods` / `audit` read verbs, bi-temporal time travel (`--as-recorded`), and guarded read-only SQL.
 
 ---
 
@@ -184,8 +186,8 @@ Every surface calls the exact same `Agent::call(verb, args)` interface, with ide
 
 | Surface | Usage |
 |---|---|
-| **MCP (AI Assistants)** | `ftern --ws plan.ftern mcp --read-only`. Every tool carries its argument schema and a worked example; `ftern_run` lists all 29 operators |
-| **JSON over HTTP(S)** | `ftern --ws plan.ftern serve --http 127.0.0.1:7470 --read-only` (loopback default; `--allow-remote` requires `FTERN_SERVE_TOKEN`) |
+| **MCP (AI Assistants)** | `ftern --ws plan.ftern mcp --read-only`. Every tool carries its argument schema and a worked example; `ftern_run` lists all 29 operators; `ftern_view` + `ui://ftern/view` render verified MCP Apps inline |
+| **JSON over HTTP(S)** | `ftern --ws plan.ftern serve --http 127.0.0.1:7470 --read-only` (add `--ui` for the embedded UI view kit at `/ui/`, or `--addin` for the Excel add-in; `--allow-remote` requires `FTERN_SERVE_TOKEN`) |
 | **Python** (`crates/ftern-py`) | `pip install ftern` or `uv add ftern` (or `cd crates/ftern-py && maturin develop` from a clone). Exact `Decimal` amounts, pandas frames, and zero-copy Arrow / Polars interchange (`Decimal128`) |
 | **Node** (`crates/ftern-node`) | Development build from a clone (not on npm yet): see [Node binding](#node-binding-development-build) below. Exact string/decimal `Money` values |
 | **WebAssembly** (`crates/ftern-wasm`) | `cargo build -p ftern-wasm --target wasm32-unknown-unknown --release` — Tern compiler + in-memory engine in the browser |
@@ -262,8 +264,10 @@ Only `.tern`, `.csv`, `.md`, `.json` and `.toml` files are copied, so workspaces
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
-cargo run -p ftern-cli -- conformance       # 52/52 conformance cases
+cargo run -p ftern-cli -- conformance       # 56/56 conformance cases
 node --test addin/test.mjs                  # Excel add-in unit & security tests
+node --test ui/test.mjs                     # UI components unit & security tests
+node ui/e2e.mjs                             # UI components live serve --ui end-to-end tests
 python3 scripts/install_tools.py            # once: install pinned security tools
 python3 scripts/security_scan.py            # cargo-deny, cooldown, gitleaks, code baseline
 ```

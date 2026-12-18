@@ -1,0 +1,5 @@
+{"verb": "run", "args": {"operator": "plan_postings_v1", "args": {"version": "Budget", "book": "mgmt"}}, "expect": {"ok": true}}
+{"verb": "runs", "args": {"rule": "plan_postings_v1", "limit": 10}, "expect": {"ok": true, "summary": {"total": 1, "returned": 1}, "at": [["/runs/0/rule", "plan_postings_v1"]]}}
+{"verb": "data", "args": {"kind": "period_status", "book": "mgmt", "period": "2026-01", "status": "soft_closed"}, "expect": {"ok": true}}
+{"verb": "periods", "args": {"book": "mgmt", "limit": 1}, "expect": {"ok": true, "summary": {"returned": 1}, "at": [["/periods/0/key", "2026-01"], ["/periods/0/books/mgmt/status", "soft_closed"]]}}
+{"verb": "audit", "args": {"limit": 10}, "expect": {"ok": true, "summary": {"verified": true}}}

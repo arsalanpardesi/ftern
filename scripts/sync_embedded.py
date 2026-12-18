@@ -7,6 +7,7 @@ stay where they are; the crates embed these mirrors:
 
   examples/<sector>/{model,functions}.tern  ->  crates/ftern/templates/<sector>/
   addin/dist/*                              ->  crates/ftern-agent/addin/
+  ui/dist/*                                 ->  crates/ftern-agent/ui/
   LICENSE                                   ->  crates/ftern-py/ (a wheel carries its own licence)
 
 Run it after changing a template or rebuilding the add-in. Tests fail while a mirror is stale
@@ -27,6 +28,10 @@ ADDIN_FILES = [
     "taskpane.html", "functions.html", "taskpane.css", "core.js", "functions.js",
     "taskpane.js", "functions.json", "icon-32.png", "icon-80.png",
 ]
+UI_FILES = [
+    "index.html", "app.css", "app.js", "ftern-ui.js", "ftern-ui-react.js",
+    "ftern-view.schema.json", "mcp-app.html",
+]
 
 
 def pairs():
@@ -35,6 +40,8 @@ def pairs():
             yield os.path.join("examples", s, f), os.path.join("crates", "ftern", "templates", s, f)
     for f in ADDIN_FILES:
         yield os.path.join("addin", "dist", f), os.path.join("crates", "ftern-agent", "addin", f)
+    for f in UI_FILES:
+        yield os.path.join("ui", "dist", f), os.path.join("crates", "ftern-agent", "ui", f)
     yield "LICENSE", os.path.join("crates", "ftern-py", "LICENSE")
 
 

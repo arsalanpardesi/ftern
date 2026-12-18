@@ -10,9 +10,10 @@ feature. For a short overview, see the [project README](../README.md).
 | [Function reference](functions.md) | Every built-in function (generated) |
 | [Planning](planning.md) | Versions and scenarios, writing inputs, spreads, holds, breakback, locks |
 | [Ledger and statements](ledger-and-statements.md) | Journals, trial balances, close, three-statement plans, cash |
-| [Operators](operators.md) | The 27 built-in operators and their identities (generated) |
+| [Operators](operators.md) | The 29 built-in operators and their identities (generated) |
 | [Templates](templates.md) | Built-in templates, your own template library, template tests |
 | [Excel and files](excel.md) | The live Excel add-in, and xlsx, CSV and Parquet import and export |
+| [UI components and MCP Apps](ui.md) | Headless web components, declarative view specs (`view_check`), `ftern serve --ui`, and MCP Apps (`ui://ftern/view`) |
 | [ERP connectors](connectors.md) | Host-only QuickBooks Online and Xero syncs, immutable snapshots, and tie-outs |
 | [Agents, MCP and HTTP](agents.md) | The agent verbs, MCP, JSON over HTTP, and what agents can and cannot do |
 | [Python, Node, browser and Rust](bindings.md) | Using ftern from code |

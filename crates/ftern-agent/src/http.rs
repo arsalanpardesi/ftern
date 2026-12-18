@@ -19,7 +19,7 @@
 //! - Request heads are capped at 16 KiB and bodies at 8 MiB; sockets time out after 30 s.
 //! - One request at a time: writes are serialized (the v1 concurrency story).
 
-use crate::{Agent, addin, mcp};
+use crate::{Agent, addin, mcp, ui};
 use rustls::ServerConfig;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
@@ -41,6 +41,8 @@ pub struct HttpConfig {
     pub loopback: bool,
     /// Serve the embedded Excel add-in static bundle at `/addin/*` (excel_addin_spec §3).
     pub addin: bool,
+    /// Serve the embedded headless UI view kit static bundle at `/ui/*` (ui_components_spec §8).
+    pub ui: bool,
 }
 
 /// One HTTP response (JSON or embedded static asset).
@@ -152,6 +154,23 @@ pub fn handle_response(agent: &mut Agent, cfg: &HttpConfig, req: &Request) -> Re
                 content_type: ct,
                 body: bytes.to_vec(),
                 csp: Some(addin::CSP),
+            },
+            None => Response::json(404, &json!({"ok": false, "error": {"code": "FTERN_NAME", "message": "no such route"}})),
+        };
+    }
+    // Static UI view kit bundle: GET only, embedded at build time, strict CSP, no extra privilege (ui_components_spec §8).
+    // Served before bearer-token check so the browser can load the shell HTML/JS and hold an
+    // optional remote bearer token in memory only.
+    if cfg.ui && (path == "/ui" || path.starts_with("/ui/")) {
+        if req.method != "GET" {
+            return Response::json(405, &json!({"ok": false, "error": {"code": "FTERN_NAME", "message": "method not allowed"}}));
+        }
+        return match ui::get(path) {
+            Some((ct, bytes)) => Response {
+                status: 200,
+                content_type: ct,
+                body: bytes.to_vec(),
+                csp: Some(ui::CSP),
             },
             None => Response::json(404, &json!({"ok": false, "error": {"code": "FTERN_NAME", "message": "no such route"}})),
         };

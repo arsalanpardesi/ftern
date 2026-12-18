@@ -252,7 +252,12 @@ enum Cmd {
         /// FTERN_ADDIN_TLS_CERT and FTERN_ADDIN_TLS_KEY; see addin/README.md).
         #[arg(long)]
         addin: bool,
+        /// Serve the embedded headless UI view kit bundle at `/ui/*`.
+        #[arg(long)]
+        ui: bool,
     },
+    /// Print the canonical JSON Schema for declarative ftern view specs (`ftern-view.schema.json`).
+    ViewSchema,
     /// Language server over stdio (diagnostics, hover, definition, completion).
     Lsp,
     /// The workspace function library: functions shared by every model in the workspace.
@@ -1210,6 +1215,7 @@ fn main() -> ExitCode {
                 read_only,
                 allow_remote,
                 addin,
+                ui,
             } => {
                 let addr: std::net::SocketAddr = http.parse().map_err(|_| format!("--http needs host:port, not {http}"))?;
                 let token = std::env::var("FTERN_SERVE_TOKEN").ok().filter(|t| !t.is_empty());
@@ -1233,22 +1239,28 @@ fn main() -> ExitCode {
                 let bound = listener.local_addr().map_err(|e| e.to_string())?;
                 let scheme = if tls.is_some() { "https" } else { "http" };
                 eprintln!(
-                    "ftern serving {} on {scheme}://{bound} ({}{}{})",
+                    "ftern serving {} on {scheme}://{bound} ({}{}{}{})",
                     cli.ws,
                     if a.read_only { "read-only" } else { "read-write" },
                     if token.is_some() { ", token required" } else { "" },
-                    if *addin { ", add-in at /addin/taskpane.html" } else { "" }
+                    if *addin { ", add-in at /addin/taskpane.html" } else { "" },
+                    if *ui { ", UI kit at /ui/" } else { "" }
                 );
                 let cfg = ftern_agent::http::HttpConfig {
                     token,
                     loopback,
                     addin: *addin,
+                    ui: *ui,
                 };
                 if let Some(tls_cfg) = tls {
                     ftern_agent::http::serve_tls(&mut a, listener, &cfg, tls_cfg);
                 } else {
                     ftern_agent::http::serve(&mut a, listener, &cfg);
                 }
+                true
+            }
+            Cmd::ViewSchema => {
+                println!("{}", serde_json::to_string_pretty(&ftern_agent::view::view_json_schema()).unwrap_or_default());
                 true
             }
             Cmd::Lsp => return Ok(lsp::serve_stdio() == 0),

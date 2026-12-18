@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ftern View Kit</title>
+  <link rel="stylesheet" href="/ui/app.css" />
+</head>
+<body>
+  <header class="shell-header">
+    <h1>ftern View Kit</h1>
+    <div class="shell-controls">
+      <label class="token-label">
+        <span>Token (remote only)</span>
+        <input id="bearer-token" type="password" autocomplete="off" placeholder="in-memory only" />
+      </label>
+      <button id="render-spec" type="button">Render View Spec</button>
+    </div>
+  </header>
+  <main class="shell-main">
+    <details class="spec-panel">
+      <summary>View Spec JSON (<code>ftern_view: "1"</code>)</summary>
+      <textarea id="spec-json" rows="12" spellcheck="false"></textarea>
+      <div id="parse-error" class="parse-error" role="alert"></div>
+    </details>
+    <ftern-view id="ftern-root-view"></ftern-view>
+  </main>
+  <script type="module" src="/ui/app.js"></script>
+</body>
+</html>

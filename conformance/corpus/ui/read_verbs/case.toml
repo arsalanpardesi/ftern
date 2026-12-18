@@ -1,0 +1,4 @@
+id = "ui.read_verbs"
+spec = "0.3"
+description = "runs, periods and audit typed read verbs return summary-first paged results (ui_components_spec \u00a74.2)."
+model = "../../../../examples/saas"

@@ -8,6 +8,8 @@ pub mod guard;
 pub mod http;
 pub mod mcp;
 pub mod schema;
+pub mod ui;
+pub mod view;
 
 use ftern::json::*;
 use ftern::{OPERATORS, Workspace, entry_from_json};
@@ -40,6 +42,23 @@ pub const VERBS: &[(&str, &str, bool)] = &[
     ("run", "Run an operator by name with arguments.", true),
     ("detail", "Page through a run's detail rows.", false),
     ("lineage", "Lineage rows of a run.", false),
+    ("runs", "Recorded operator runs, filtered by rule and time, newest first (paged).", false),
+    ("periods", "Calendar periods with start, end and per-book close status history (paged).", false),
+    (
+        "audit",
+        "Audit timeline events (actor, action, target, time) and chain verification status (paged).",
+        false,
+    ),
+    (
+        "view_check",
+        "Validate a declarative JSON UI view spec against the schema and loaded model.",
+        false,
+    ),
+    (
+        "view",
+        "Validate and render a declarative JSON UI view spec as an interactive MCP App (ui://ftern/view).",
+        false,
+    ),
     ("write", "Write inputs (set, spread, adjust, clear, breakback). Use dry_run first.", true),
     ("hold", "Hold or release input cells from spreading.", true),
     ("post", "Post journal entries (all or none). dry_run validates only.", true),
@@ -271,6 +290,65 @@ impl Agent {
                 Ok(json!({"rows": self.ws.run_detail(run, off, lim)?}))
             }
             "lineage" => Ok(json!({"rows": self.ws.lineage_of(s(a, "run_id")?, so(a, "key"))?})),
+            "runs" => {
+                let rule = so(a, "rule");
+                let since = so(a, "since").map(ftern_types::parse_timestamp_us).transpose()?;
+                let until = so(a, "until").map(ftern_types::parse_timestamp_us).transpose()?;
+                let off = uint_arg(a, "offset")?.unwrap_or(0) as usize;
+                let lim = uint_arg(a, "limit")?.unwrap_or(PAGE_ROWS as u64).min(500) as usize;
+                let (total, rows) = self.ws.list_runs(rule, since, until, off, lim)?;
+                Ok(json!({
+                    "summary": {"total": total, "returned": rows.len(), "offset": off, "limit": lim},
+                    "runs": rows,
+                }))
+            }
+            "periods" => {
+                let book = so(a, "book");
+                let off = uint_arg(a, "offset")?.unwrap_or(0) as usize;
+                let lim = uint_arg(a, "limit")?.unwrap_or(PAGE_ROWS as u64).min(500) as usize;
+                self.ws.list_periods(book, off, lim)
+            }
+            "audit" => {
+                let action = so(a, "action");
+                let since = so(a, "since").map(ftern_types::parse_timestamp_us).transpose()?;
+                let until = so(a, "until").map(ftern_types::parse_timestamp_us).transpose()?;
+                let off = uint_arg(a, "offset")?.unwrap_or(0) as usize;
+                let lim = uint_arg(a, "limit")?.unwrap_or(PAGE_ROWS as u64).min(500) as usize;
+                let (total, events, verified) = self.ws.list_audit(action, since, until, off, lim)?;
+                Ok(json!({
+                    "summary": {"total": total, "returned": events.len(), "offset": off, "limit": lim, "verified": verified},
+                    "events": events,
+                }))
+            }
+            "view_check" => {
+                let spec = a.get("spec").ok_or_else(|| Error::new(Code::Type, "argument `spec` is required"))?;
+                let params = a.get("params");
+                Ok(view::check_view(&self.ws, spec, params))
+            }
+            "view" => {
+                let spec = a.get("spec").ok_or_else(|| Error::new(Code::Type, "argument `spec` is required"))?;
+                let params = a.get("params");
+                let checked = view::check_view(&self.ws, spec, params);
+                if checked["summary"]["valid"] != J::Bool(true) {
+                    let first = checked["diagnostics"].as_array().and_then(|d| d.first());
+                    let code = match first.and_then(|d| d["code"].as_str()) {
+                        Some("FTERN_NAME") => Code::Name,
+                        Some("FTERN_DOMAIN") => Code::Domain,
+                        Some("FTERN_GUARD") => Code::Guard,
+                        _ => Code::Type,
+                    };
+                    let msg = first.and_then(|d| d["message"].as_str()).unwrap_or("view spec failed validation");
+                    let fix = first.and_then(|d| d["fix"].as_str()).unwrap_or("Call `view_check` to inspect all diagnostics.");
+                    return Err(Error::new(code, format!("invalid view spec: {msg}")).fix(fix));
+                }
+                Ok(json!({
+                    "summary": checked["summary"],
+                    "spec": spec,
+                    "resolved": checked["resolved"],
+                    "diagnostics": checked["diagnostics"],
+                    "ui": {"resourceUri": ui::MCP_RESOURCE_URI},
+                }))
+            }
             "write" => {
                 let parse_mode = |m: &str| -> Result<WriteMode> {
                     match m {
