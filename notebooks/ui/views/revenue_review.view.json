@@ -1,0 +1,99 @@
+{
+  "ftern_view": "1",
+  "title": "QuickBooks Online → Executive CPM Dashboard",
+  "description": "Stitched QBO Actuals (Sep–Nov 2026) rolling into FY27 Forecast vs Budget, Upside, and Downside.",
+  "params": [
+    {"name": "version", "kind": "version", "label": "Version", "default": "Fcst"},
+    {"name": "compare", "kind": "version", "label": "Compare to", "default": "Budget"},
+    {"name": "periods", "kind": "period_range", "label": "FY27 Horizon", "default": ["2027-01", "2027-12"]}
+  ],
+  "layout": [
+    ["kpi_rev", "kpi_ebitda", "kpi_ni", "kpi_fcf"],
+    ["ts_rolling", "bridge"],
+    ["compare_grid"]
+  ],
+  "components": {
+    "kpi_rev": {
+      "type": "kpi",
+      "title": "FY27 Plan Revenue",
+      "bind": {
+        "verb": "query",
+        "args": {
+          "query": "query PlanRevenue where Time = $periods",
+          "versions": ["$version", "$compare"]
+        }
+      }
+    },
+    "kpi_ebitda": {
+      "type": "kpi",
+      "title": "FY27 Plan EBITDA",
+      "bind": {
+        "verb": "query",
+        "args": {
+          "query": "query PlanEbitda where Time = $periods",
+          "versions": ["$version", "$compare"]
+        }
+      }
+    },
+    "kpi_ni": {
+      "type": "kpi",
+      "title": "FY27 Net Income",
+      "bind": {
+        "verb": "query",
+        "args": {
+          "query": "query PlanNetIncome where Time = $periods",
+          "versions": ["$version", "$compare"]
+        }
+      }
+    },
+    "kpi_fcf": {
+      "type": "kpi",
+      "title": "FY27 Free Cash Flow",
+      "bind": {
+        "verb": "query",
+        "args": {
+          "query": "query FreeCashFlow where Time = $periods",
+          "versions": ["$version", "$compare"]
+        }
+      }
+    },
+    "ts_rolling": {
+      "type": "timeseries",
+      "title": "Stitched QBO Actuals → Rolling Forecast",
+      "notes": "Sep–Nov 2026 actuals from QuickBooks Online (solid blue) stitched into forecast (dashed green).",
+      "bind": {
+        "verb": "query",
+        "args": {
+          "query": "query PlanRevenue by Time where Time in (@2026-09, @2026-10, @2026-11, @2026-12, @2027-01, @2027-02, @2027-03, @2027-04, @2027-05, @2027-06)",
+          "versions": ["$version"]
+        }
+      }
+    },
+    "bridge": {
+      "type": "waterfall",
+      "title": "FY27 Monthly Revenue Variance Bridge",
+      "notes": "Exact BigInt tie rule verified against engine summary total.",
+      "bind": {
+        "verb": "run",
+        "args": {
+          "operator": "variance_explain_v1",
+          "measure": "PlanRevenue",
+          "left": "$version",
+          "right": "$compare",
+          "dim": "Time"
+        }
+      }
+    },
+    "compare_grid": {
+      "type": "scenario_compare",
+      "title": "Monthly Revenue Across All Scenarios (Fcst vs Budget vs Upside vs Downside)",
+      "bind": {
+        "verb": "query",
+        "args": {
+          "query": "query PlanRevenue by Time where Time = $periods",
+          "versions": ["Fcst", "Budget", "Upside", "Downside"]
+        }
+      }
+    }
+  }
+}

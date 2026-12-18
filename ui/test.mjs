@@ -17,6 +17,7 @@ import {
   extractFailure,
   formatAmount,
   formatCitation,
+  formatPercentRatio,
   mcpAppConnection,
   parseAmount,
   parseDecimal,
@@ -29,29 +30,35 @@ import { createFternReact } from "./dist/ftern-ui-react.js";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
-test("shared exact decimal formatting & scaling table (half-even, grouping, sign styles, >15 digits)", () => {
+test("shared exact decimal formatting & scaling table (2dp default, half-even, grouping, sign styles, >15 digits)", () => {
   const cases = [
     // [raw, opts, expected]
+    ["24000 USD", {}, "24,000.00 USD"],
     ["1234.50 USD", {}, "1,234.50 USD"],
     ["-1234.50 USD", { signStyle: "minus" }, "-1,234.50 USD"],
     ["-1234.50 USD", { signStyle: "parens" }, "(1,234.50) USD"],
     ["0.00 USD", {}, "0.00 USD"],
     ["-0.00 USD", {}, "0.00 USD"],
+    ["1234567.89 USD", { scale: "thousands" }, "1,234.57 USD"],
     ["1234567.89 USD", { scale: "thousands", decimals: 1 }, "1,234.6 USD"],
-    // Half-even tie breaking (spec 03 §2): 1.25 -> 1.2 (even), 1.35 -> 1.4 (even)
+    // Half-even tie breaking (spec 03 §2): 1.25 -> 1.2 (even), 1.35 -> 1.4 (even); 2dp: 12.345 -> 12.34, 12.355 -> 12.36
     ["1250 USD", { scale: "thousands", decimals: 1 }, "1.2 USD"],
     ["1350 USD", { scale: "thousands", decimals: 1 }, "1.4 USD"],
-    ["2500000 USD", { scale: "millions", decimals: 1 }, "2.5 USD"],
-    ["-2500000 USD", { scale: "millions", decimals: 1, signStyle: "parens" }, "(2.5) USD"],
+    ["12.345 USD", {}, "12.34 USD"],
+    ["12.355 USD", {}, "12.36 USD"],
+    ["2500000 USD", { scale: "millions" }, "2.50 USD"],
+    ["-2500000 USD", { scale: "millions", signStyle: "parens" }, "(2.50) USD"],
     ["12345678901234567890.12 USD", {}, "12,345,678,901,234,567,890.12 USD"],
     // >53-bit integer precision preserved exactly (JS Number would round 9007199254740993 to ...992)
     ["9007199254740993.01 USD", {}, "9,007,199,254,740,993.01 USD"],
-    ["12.5%", {}, "12.5%"],
+    ["12.5%", {}, "12.50%"],
     ["-4.25%", { signStyle: "parens" }, "(4.25)%"],
+    ["400 seat", {}, "400 seat"],
   ];
   for (const [raw, opts, expected] of cases) {
     assert.equal(formatAmount(raw, opts), expected, `formatAmount(${raw}, ${JSON.stringify(opts)})`);
   }
+  assert.equal(formatPercentRatio("0.441860465116279070"), "44.19%");
   assert.equal(scaleHeaderLabel("USD", "thousands"), "USD thousands");
   assert.equal(scaleHeaderLabel("USD", "units"), "USD");
 });

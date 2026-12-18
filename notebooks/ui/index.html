@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ftern CPM — QuickBooks Online Planning &amp; Three-Statement Workbench</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Anaplan / macOS-style Left Navigation Sidebar -->
+    <aside class="sidebar" aria-label="Workspace modules">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">f</span>
+        <div class="brand-copy">
+          <strong>ftern CPM</strong>
+          <span class="brand-sub">Exact Finance Engine</span>
+        </div>
+      </div>
+
+      <div class="ws-card">
+        <div class="ws-card-top">
+          <span class="ws-erp-badge">QuickBooks Online</span>
+          <span id="server-mode" class="ws-live-dot" title="Connection status"></span>
+        </div>
+        <div id="ws-company" class="ws-company">Northwind Design &amp; Landscape</div>
+        <div id="ws-meta" class="ws-meta">Syncing workspace…</div>
+      </div>
+
+      <nav class="nav-groups" role="tablist" aria-orientation="vertical">
+        <div class="nav-group-label">Planning</div>
+        <button class="nav-item active" data-module="dashboard" role="tab" aria-selected="true" type="button">
+          <span class="nav-icon" aria-hidden="true">◉</span>
+          <span>Executive Dashboard</span>
+        </button>
+        <button class="nav-item" data-module="planning_sheet" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" aria-hidden="true">⊞</span>
+          <span>Planning Sheet</span>
+        </button>
+        <button class="nav-item" data-module="scenarios" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" aria-hidden="true">⇄</span>
+          <span>Assumptions &amp; Scenarios</span>
+        </button>
+
+        <div class="nav-group-label">Reporting</div>
+        <button class="nav-item" data-module="statements" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" aria-hidden="true">≡</span>
+          <span>Three Statements</span>
+        </button>
+
+        <div class="nav-group-label">Actuals &amp; Governance</div>
+        <button class="nav-item" data-module="actuals_close" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" aria-hidden="true">✓</span>
+          <span>QBO Actuals &amp; Close</span>
+        </button>
+        <button class="nav-item" data-module="governance" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" aria-hidden="true">⛨</span>
+          <span>Audit &amp; Guardrails</span>
+        </button>
+
+        <div class="nav-group-label">Developers</div>
+        <button class="nav-item" data-module="build" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" aria-hidden="true">⌘</span>
+          <span>Build Your Own</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <a class="sidebar-link" href="/ui/" target="_blank" rel="noopener">Open Raw /ui/ Shell ↗</a>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Area -->
+    <div class="workspace-main">
+      <!-- Global Point-of-View (POV) Context Bar -->
+      <header class="pov-bar">
+        <div class="pov-controls">
+          <label class="pov-field">
+            <span class="pov-label">Version</span>
+            <select id="pov-version" class="pov-select" aria-label="Active version"></select>
+          </label>
+          <label class="pov-field">
+            <span class="pov-label">Compare</span>
+            <select id="pov-compare" class="pov-select" aria-label="Compare version"></select>
+          </label>
+          <div class="pov-field">
+            <span class="pov-label">Scale</span>
+            <div class="mini-seg" role="group" aria-label="Display scale">
+              <button class="mini-seg-btn active" data-scale="units" type="button">Units</button>
+              <button class="mini-seg-btn" data-scale="thousands" type="button">K</button>
+              <button class="mini-seg-btn" data-scale="millions" type="button">M</button>
+            </div>
+          </div>
+          <div class="pov-field">
+            <span class="pov-label">Sign</span>
+            <div class="mini-seg" role="group" aria-label="Sign style">
+              <button class="mini-seg-btn active" data-sign="minus" type="button">-1,234.00</button>
+              <button class="mini-seg-btn" data-sign="parens" type="button">(1,234.00)</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pov-actions">
+          <button id="btn-repost" class="pill-btn pill-btn-accent" type="button" title="Run plan_postings_v1 for active version so Three Statements update">Re-post Plan</button>
+          <button id="theme-toggle" class="pill-btn" type="button" title="Toggle Light / Dark mode">Dark</button>
+        </div>
+      </header>
+
+      <!-- Toast notification banner -->
+      <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
+
+      <!-- Module Canvas -->
+      <main id="canvas" class="canvas">
+        <section id="module-custom" class="module-custom hidden"></section>
+        <section id="guardrails-bar" class="glass-card hidden"></section>
+        <section id="tie-lab" class="hidden"></section>
+        <ftern-view id="demo-view"></ftern-view>
+      </main>
+    </div>
+
+    <!-- Right Slide-Over Lineage Inspector -->
+    <aside id="lineage-panel" class="lineage-panel hidden" aria-label="Cell lineage inspector">
+      <div class="lineage-head">
+        <div>
+          <span class="eyebrow">Explain &amp; Provenance</span>
+          <h3 id="lineage-title">Cell Lineage</h3>
+        </div>
+        <button id="lineage-close" class="pill-btn" type="button">Close</button>
+      </div>
+      <div id="lineage-mount"></div>
+    </aside>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
