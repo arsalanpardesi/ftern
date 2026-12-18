@@ -463,6 +463,15 @@ ftern serve [OPTIONS]
 | `--read-only` |  |
 | `--allow-remote` | Allow a non-loopback bind. Needs a token in FTERN_SERVE_TOKEN |
 | `--addin` | Serve the embedded Excel add-in bundle at `/addin/*` over HTTPS (requires FTERN_ADDIN_TLS_CERT and FTERN_ADDIN_TLS_KEY; see addin/README.md) |
+| `--ui` | Serve the embedded headless UI view kit bundle at `/ui/*` |
+
+### `ftern view-schema`
+
+Print the canonical JSON Schema for declarative ftern view specs (`ftern-view.schema.json`)
+
+```
+ftern view-schema
+```
 
 ### `ftern lsp`
 

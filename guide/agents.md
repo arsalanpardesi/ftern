@@ -13,7 +13,7 @@ ftern --ws plan.ftern mcp --read-only      # MCP over stdio
 
 Add it to any MCP client as a stdio server. Each verb is a tool named
 `ftern_<verb>`. Every tool carries its argument schema and a worked example,
-and `ftern_run` lists all 27 operators. The server's instructions give the
+and `ftern_run` lists all 29 operators. The server's instructions give the
 agent a usage loop: orient → describe → query or run → explain → dry-run →
 write. They also give five rules:
 
@@ -40,6 +40,8 @@ ftern --ws plan.ftern serve --http 127.0.0.1:7470 --read-only
 | `GET /tools` | The verb and operator catalog |
 | `POST /call/<verb>` | Call a verb with a JSON body |
 | `POST /mcp` | One MCP JSON-RPC message, as over stdio |
+| `GET /ui/*` | Embedded UI view kit static bundle (when started with `--ui`) |
+| `GET /addin/*` | Embedded Excel add-in static bundle (when started with `--addin`) |
 
 The server binds to loopback only. `--allow-remote` needs a bearer token of at
 least 16 characters in `FTERN_SERVE_TOKEN`. On loopback, the `Host` and
@@ -59,6 +61,11 @@ CORS headers are sent.
 | `run` | Run an operator by name with arguments | per operator |
 | `detail` | Page through a run's detail rows | no |
 | `lineage` | Lineage rows of a run | no |
+| `runs` | Recorded operator runs, filtered by rule and time, newest first (paged) | no |
+| `periods` | Calendar periods with start, end and per-book close status history (paged) | no |
+| `audit` | Audit timeline events (actor, action, target, time) and chain verification status (paged) | no |
+| `view_check` | Validate a declarative JSON UI view spec against the schema and loaded model | no |
+| `view` | Validate and render a declarative JSON UI view spec as an MCP App (`ui://ftern/view`) | no |
 | `write` | Write inputs (set, spread, adjust, clear, breakback), with `dry_run`, batches and `if_seq` | yes |
 | `hold` | Hold or release input cells from spreading | yes |
 | `post` | Post journal entries, all or none, with `dry_run` | yes |
@@ -115,6 +122,7 @@ a fix (see [errors](errors.md)).
 
 | Resource | Returns |
 |---|---|
+| `ui://ftern/view` | Self-contained MCP Apps HTML renderer for verified view specs (`text/html;profile=mcp-app`) |
 | `ftern://measure/<name>` | A measure's type, shape, formula and dependencies |
 | `ftern://run/<run_id>/summary` | The recorded summary of a run: rule, arguments, model hash, identity and status |
 | `ftern://run/<run_id>/lineage` | The lineage rows of a run |

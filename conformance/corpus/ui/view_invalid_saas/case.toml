@@ -1,0 +1,4 @@
+id = "ui.view_invalid_saas"
+spec = "0.3"
+description = "Invalid view specs report exact FTERN_* diagnostics (ui_components_spec \u00a73.1, \u00a78, \u00a710)."
+model = "../../../../examples/saas"

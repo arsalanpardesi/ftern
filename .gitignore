@@ -25,6 +25,7 @@ __pycache__/
 .ruff_cache/
 dist/
 !addin/dist/
+!ui/dist/
 build/
 *.whl
 

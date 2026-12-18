@@ -915,6 +915,187 @@ impl Workspace {
         Ok(out)
     }
 
+    /// Recorded operator runs, newest first, filtered by optional rule and time bounds
+    /// (`runs` verb, ui_components_spec §4.2).
+    pub fn list_runs(&self, rule: Option<&str>, since_us: Option<i64>, until_us: Option<i64>, offset: usize, limit: usize) -> Result<(usize, Vec<J>)> {
+        let rule_dv = || rule.map(|r| DV::Text(r.to_string())).unwrap_or(DV::Null);
+        let since_dv = || since_us.map(DV::BigInt).unwrap_or(DV::Null);
+        let until_dv = || until_us.map(DV::BigInt).unwrap_or(DV::Null);
+        let count_rows = self.store.rows(
+            "SELECT count(*) FROM ftern_run.run r \
+             WHERE (? IS NULL OR r.rule_id = ?) \
+               AND (? IS NULL OR epoch_us(r.started_at) >= ?) \
+               AND (? IS NULL OR epoch_us(r.started_at) <= ?)",
+            &[rule_dv(), rule_dv(), since_dv(), since_dv(), until_dv(), until_dv()],
+        )?;
+        let total = count_rows.first().and_then(|r| r.first()).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let rows = self.store.rows(
+            "SELECT r.run_id, r.rule_id, r.rule_version, r.pack, r.model_hash, \
+                    epoch_us(r.started_at), r.ok, r.error_code, s.identity_ok, s.status, s.rows \
+             FROM ftern_run.run r \
+             LEFT JOIN ftern_run.summary s USING (run_id) \
+             WHERE (? IS NULL OR r.rule_id = ?) \
+               AND (? IS NULL OR epoch_us(r.started_at) >= ?) \
+               AND (? IS NULL OR epoch_us(r.started_at) <= ?) \
+             ORDER BY r.seq DESC \
+             LIMIT ? OFFSET ?",
+            &[
+                rule_dv(),
+                rule_dv(),
+                since_dv(),
+                since_dv(),
+                until_dv(),
+                until_dv(),
+                DV::BigInt(limit as i64),
+                DV::BigInt(offset as i64),
+            ],
+        )?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let started = r[5].as_i64().map(ftern_types::format_timestamp_us);
+            out.push(json!({
+                "run_id": r[0],
+                "rule": r[1],
+                "rule_version": r[2],
+                "pack": r[3],
+                "model_hash": r[4],
+                "started_at": started,
+                "ok": r[6],
+                "error_code": r[7],
+                "identity_ok": r[8],
+                "status": r[9],
+                "rows": r[10],
+            }));
+        }
+        Ok((total, out))
+    }
+
+    /// Calendar periods with start, end and per-book status history
+    /// (`periods` verb, ui_components_spec §4.2).
+    pub fn list_periods(&self, book: Option<&str>, offset: usize, limit: usize) -> Result<J> {
+        let book_dv = || book.map(|b| DV::Text(b.to_string())).unwrap_or(DV::Null);
+        let status_rows = self.store.rows(
+            "SELECT book, period_key, status, \"by\", epoch_us(recorded_at), seq \
+             FROM ftern.period_status \
+             WHERE (? IS NULL OR book = ?) \
+             ORDER BY seq ASC",
+            &[book_dv(), book_dv()],
+        )?;
+        let mut books: std::collections::BTreeSet<String> = self
+            .ledger
+            .books
+            .keys()
+            .filter(|b| book.is_none_or(|want| want == b.as_str()))
+            .cloned()
+            .collect();
+        // (period_key -> (book -> history))
+        let mut history: BTreeMap<String, BTreeMap<String, Vec<J>>> = BTreeMap::new();
+        for r in status_rows {
+            let bk = r[0].as_str().unwrap_or("").to_string();
+            let pk = r[1].as_str().unwrap_or("").to_string();
+            let st = r[2].as_str().unwrap_or("open").to_string();
+            let by = r[3].as_str().unwrap_or("").to_string();
+            let at = r[4].as_i64().map(ftern_types::format_timestamp_us);
+            let seq = r[5].as_i64().unwrap_or(0);
+            books.insert(bk.clone());
+            history.entry(pk).or_default().entry(bk).or_default().push(json!({
+                "status": st,
+                "by": by,
+                "recorded_at": at,
+                "seq": seq,
+            }));
+        }
+        let mut all_periods: Vec<(String, String, Option<String>, Option<String>)> = vec![];
+        if let Some(e) = &self.engine {
+            for p in &e.model.calendar().periods {
+                all_periods.push((p.key.clone(), p.label.clone(), Some(p.start.to_string()), Some(p.end.to_string())));
+            }
+        } else {
+            for pk in history.keys() {
+                all_periods.push((pk.clone(), pk.clone(), None, None));
+            }
+        }
+        let total = all_periods.len();
+        let page: Vec<J> = all_periods
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(key, label, start, end)| {
+                let mut per_book = serde_json::Map::new();
+                for bk in &books {
+                    let h = history.get(&key).and_then(|m| m.get(bk)).cloned().unwrap_or_default();
+                    let current = h.last().and_then(|x| x.get("status")).and_then(|v| v.as_str()).unwrap_or("open");
+                    per_book.insert(bk.clone(), json!({"status": current, "history": h}));
+                }
+                json!({
+                    "key": key,
+                    "label": label,
+                    "start": start,
+                    "end": end,
+                    "books": per_book,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "summary": {"total": total, "returned": page.len(), "books": books},
+            "periods": page,
+        }))
+    }
+
+    /// Audit timeline events, newest first, excluding host-only setting events so settings and
+    /// file paths are never exposed to agents (`audit` verb, ui_components_spec §4.2, §8).
+    pub fn list_audit(&self, action: Option<&str>, since_us: Option<i64>, until_us: Option<i64>, offset: usize, limit: usize) -> Result<(usize, Vec<J>, bool)> {
+        const HIDDEN_ACTIONS: &[&str] = &["set_allow_remote_sources", "set_pushdown_db", "set_calc_backend"];
+        let chain_ok = self.store.verify().is_ok();
+        if action.is_some_and(|a| HIDDEN_ACTIONS.contains(&a)) {
+            return Ok((0, vec![], chain_ok));
+        }
+        let act_dv = || action.map(|a| DV::Text(a.to_string())).unwrap_or(DV::Null);
+        let since_dv = || since_us.map(DV::BigInt).unwrap_or(DV::Null);
+        let until_dv = || until_us.map(DV::BigInt).unwrap_or(DV::Null);
+        let count_rows = self.store.rows(
+            "SELECT count(*) FROM ftern_audit.event \
+             WHERE action NOT IN ('set_allow_remote_sources', 'set_pushdown_db', 'set_calc_backend') \
+               AND (? IS NULL OR action = ?) \
+               AND (? IS NULL OR epoch_us(\"at\") >= ?) \
+               AND (? IS NULL OR epoch_us(\"at\") <= ?)",
+            &[act_dv(), act_dv(), since_dv(), since_dv(), until_dv(), until_dv()],
+        )?;
+        let total = count_rows.first().and_then(|r| r.first()).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let rows = self.store.rows(
+            "SELECT seq, epoch_us(\"at\"), actor, action, target \
+             FROM ftern_audit.event \
+             WHERE action NOT IN ('set_allow_remote_sources', 'set_pushdown_db', 'set_calc_backend') \
+               AND (? IS NULL OR action = ?) \
+               AND (? IS NULL OR epoch_us(\"at\") >= ?) \
+               AND (? IS NULL OR epoch_us(\"at\") <= ?) \
+             ORDER BY seq DESC \
+             LIMIT ? OFFSET ?",
+            &[
+                act_dv(),
+                act_dv(),
+                since_dv(),
+                since_dv(),
+                until_dv(),
+                until_dv(),
+                DV::BigInt(limit as i64),
+                DV::BigInt(offset as i64),
+            ],
+        )?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let at = r[1].as_i64().map(ftern_types::format_timestamp_us);
+            out.push(json!({
+                "seq": r[0],
+                "at": at,
+                "actor": r[2],
+                "action": r[3],
+                "target": r[4],
+            }));
+        }
+        Ok((total, out, chain_ok))
+    }
+
     pub fn add_rate_json(&mut self, v: &J) -> Result<usize> {
         let mut rates = vec![];
         for x in v.as_array().cloned().unwrap_or_default() {

@@ -1,0 +1,4 @@
+id = "ui.view_valid_saas"
+spec = "0.3"
+description = "Valid display + write view spec passes view_check and resolves bindings on saas template (ui_components_spec \u00a73.1, \u00a710)."
+model = "../../../../examples/saas"

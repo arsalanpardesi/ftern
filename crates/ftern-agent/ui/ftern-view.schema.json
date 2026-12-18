@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ftern.dev/schemas/ftern-view.schema.json",
+  "title": "ftern View Spec",
+  "description": "Declarative, script-free JSON view specification validated by `view_check`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ftern_view",
+    "title",
+    "layout",
+    "components"
+  ],
+  "properties": {
+    "ftern_view": {
+      "type": "string",
+      "const": "1",
+      "description": "View specification version."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Plain-text title of the view."
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional plain-text description."
+    },
+    "params": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/param"
+      },
+      "description": "Typed filter and selector parameters referenced via `$name`, `$name.from`, `$name.to`."
+    },
+    "layout": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "description": "Rows of component ids."
+    },
+    "components": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/component"
+      },
+      "description": "Component definitions keyed by component id."
+    }
+  },
+  "$defs": {
+    "param": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "version",
+            "period",
+            "period_range",
+            "member",
+            "enum",
+            "boolean"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "default": {},
+        "dimension": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verb"
+      ],
+      "properties": {
+        "verb": {
+          "type": "string",
+          "enum": [
+            "query",
+            "run",
+            "explain",
+            "detail",
+            "lineage",
+            "runs",
+            "periods",
+            "audit",
+            "head",
+            "diff",
+            "orient",
+            "describe",
+            "members",
+            "write",
+            "hold"
+          ]
+        },
+        "args": {
+          "type": "object"
+        }
+      }
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "statement",
+            "query_grid",
+            "kpi",
+            "waterfall",
+            "timeseries",
+            "scenario_compare",
+            "lineage",
+            "run",
+            "runs",
+            "periods",
+            "audit",
+            "stamp",
+            "input_grid",
+            "driver"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "bind": {
+          "$ref": "#/$defs/binding"
+        },
+        "query": {
+          "$ref": "#/$defs/binding"
+        },
+        "drill": {
+          "type": "boolean"
+        },
+        "scale": {
+          "type": "string",
+          "enum": [
+            "units",
+            "thousands",
+            "millions",
+            "billions"
+          ]
+        },
+        "sign_style": {
+          "type": "string",
+          "enum": [
+            "minus",
+            "parens"
+          ]
+        },
+        "preview": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hold": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

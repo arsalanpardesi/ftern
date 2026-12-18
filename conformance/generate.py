@@ -564,6 +564,118 @@ case("planning.write_conflict", "if_seq rejects stale writes on the same input/v
      "expect": {"ok": True, "summary": {"committed": True, "seq": 3}}},
 ], model="basic")
 
+# ---------- UI view specs and read verbs (ui_components_spec §3, §4.2, §10) ----------
+SAAS_VALID_VIEW = {
+    "ftern_view": "1",
+    "title": "SaaS Revenue Review",
+    "params": [
+        {"name": "version", "kind": "version", "default": "Budget"},
+        {"name": "periods", "kind": "period_range", "default": ["2026-01", "2026-03"]},
+        {"name": "product", "kind": "member", "dimension": "Product", "default": "Core"},
+    ],
+    "layout": [
+        ["kpi_rev"],
+        ["grid"],
+        ["edit_seats"],
+        ["stamp"],
+    ],
+    "components": {
+        "kpi_rev": {
+            "type": "kpi",
+            "title": "Q1 Revenue",
+            "bind": {"verb": "query", "args": {"query": "query Revenue where Time = $periods and Product = $product", "versions": ["$version"]}},
+        },
+        "grid": {
+            "type": "query_grid",
+            "title": "Revenue by Product",
+            "drill": True,
+            "bind": {"verb": "query", "args": {"query": "query Revenue by Product, Time where Time = $periods", "versions": ["$version"]}},
+        },
+        "edit_seats": {
+            "type": "input_grid",
+            "title": "Plan Seats",
+            "hold": True,
+            "bind": {"verb": "write", "args": {"version": "$version", "input": "Seats", "preview": ["Revenue"]}},
+        },
+        "stamp": {"type": "stamp"},
+    },
+}
+
+case("ui.view_valid_saas", "Valid display + write view spec passes view_check and resolves bindings on saas template (ui_components_spec §3.1, §10).", [
+    {"verb": "view_check", "args": {"spec": SAAS_VALID_VIEW}, "expect": {
+        "ok": True,
+        "summary": {"valid": True, "errors": 0, "warnings": 0, "components": 4},
+        "at": [
+            ["/resolved/kpi_rev/verb", "query"],
+            ["/resolved/kpi_rev/args/versions/0", "Budget"],
+            ["/resolved/edit_seats/verb", "write"],
+            ["/resolved/edit_seats/read_only", False],
+        ],
+    }},
+    {"verb": "view", "args": {"spec": SAAS_VALID_VIEW}, "expect": {
+        "ok": True,
+        "summary": {"valid": True, "errors": 0},
+        "at": [["/ui/resourceUri", "ui://ftern/view"]],
+    }},
+], model="example:saas")
+
+case("ui.view_invalid_saas", "Invalid view specs report exact FTERN_* diagnostics (ui_components_spec §3.1, §8, §10).", [
+    # Non-bindable verb `sql` -> FTERN_GUARD
+    {"verb": "view_check", "args": {"spec": {
+        "ftern_view": "1", "title": "Bad SQL", "layout": [["g"]],
+        "components": {"g": {"type": "query_grid", "bind": {"verb": "sql", "args": {"sql": "SELECT 1"}}}},
+    }}, "expect": {"ok": True, "summary": {"valid": False}, "at": [["/diagnostics/0/code", "FTERN_GUARD"]]}},
+    # Display component trying to bind `write` -> FTERN_GUARD
+    {"verb": "view_check", "args": {"spec": {
+        "ftern_view": "1", "title": "Bad Display Write", "layout": [["g"]],
+        "components": {"g": {"type": "kpi", "bind": {"verb": "write", "args": {"version": "Budget", "input": "Seats"}}}},
+    }}, "expect": {"ok": True, "summary": {"valid": False}, "at": [["/diagnostics/0/code", "FTERN_GUARD"]]}},
+    # Write component bound to non-input measure `Revenue` -> FTERN_TYPE
+    {"verb": "view_check", "args": {"spec": {
+        "ftern_view": "1", "title": "Non-input Write", "layout": [["g"]],
+        "components": {"g": {"type": "input_grid", "bind": {"verb": "write", "args": {"version": "Budget", "input": "Revenue"}}}},
+    }}, "expect": {"ok": True, "summary": {"valid": False}, "at": [["/diagnostics/0/code", "FTERN_TYPE"]]}},
+    # Pre-filled value in write binding -> FTERN_GUARD (view spec cannot commit or pre-fill)
+    {"verb": "view_check", "args": {"spec": {
+        "ftern_view": "1", "title": "Auto Write", "layout": [["g"]],
+        "components": {"g": {"type": "driver", "bind": {"verb": "write", "args": {"version": "Budget", "input": "Seats", "value": "999"}}}},
+    }}, "expect": {"ok": True, "summary": {"valid": False}, "at": [["/diagnostics/0/code", "FTERN_GUARD"]]}},
+    # Unknown field & script field -> FTERN_GUARD / FTERN_TYPE
+    {"verb": "view_check", "args": {"spec": {
+        "ftern_view": "1", "title": "Script", "script": "alert(1)", "layout": [["s"]],
+        "components": {"s": {"type": "stamp"}},
+    }}, "expect": {"ok": True, "summary": {"valid": False}, "at": [["/diagnostics/0/code", "FTERN_GUARD"]]}},
+    # Unknown measure -> FTERN_NAME
+    {"verb": "view_check", "args": {"spec": {
+        "ftern_view": "1", "title": "Unknown Measure", "layout": [["g"]],
+        "components": {"g": {"type": "query_grid", "bind": {"verb": "query", "args": {"query": "query NoSuchMeasure", "versions": ["Budget"]}}}},
+    }}, "expect": {"ok": True, "summary": {"valid": False}, "at": [["/diagnostics/0/code", "FTERN_NAME"]]}},
+    # `view` tool refuses an invalid spec with ok=False and the primary FTERN_* code
+    {"verb": "view", "args": {"spec": {
+        "ftern_view": "1", "title": "Bad", "layout": [["g"]],
+        "components": {"g": {"type": "query_grid", "bind": {"verb": "sql", "args": {"sql": "SELECT 1"}}}},
+    }}, "expect": {"ok": False, "code": "FTERN_GUARD"}},
+], model="example:saas")
+
+case("ui.read_verbs", "runs, periods and audit typed read verbs return summary-first paged results (ui_components_spec §4.2).", [
+    {"verb": "run", "args": {"operator": "plan_postings_v1", "args": {"version": "Budget", "book": "mgmt"}}, "expect": {"ok": True}},
+    {"verb": "runs", "args": {"rule": "plan_postings_v1", "limit": 10}, "expect": {
+        "ok": True,
+        "summary": {"total": 1, "returned": 1},
+        "at": [["/runs/0/rule", "plan_postings_v1"]],
+    }},
+    {"verb": "data", "args": {"kind": "period_status", "book": "mgmt", "period": "2026-01", "status": "soft_closed"}, "expect": {"ok": True}},
+    {"verb": "periods", "args": {"book": "mgmt", "limit": 1}, "expect": {
+        "ok": True,
+        "summary": {"returned": 1},
+        "at": [["/periods/0/key", "2026-01"], ["/periods/0/books/mgmt/status", "soft_closed"]],
+    }},
+    {"verb": "audit", "args": {"limit": 10}, "expect": {
+        "ok": True,
+        "summary": {"verified": True},
+    }},
+], model="example:saas")
+
 def main():
     shutil.rmtree(ROOT, ignore_errors=True)
     shutil.rmtree(MODELS, ignore_errors=True)

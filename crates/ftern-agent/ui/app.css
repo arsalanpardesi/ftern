@@ -1,0 +1,87 @@
+:root {
+  --ftern-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --ftern-bg: #f8fafc;
+  --ftern-surface: #ffffff;
+  --ftern-border: #e2e8f0;
+  --ftern-text: #0f172a;
+  --ftern-muted: #64748b;
+  --ftern-positive: #15803d;
+  --ftern-negative: #b91c1c;
+  --ftern-actual: #1d4ed8;
+  --ftern-forecast: #059669;
+  --ftern-accent: #1d4ed8;
+}
+body {
+  margin: 0;
+  font-family: var(--ftern-font);
+  background: var(--ftern-bg);
+  color: var(--ftern-text);
+}
+.shell-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 20px;
+  background: var(--ftern-surface);
+  border-bottom: 1px solid var(--ftern-border);
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.shell-header h1 {
+  margin: 0;
+  font-size: 16px;
+}
+.shell-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.token-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ftern-muted);
+}
+.token-label input {
+  padding: 4px 8px;
+  border: 1px solid var(--ftern-border);
+  border-radius: 5px;
+  font-size: 12px;
+}
+.shell-controls button {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--ftern-accent);
+  background: var(--ftern-accent);
+  color: #ffffff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.shell-main {
+  max-width: 1200px;
+  margin: 16px auto;
+  padding: 0 16px;
+}
+.spec-panel {
+  margin-bottom: 14px;
+  background: var(--ftern-surface);
+  border: 1px solid var(--ftern-border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.spec-panel textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  border: 1px solid var(--ftern-border);
+  border-radius: 6px;
+  padding: 8px;
+}
+.parse-error {
+  color: var(--ftern-negative);
+  font-size: 12px;
+  margin-top: 4px;
+}

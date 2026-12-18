@@ -37,6 +37,7 @@ fn http_routes_and_read_only() {
         token: None,
         loopback: true,
         addin: false,
+        ui: false,
     };
     let mut a = agent(true);
     let (s, b) = handle(&mut a, &cfg, &req("GET", "/health", &J::Null));
@@ -92,6 +93,7 @@ fn http_refuses_cross_site_rebinding_and_bad_tokens() {
         token: None,
         loopback: true,
         addin: false,
+        ui: false,
     };
     let mut a = agent(false);
     let w: J = serde_json::from_str(WRITE).unwrap();
@@ -139,6 +141,7 @@ fn http_refuses_cross_site_rebinding_and_bad_tokens() {
         token: Some("0123456789abcdef-secret".into()),
         loopback: true,
         addin: false,
+        ui: false,
     };
     assert_eq!(handle(&mut a, &tok, &req("GET", "/health", &J::Null)).0, 401);
     assert_eq!(
@@ -215,6 +218,7 @@ fn http_over_a_real_socket() {
                 token: None,
                 loopback: true,
                 addin: false,
+                ui: false,
             },
         );
     });
@@ -281,11 +285,13 @@ fn addin_routes_security_and_csp() {
         token: None,
         loopback: true,
         addin: false,
+        ui: false,
     };
     let on = HttpConfig {
         token: None,
         loopback: true,
         addin: true,
+        ui: false,
     };
     // Without --addin, /addin/* is not exposed.
     assert_eq!(handle_response(&mut a, &off, &req("GET", "/addin/taskpane.html", &J::Null)).status, 404);

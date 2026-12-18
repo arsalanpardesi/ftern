@@ -112,6 +112,55 @@ pub fn input_schema(verb: &str) -> Option<J> {
             &["run_id"],
             json!({"run_id": "<run_id from ftern_run>"}),
         ),
+        "runs" => obj(
+            json!({
+                "rule": {"type": "string", "description": "Optional operator rule filter, e.g. income_statement_v1."},
+                "since": {"type": "string", "description": "Optional lower bound timestamp (RFC 3339)."},
+                "until": {"type": "string", "description": "Optional upper bound timestamp (RFC 3339)."},
+                "offset": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            }),
+            &[],
+            json!({"limit": 20}),
+        ),
+        "periods" => obj(
+            json!({
+                "book": {"type": "string", "description": "Optional ledger book filter, e.g. mgmt."},
+                "offset": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            }),
+            &[],
+            json!({"limit": 24}),
+        ),
+        "audit" => obj(
+            json!({
+                "action": {"type": "string", "description": "Optional audit action filter, e.g. write_input or post_journal."},
+                "since": {"type": "string", "description": "Optional lower bound timestamp (RFC 3339)."},
+                "until": {"type": "string", "description": "Optional upper bound timestamp (RFC 3339)."},
+                "offset": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            }),
+            &[],
+            json!({"limit": 20}),
+        ),
+        "view_check" | "view" => obj(
+            json!({
+                "spec": {"type": "object", "description": "A declarative ftern view spec (ftern_view: \"1\")."},
+                "params": {"type": "object", "description": "Optional parameter value overrides to resolve against."},
+            }),
+            &["spec"],
+            json!({
+                "spec": {
+                    "ftern_view": "1",
+                    "title": "Revenue review",
+                    "params": [{"name": "version", "kind": "version", "default": "Budget"}],
+                    "layout": [["grid"]],
+                    "components": {
+                        "grid": {"type": "query_grid", "bind": {"verb": "query", "args": {"query": "query Revenue by Product, Time", "versions": ["$version"]}}}
+                    }
+                }
+            }),
+        ),
         "write" => {
             let one = json!({
                 "version": {"type": "string"},
