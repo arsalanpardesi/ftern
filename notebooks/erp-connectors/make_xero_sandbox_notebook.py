@@ -35,10 +35,10 @@ Use this notebook to connect `ftern` live to a free **Xero Demo Company** (or an
    - `FTERN_CONNECT_CREDENTIALS` (defaults to `~/.config/ftern/credentials.json`, kept outside the repo with mode `0600`)
    - Optional: `FTERN_XERO_TENANT_ID` (if omitted, Step 2 fetches your Demo Company's Tenant ID automatically from `https://api.xero.com/connections` right after OAuth)
 4. **Install `ftern` (no source checkout or Rust build required):**
-   - **Python FP&A / CPM engine (Part B):** installed automatically from **PyPI** (`pip install "ftern>=0.1.2"`) by the first code cell below.
+   - **Python FP&A / CPM engine (Part B):** installed automatically from **PyPI** (`pip install "ftern>=0.2.0"`) by the first code cell below.
    - **Host-only ERP connector CLI (Part A — `ftern connect`):** `ftern-connect` is intentionally host-only (not bundled in the Python wheel so agents/sandboxes cannot make outbound network calls). Install the `ftern` CLI once via either:
      - Download a prebuilt archive from [GitHub Releases](https://github.com/arsalanpardesi/ftern/releases/latest) and place `ftern` on your `PATH` (or set `FTERN_BIN`), **or**
-     - `cargo install ftern-cli --version 0.1.2 --locked`
+     - `cargo install ftern-cli --version 0.2.0 --locked`
 
 ## What this notebook covers
 
@@ -79,17 +79,17 @@ import webbrowser
 from decimal import Decimal as D, ROUND_HALF_EVEN
 from pathlib import Path
 
-# 1. Install/upgrade ftern>=0.1.2 from PyPI if missing or older (used directly for all Part B CPM/FP&A cells)
+# 1. Install/upgrade ftern>=0.2.0 from PyPI if missing or older (used directly for all Part B CPM/FP&A cells)
 def _ver_tuple(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\\d+", v)[:3])
 
 
-if importlib.util.find_spec("ftern") is None or _ver_tuple(importlib.metadata.version("ftern")) < (0, 1, 2):
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "--upgrade", "ftern>=0.1.2"])
+if importlib.util.find_spec("ftern") is None or _ver_tuple(importlib.metadata.version("ftern")) < (0, 2, 0):
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "--upgrade", "ftern>=0.2.0"])
 import ftern
 
 
-# 2. Locate an ftern>=0.1.2 CLI binary with `ftern connect` (used for host-only Part A; no repo checkout needed)
+# 2. Locate an ftern>=0.2.0 CLI binary with `ftern connect` (used for host-only Part A; no repo checkout needed)
 def _cli_supports_connect(path: Path) -> bool:
     res = subprocess.run([str(path), "connect", "--help"], capture_output=True, text=True)
     return res.returncode == 0
@@ -142,10 +142,10 @@ def find_ftern_cli() -> Path:
 
     note = f"Found older ftern CLI(s) without `ftern connect`: {', '.join(found_old)}\\n" if found_old else ""
     raise RuntimeError(
-        f"{note}Could not find an `ftern>=0.1.2` CLI binary (needed for host-only `ftern connect` in Part A).\\n"
+        f"{note}Could not find an `ftern>=0.2.0` CLI binary (needed for host-only `ftern connect` in Part A).\\n"
         "Install/upgrade without cloning or building the source repo via either:\\n"
         "  1. Prebuilt binary: https://github.com/arsalanpardesi/ftern/releases/latest (put `ftern` on PATH or set FTERN_BIN)\\n"
-        "  2. crates.io:       cargo install ftern-cli --version 0.1.2 --locked"
+        "  2. crates.io:       cargo install ftern-cli --version 0.2.0 --locked"
     )
 
 

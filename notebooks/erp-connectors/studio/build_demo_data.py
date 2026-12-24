@@ -57,8 +57,8 @@ def find_ftern() -> Path:
             return p
 
     raise RuntimeError(
-        "Install ftern>=0.1.2 CLI via GitHub Releases (https://github.com/arsalanpardesi/ftern/releases/latest) "
-        "or `cargo install ftern-cli --version 0.1.2 --locked` (or set FTERN_BIN)."
+        "Install ftern>=0.2.0 CLI via GitHub Releases (https://github.com/arsalanpardesi/ftern/releases/latest) "
+        "or `cargo install ftern-cli --version 0.2.0 --locked` (or set FTERN_BIN)."
     )
 
 
@@ -184,7 +184,7 @@ def write_snapshot(
         "account": account,
         "grain": "trial_balance",
         "extracted_at": "2026-12-12T00:00:00Z",
-        "extracted_by": f"{connector}@0.1.2",
+        "extracted_by": f"{connector}@0.2.0",
         "content_sha256": hashlib.sha256(raw).hexdigest(),
         "row_counts": {
             "accounts": len(accounts),

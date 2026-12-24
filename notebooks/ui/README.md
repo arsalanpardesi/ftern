@@ -14,8 +14,9 @@ A real, Anaplan-style Corporate Performance Management (CPM) workbench built dir
 
 ## Launch the CPM Workbench
 
+Requires `ftern>=0.2.0` on your `PATH` (from [GitHub Releases](https://github.com/arsalanpardesi/ftern/releases/latest) or `cargo install ftern-cli --version 0.2.0 --locked`), or a local `cargo build -p ftern-cli`:
+
 ```sh
-cargo build -p ftern-cli
 node notebooks/ui/serve_demo.mjs
 # Open http://127.0.0.1:7480/
 
