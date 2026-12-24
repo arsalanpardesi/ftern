@@ -180,10 +180,38 @@ test("serveConnection sends JSON POST with optional in-memory bearer token", asy
   assert.equal(seen[0].init.headers["Authorization"], "Bearer tok-memory-only-12345");
 });
 
-test("wasmConnection adapts in-memory WASM model with optimistic concurrency", async () => {
+test("wasmConnection adapts in-memory WASM model with exact bindings & optimistic concurrency", async () => {
   let stored = "100";
+  const calls = [];
   const fakeModel = {
+    nodes: () => JSON.stringify([{ name: "Seats", type: "quantity<seat>", over: "[Product]", input: true }]),
     query: () => JSON.stringify({ columns: ["Product", "Seats"], dims: ["Product"], rows: [["Core", `${stored} seat`]] }),
+    explain: (measure, cellJson, version, depth) => {
+      calls.push({ fn: "explain", measure, cellJson, version, depth });
+      return JSON.stringify({ node: measure, value: "100 seat", formula: null, children: [] });
+    },
+    variance: (measure, left, right, dim) => {
+      calls.push({ fn: "variance", measure, left, right, dim });
+      return JSON.stringify({
+        rule: "variance_explain_v1",
+        identity_ok: true,
+        status: "ok",
+        summary: { total: "20.00 USD" },
+        columns: ["member", "contribution"],
+        rows: [["Core", "20.00 USD"]],
+      });
+    },
+    pvm: (volume, rate, left, right, mix) => {
+      calls.push({ fn: "pvm", volume, rate, left, right, mix });
+      return JSON.stringify({
+        rule: "pvm_v1",
+        identity_ok: true,
+        status: "ok",
+        summary: { total: "80.00 USD" },
+        columns: ["component", "amount"],
+        rows: [["volume", "80.00 USD"]],
+      });
+    },
     write: (argsJson) => {
       const a = JSON.parse(argsJson);
       if (!a.dry_run) stored = String(a.value);
@@ -191,9 +219,25 @@ test("wasmConnection adapts in-memory WASM model with optimistic concurrency", a
     },
   };
   const conn = wasmConnection(fakeModel);
+  const ori = await conn.call("orient", {});
+  assert.equal(ori.ok, true);
+  assert.equal(ori.nodes[0].name, "Seats");
+
   const q1 = await conn.call("query", { query: "query Seats by Product", versions: ["Budget"] });
   assert.equal(q1.ok, true);
   assert.equal(q1.detail.first_page[0][1], "100 seat");
+
+  const exp = await conn.call("explain", { measure: "Seats", version: "Budget", cell: { Product: "Core" }, depth: 3 });
+  assert.equal(exp.ok, true);
+  assert.deepEqual(calls[0], { fn: "explain", measure: "Seats", cellJson: '{"Product":"Core"}', version: "Budget", depth: 3 });
+
+  const vrun = await conn.call("run", { operator: "variance_explain_v1", args: { measure: "Rev", left: "Fcst", right: "Budget", dim: "Product" } });
+  assert.equal(vrun.ok, true);
+  assert.deepEqual(calls[1], { fn: "variance", measure: "Rev", left: "Fcst", right: "Budget", dim: "Product" });
+
+  const prun = await conn.call("run", { operator: "pvm_v1", args: { volume: "Units", rate: "Price", left: "Fcst", right: "Budget", mix: "Product" } });
+  assert.equal(prun.ok, true);
+  assert.deepEqual(calls[2], { fn: "pvm", volume: "Units", rate: "Price", left: "Fcst", right: "Budget", mix: "Product" });
 
   const w1 = await conn.call("write", { version: "Budget", input: "Seats", cell: { Product: "Core" }, value: "120", if_seq: 0 });
   assert.equal(w1.ok, true);
@@ -245,7 +289,7 @@ test("mcpAppConnection speaks JSON-RPC tools/call and receives view specs", asyn
   assert.equal(sent[1].params.name, "ftern_head");
 });
 
-test("React wrapper exposes all components without bundling React", () => {
+test("React wrapper exposes all components and pickers without bundling React", () => {
   const created = [];
   const fakeReact = {
     createElement(type, props) {
@@ -258,10 +302,31 @@ test("React wrapper exposes all components without bundling React", () => {
     },
   };
   const R = createFternReact(fakeReact);
-  assert.equal(typeof R.FternView, "function");
-  assert.equal(typeof R.FternStatement, "function");
-  assert.equal(typeof R.FternInputGrid, "function");
+  for (const name of [
+    "FternView",
+    "FternStatement",
+    "FternQueryGrid",
+    "FternKpi",
+    "FternWaterfall",
+    "FternTimeseries",
+    "FternScenarioCompare",
+    "FternLineage",
+    "FternRun",
+    "FternRuns",
+    "FternPeriods",
+    "FternAudit",
+    "FternStamp",
+    "FternVersionPicker",
+    "FternPeriodPicker",
+    "FternMemberPicker",
+    "FternInputGrid",
+    "FternDriver",
+  ]) {
+    assert.equal(typeof R[name], "function", `missing React wrapper ${name}`);
+  }
   const node = R.FternKpi({ heading: "ARR", className: "my-kpi" });
   assert.equal(node.type, "ftern-kpi");
   assert.equal(created[0].props.class, "my-kpi");
+  const picker = R.FternVersionPicker({ paramName: "version", value: "Budget" });
+  assert.equal(picker.type, "ftern-version-picker");
 });

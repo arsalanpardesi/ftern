@@ -110,6 +110,53 @@ fn locked_version_write_emits_warning_and_read_only_flag() {
 }
 
 #[test]
+fn read_only_server_flows_to_tools_and_view_check() {
+    let mut ro = saas(true);
+    let tools = ro.call("tools", &json!({}));
+    assert_eq!(tools["ok"], true);
+    assert_eq!(tools["read_only"], true);
+    let names: Vec<&str> = tools["verbs"].as_array().unwrap().iter().filter_map(|v| v["name"].as_str()).collect();
+    for hidden in ["hold", "version", "model_apply", "data"] {
+        assert!(!names.contains(&hidden), "{hidden} should be omitted from `tools` under --read-only");
+    }
+
+    // Even on an unlocked version, a --read-only server marks write components read_only: true.
+    let spec = json!({
+        "ftern_view": "1",
+        "title": "Read-only Server Edit",
+        "layout": [["edit"]],
+        "components": {
+            "edit": {
+                "type": "input_grid",
+                "preview": ["Revenue"],
+                "bind": {"verb": "write", "args": {"version": "Budget", "input": "Seats"}}
+            }
+        }
+    });
+    let r = ro.call("view_check", &json!({"spec": spec}));
+    assert_eq!(r["summary"]["valid"], true, "{r}");
+    assert_eq!(r["resolved"]["edit"]["read_only"], true, "{r}");
+    assert_eq!(r["resolved"]["edit"]["args"]["preview"], json!(["Revenue"]), "{r}");
+
+    // Top-level component `preview` is rejected on display components and validated against model nodes.
+    let bad_prev = json!({
+        "ftern_view": "1",
+        "title": "Bad Preview",
+        "layout": [["edit"]],
+        "components": {
+            "edit": {
+                "type": "input_grid",
+                "preview": ["NoSuchMeasure"],
+                "bind": {"verb": "write", "args": {"version": "Budget", "input": "Seats"}}
+            }
+        }
+    });
+    let r_bad = ro.call("view_check", &json!({"spec": bad_prev}));
+    assert_eq!(r_bad["summary"]["valid"], false, "{r_bad}");
+    assert_eq!(r_bad["diagnostics"][0]["code"], "FTERN_NAME", "{r_bad}");
+}
+
+#[test]
 fn param_substitution_cannot_inject_query_syntax() {
     let mut a = saas(false);
     let spec = json!({

@@ -186,13 +186,20 @@ async function main() {
     await cdp.send("Runtime.enable");
     await cdp.send("Page.enable");
 
-    // 1. Executive Dashboard (QBO Sandbox + 2dp KPIs + Stitched Actuals/Fcst + Waterfall Tie)
-    const dashTxt = await waitForText(cdp, "88,800.00 USD", "Dashboard 2dp FY27 Fcst Revenue");
+    // 1. Executive Dashboard (QBO Sandbox + 2dp KPIs + Stitched Actuals/Fcst + Waterfall Tie + period_range picker)
+    await waitForText(cdp, "88,800.00 USD", "Dashboard 2dp FY27 Fcst Revenue");
+    const dashTxt = await waitForText(cdp, "Tie Verified", "Waterfall tie verified");
     assert.ok(dashTxt.includes("45,465.60 USD"), "2dp FY27 EBITDA");
-    assert.ok(dashTxt.includes("Tie Verified"), "Waterfall tie verified");
     assert.ok(dashTxt.includes("Actual (solid)") && dashTxt.includes("Plan / Forecast (dashed)"), "Stitched QBO actuals legend");
     assert.ok(dashTxt.includes("Upside") && dashTxt.includes("Downside"), "All 4 scenarios compared");
-    console.log("[chrome] Executive Dashboard OK (2dp 88,800.00 USD, QBO actuals->Fcst, Tie Verified, 4 scenarios)");
+    assert.ok(dashTxt.includes("FY27 Horizon"), "period_range picker rendered in <ftern-view>");
+    // Clicking a KPI in Dashboard opens the slide-over Lineage Inspector without duplicating an inline drawer.
+    await cdp.evalJs(`document.getElementById("demo-view").shadowRoot.querySelector("ftern-kpi").shadowRoot.querySelector(".ftern-kpi-val").click()`);
+    await waitForText(cdp, "PlanRevenue (Fcst)", "KPI click opens slide-over Lineage Inspector");
+    const dupDrawer = await cdp.evalJs(`Boolean(document.getElementById("demo-view").shadowRoot.querySelector(".ftern-drawer"))`);
+    assert.equal(dupDrawer, false, "inlineLineage=false must prevent duplicate inline lineage drawer");
+    await cdp.evalJs(`document.getElementById("lineage-close").click()`);
+    console.log("[chrome] Executive Dashboard OK (2dp 88,800.00 USD, period_range picker, KPI lineage, QBO actuals->Fcst, Tie Verified, 4 scenarios)");
 
     // Test global POV Scale toggle -> K (thousands, 2dp: 88.80 USD)
     await cdp.evalJs(`document.querySelector('[data-scale="thousands"]').click()`);

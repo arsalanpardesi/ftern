@@ -245,6 +245,7 @@ class CpmApp {
   }
 
   async init() {
+    this.viewEl.inlineLineage = false;
     this.viewEl.connection = this.conn;
     this.wireChrome();
     await this.refreshMeta();

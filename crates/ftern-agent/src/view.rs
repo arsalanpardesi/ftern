@@ -1309,6 +1309,12 @@ fn expected_verbs_for(comp_type: &str) -> &'static [&'static str] {
 
 /// Validate a declarative view spec against the schema and the workspace's loaded model.
 pub fn check_view(ws: &Workspace, spec: &J, param_overrides: Option<&J>) -> J {
+    check_view_with_mode(ws, spec, param_overrides, false)
+}
+
+/// Validate a declarative view spec, additionally marking write components read-only when
+/// served from a `--read-only` agent (ui_components_spec §4.3, §8).
+pub fn check_view_with_mode(ws: &Workspace, spec: &J, param_overrides: Option<&J>, read_only_server: bool) -> J {
     let mut diags: Vec<Diag> = Vec::new();
     let mut resolved_map: Map<String, J> = Map::new();
     let e = ws.engine.as_ref();
@@ -1648,6 +1654,49 @@ pub fn check_view(ws: &Workspace, spec: &J, param_overrides: Option<&J>) -> J {
                 diags.push(Diag::err(Code::Type, format!("{cpath}.hold"), "`hold` must be a boolean", "Use true or false."));
             }
         }
+        if let Some(prev) = cobj.get("preview") {
+            if !is_write {
+                diags.push(Diag::err(
+                    Code::Type,
+                    format!("{cpath}.preview"),
+                    "`preview` is only valid on write components",
+                    "Remove `preview` from display components.",
+                ));
+            } else {
+                match prev.as_array() {
+                    Some(arr) => {
+                        for (i, item) in arr.iter().enumerate() {
+                            match item.as_str() {
+                                Some(m) => {
+                                    if let Some(eng) = e
+                                        && !eng.model.nodes.contains_key(m)
+                                    {
+                                        diags.push(Diag::err(
+                                            Code::Name,
+                                            format!("{cpath}.preview[{i}]"),
+                                            format!("unknown preview measure `{m}`"),
+                                            "Call `orient` to see available measures.",
+                                        ));
+                                    }
+                                }
+                                None => diags.push(Diag::err(
+                                    Code::Type,
+                                    format!("{cpath}.preview[{i}]"),
+                                    "preview measure name must be a string",
+                                    "Provide measure names as strings.",
+                                )),
+                            }
+                        }
+                    }
+                    None => diags.push(Diag::err(
+                        Code::Type,
+                        format!("{cpath}.preview"),
+                        "`preview` must be an array of measure names",
+                        "Provide e.g. `[\"Revenue\"]`.",
+                    )),
+                }
+            }
+        }
         if let Some(sc) = cobj.get("scale")
             && !sc.as_str().is_some_and(|s| SCALE_VALUES.contains(&s))
         {
@@ -1743,7 +1792,22 @@ pub fn check_view(ws: &Workspace, spec: &J, param_overrides: Option<&J>) -> J {
 
         let bpath = format!("{cpath}.bind.args");
         if is_write {
-            let (resolved_write, read_only) = validate_write_args(ws, verb, &bargs, &params, &bpath, &mut diags);
+            let (mut resolved_write, mut read_only) = validate_write_args(ws, verb, &bargs, &params, &bpath, &mut diags);
+            if let Some(prev) = cobj.get("preview")
+                && let Some(rw_obj) = resolved_write.as_object_mut()
+                && !rw_obj.contains_key("preview")
+            {
+                rw_obj.insert("preview".into(), prev.clone());
+            }
+            if read_only_server && !read_only {
+                read_only = true;
+                diags.push(Diag::warn(
+                    Code::Guard,
+                    format!("{cpath}.bind"),
+                    "server is read-only; write component will render read-only",
+                    "Start the server without `--read-only` to allow writes.",
+                ));
+            }
             let mut resolved_query: Option<J> = None;
             if let Some(qbind) = cobj.get("query") {
                 if let Some(qobj) = qbind.as_object() {

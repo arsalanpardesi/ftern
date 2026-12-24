@@ -94,14 +94,14 @@ export function serveConnection(
   return conn;
 }
 
-/** Minimal interface of `@ftern/wasm`'s `Model` class. */
+/** Minimal interface of `@ftern/wasm`'s `Model` class (`crates/ftern-wasm/src/lib.rs`). */
 export interface WasmModelLike {
   query(queryText: string, versionsJson?: string): string;
-  explain?(measure: string, version: string, cellJson: string, depth?: number): string;
+  explain?(measure: string, cellJson: string, version: string, depth?: number): string;
   write?(argsJson: string): string;
-  variance?(argsJson: string): string;
-  pvm?(argsJson: string): string;
-  rollingForecast?(argsJson: string): string;
+  variance?(measure: string, left: string, right: string, dim: string): string;
+  pvm?(volume: string, rate: string, left: string, right: string, mix: string): string;
+  nodes?(): string;
   orient?(): string;
   info?(): string;
 }
@@ -113,6 +113,7 @@ export interface WasmModelLike {
  */
 export function wasmConnection(model: WasmModelLike): FternConnection {
   let seq = 0;
+  let runSeq = 0;
 
   return {
     async call(verb: string, args: Record<string, unknown> = {}): Promise<FternEnvelope> {
@@ -130,6 +131,7 @@ export function wasmConnection(model: WasmModelLike): FternConnection {
             return {
               ok: true,
               verb,
+              read_only: false,
               verbs: [
                 { name: "orient", writes: false },
                 { name: "query", writes: false },
@@ -142,8 +144,14 @@ export function wasmConnection(model: WasmModelLike): FternConnection {
               ],
             };
           case "orient": {
-            const raw = model.orient ? model.orient() : model.info ? model.info() : "{}";
-            return { ok: true, verb, ...JSON.parse(raw) };
+            if (model.orient || model.info) {
+              const raw = model.orient ? model.orient() : model.info!();
+              return { ok: true, verb, ...JSON.parse(raw) };
+            }
+            if (model.nodes) {
+              return { ok: true, verb, model: "wasm-memory", nodes: JSON.parse(model.nodes()) };
+            }
+            return { ok: true, verb, model: "wasm-memory", nodes: [] };
           }
           case "query": {
             const q = String(args.query ?? "");
@@ -174,8 +182,8 @@ export function wasmConnection(model: WasmModelLike): FternConnection {
             const raw = JSON.parse(
               model.explain(
                 String(args.measure ?? ""),
-                String(args.version ?? ""),
                 JSON.stringify(args.cell ?? {}),
+                String(args.version ?? ""),
                 typeof args.depth === "number" ? args.depth : 2,
               ),
             );
@@ -223,14 +231,23 @@ export function wasmConnection(model: WasmModelLike): FternConnection {
           }
           case "run": {
             const op = String(args.operator ?? "");
-            const opArgs = JSON.stringify(args.args ?? {});
+            const oa = (args.args as Record<string, unknown>) ?? {};
             let rawStr: string;
             if (op === "variance_explain_v1" && model.variance) {
-              rawStr = model.variance(opArgs);
+              rawStr = model.variance(
+                String(oa.measure ?? ""),
+                String(oa.left ?? ""),
+                String(oa.right ?? ""),
+                String(oa.dim ?? ""),
+              );
             } else if (op === "pvm_v1" && model.pvm) {
-              rawStr = model.pvm(opArgs);
-            } else if (op === "rolling_forecast_v1" && model.rollingForecast) {
-              rawStr = model.rollingForecast(opArgs);
+              rawStr = model.pvm(
+                String(oa.volume ?? ""),
+                String(oa.rate ?? ""),
+                String(oa.left ?? ""),
+                String(oa.right ?? ""),
+                String(oa.mix ?? ""),
+              );
             } else {
               return {
                 ok: false,
@@ -257,7 +274,7 @@ export function wasmConnection(model: WasmModelLike): FternConnection {
                 first_page: parsed.rows ?? [],
                 rows: Array.isArray(parsed.rows) ? parsed.rows.length : 0,
               },
-              cite: { run_id: `wasm_${++seq}`, model_hash: "wasm-memory" },
+              cite: { run_id: `wasm_${++runSeq}`, model_hash: "wasm-memory" },
             };
           }
           case "view_check": {
@@ -282,7 +299,17 @@ export function wasmConnection(model: WasmModelLike): FternConnection {
             const resolved: Record<string, unknown> = {};
             for (const [id, c] of Object.entries(comps)) {
               const bind = (c.bind as Record<string, unknown>) ?? { verb: "head", args: {} };
-              resolved[id] = { type: c.type, verb: bind.verb, args: bind.args ?? {} };
+              const bargs = { ...((bind.args as Record<string, unknown>) ?? {}) };
+              if (Array.isArray(c.preview) && !("preview" in bargs)) {
+                bargs.preview = c.preview;
+              }
+              const entry: Record<string, unknown> = { type: c.type, verb: bind.verb, args: bargs };
+              if (c.type === "input_grid" || c.type === "driver") {
+                const q = c.query as Record<string, unknown> | undefined;
+                entry.query = q?.args ?? null;
+                entry.read_only = false;
+              }
+              resolved[id] = entry;
             }
             return {
               ok: true,
