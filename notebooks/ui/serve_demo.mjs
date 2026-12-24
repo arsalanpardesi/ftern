@@ -31,13 +31,30 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(DIR, "..", "..");
 
 export function findFternBin() {
-  for (const p of [
+  const candidates = [];
+  if (process.env.FTERN_BIN) candidates.push(path.resolve(process.env.FTERN_BIN));
+  candidates.push(
     path.join(ROOT, "target", "release", "ftern"),
     path.join(ROOT, "target", "debug", "ftern"),
-  ]) {
+    path.join(os.homedir(), ".cargo", "bin", process.platform === "win32" ? "ftern.exe" : "ftern"),
+  );
+  for (const p of candidates) {
     if (fs.existsSync(p)) return p;
   }
-  throw new Error("Build ftern first: cargo build -p ftern-cli");
+  try {
+    const resolved = execFileSync(process.platform === "win32" ? "where" : "which", ["ftern"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .trim()
+      .split(/\r?\n/)[0];
+    if (resolved && fs.existsSync(resolved)) return resolved;
+  } catch {
+    // fall through
+  }
+  throw new Error(
+    "Install ftern>=0.2.0 (`cargo install ftern-cli --version 0.2.0 --locked` or download from GitHub Releases) or run `cargo build -p ftern-cli`.",
+  );
 }
 
 const QBO_FUNCTIONS_TERN = `# Pure reusable FP&A KPI functions
@@ -295,7 +312,7 @@ export function seedWorkspace(bin, wsPath, modelDir) {
     account: accountId,
     grain: "trial_balance",
     extracted_at: "2026-12-12T00:00:00Z",
-    extracted_by: "quickbooks@0.1.2",
+    extracted_by: "quickbooks@0.2.0",
     content_sha256: sha,
     row_counts: {
       accounts: QBO_ACCOUNTS.length,

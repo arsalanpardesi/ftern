@@ -65,7 +65,7 @@ MAX_BODY_BYTES = 256 * 1024
 
 
 def find_ftern() -> Path | None:
-    """Locate an installed ftern>=0.1.2 CLI binary (fallback when PyPI `ftern` is not installed)."""
+    """Locate an installed ftern>=0.2.0 CLI binary (fallback when PyPI `ftern` is not installed)."""
     candidates: list[Path] = []
     env_bin = os.environ.get("FTERN_BIN", "").strip()
     if env_bin:
@@ -269,8 +269,8 @@ def main() -> None:
     ftern_bin = None if ftern_py is not None else find_ftern()
     if ftern_py is None and ftern_bin is None:
         raise SystemExit(
-            "Install ftern from PyPI (`pip install 'ftern>=0.1.2'`) or install the ftern>=0.1.2 CLI "
-            "(`cargo install ftern-cli --version 0.1.2 --locked` or download from GitHub Releases)."
+            "Install ftern from PyPI (`pip install 'ftern>=0.2.0'`) or install the ftern>=0.2.0 CLI "
+            "(`cargo install ftern-cli --version 0.2.0 --locked` or download from GitHub Releases)."
         )
     state = StudioState(ftern_py, ftern_bin, {"qbo": args.qbo, "xero": args.xero}, args.read_only)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
