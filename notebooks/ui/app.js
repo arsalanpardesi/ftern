@@ -827,11 +827,11 @@ class CpmApp {
         operator: "sensitivity_v1",
         args: {
           version: this.version,
-          output: "PlanEbitda",
-          period: "2027-06",
+          measure: "PlanEbitda",
+          where: "Time in @FY27",
           drivers: [
-            { input: "RevenueGrowth", values: ["0.02", "0.08", "0.14"] },
-            { input: "OpexRatio", values: ["0.40", "0.44", "0.48"] },
+            { input: "RevenueGrowth", mode: "set", values: ["0.02", "0.08", "0.14"] },
+            { input: "OpexRatio", mode: "set", values: ["0.40", "0.44", "0.48"] },
           ],
         },
       }),
@@ -988,21 +988,21 @@ class CpmApp {
       "section",
       { class: "glass-card" },
       h("span", { class: "eyebrow" }, "sensitivity_v1 · Isolated Scratch Eval"),
-      h("h2", {}, `EBITDA Sensitivity (${this.version}, Jun 2027)`),
+      h("h2", {}, `FY27 EBITDA Sensitivity (${this.version})`),
       h("p", { class: "lead" }, "2D driver matrix across RevenueGrowth × OpexRatio evaluated without mutating the workspace."),
     );
     if (sensEnv.ok && Array.isArray(sensEnv.detail?.first_page)) {
       const sTbl = h("table", { class: "simple-table" });
       const cols = sensEnv.detail.columns ?? [];
       const trh = h("tr");
-      for (const c of cols) trh.appendChild(h("th", { class: c === "output" || c === "delta" ? "num" : "" }, c));
+      for (const c of cols) trh.appendChild(h("th", { class: c === "value" || c === "output" || c === "delta" ? "num" : "" }, c));
       sTbl.appendChild(h("thead", {}, trh));
       const sb = h("tbody");
       for (const row of sensEnv.detail.first_page.slice(0, 12)) {
         const tr = h("tr");
         row.forEach((cell, i) => {
           const col = cols[i] || "";
-          const isNum = col === "output" || col === "delta" || String(cell).includes("USD");
+          const isNum = col === "value" || col === "output" || col === "delta" || String(cell).includes("USD");
           tr.appendChild(h("td", { class: isNum ? "num" : "" }, isNum ? this.fmt(cell, "money") : String(cell ?? "")));
         });
         sb.appendChild(tr);
