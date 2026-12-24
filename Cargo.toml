@@ -17,7 +17,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -55,15 +55,15 @@ napi-build = "=2.6.0"
 # Browser build (spec 14 §3).
 wasm-bindgen = "=0.2.130"
 
-ftern-types = { path = "crates/ftern-types", version = "=0.1.2" }
-ftern-lang = { path = "crates/ftern-lang", version = "=0.1.2" }
-ftern-engine = { path = "crates/ftern-engine", version = "=0.1.2" }
-ftern-ops = { path = "crates/ftern-ops", version = "=0.1.2" }
-ftern-store = { path = "crates/ftern-store", version = "=0.1.2" }
-ftern = { path = "crates/ftern", version = "=0.1.2" }
-ftern-agent = { path = "crates/ftern-agent", version = "=0.1.2" }
-ftern-xlsx = { path = "crates/ftern-xlsx", version = "=0.1.2" }
-ftern-connect = { path = "crates/ftern-connect", version = "=0.1.2" }
+ftern-types = { path = "crates/ftern-types", version = "=0.2.0" }
+ftern-lang = { path = "crates/ftern-lang", version = "=0.2.0" }
+ftern-engine = { path = "crates/ftern-engine", version = "=0.2.0" }
+ftern-ops = { path = "crates/ftern-ops", version = "=0.2.0" }
+ftern-store = { path = "crates/ftern-store", version = "=0.2.0" }
+ftern = { path = "crates/ftern", version = "=0.2.0" }
+ftern-agent = { path = "crates/ftern-agent", version = "=0.2.0" }
+ftern-xlsx = { path = "crates/ftern-xlsx", version = "=0.2.0" }
+ftern-connect = { path = "crates/ftern-connect", version = "=0.2.0" }
 
 [profile.dev]
 opt-level = 1

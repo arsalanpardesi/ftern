@@ -26,6 +26,12 @@ ftern --ws plan.ftern verify      # recompute the chain and the row hashes
 
 `verify` fails with `FTERN_TAMPER` if any event or row was changed.
 
+For structured, paged inspection through the agent interface (CLI, MCP, HTTP, or UI components), use:
+- `runs`: recorded operator runs filtered by rule and time, newest first;
+- `periods`: fiscal calendar periods and per-book close status history;
+- `audit`: audit timeline events (`seq`, `actor`, `action`, `target`, `at`) and chain verification status (host settings and file paths are never exposed);
+- `diff` (`ftern diff <left> [right]`): structured comparison of changed inputs, formulas, and measure impacts across versions or `as_recorded` instants.
+
 ## Time travel
 
 ```sh
