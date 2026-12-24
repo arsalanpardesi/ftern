@@ -248,7 +248,8 @@ async function main() {
 
     // 3. Assumptions & Scenarios (Create new scenario "BoardCase" + Sensitivity + Diff)
     await clickModule(cdp, "scenarios");
-    await waitForText(cdp, "EBITDA Sensitivity", "Scenarios & Sensitivity");
+    const sensTxt = await waitForText(cdp, "FY27 EBITDA Sensitivity", "Scenarios & Sensitivity");
+    assert.ok(sensTxt.includes("RevenueGrowth") && sensTxt.includes("OpexRatio") && sensTxt.includes("USD"), "2D sensitivity matrix rendered");
     await cdp.evalJs(`(() => {
       const inp = document.querySelector('input[aria-label="New scenario name"]');
       inp.value = "BoardCase";
