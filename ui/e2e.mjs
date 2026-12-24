@@ -263,6 +263,22 @@ async function main() {
     try {
       await waitForHealth(roUrl, roChild);
       const roConn = serveConnection(roUrl);
+      const roTools = await roConn.call("tools", {});
+      assert.equal(roTools.ok, true);
+      assert.equal(roTools.read_only, true, "tools must report read_only: true under --read-only");
+      assert.equal(roTools.verbs.some((v) => v.name === "hold"), false, "hold must be hidden under --read-only");
+      const roCheck = await roConn.call("view_check", {
+        spec: {
+          ftern_view: "1",
+          title: "RO Write Check",
+          layout: [["edit"]],
+          components: {
+            edit: { type: "input_grid", bind: { verb: "write", args: { version: "Budget", input: "Seats" } } },
+          },
+        },
+      });
+      assert.equal(roCheck.summary.valid, true);
+      assert.equal(roCheck.resolved.edit.read_only, true, "view_check must mark write component read_only under --read-only");
       const roRuns = await roConn.call("runs", { limit: 5 });
       assert.equal(roRuns.ok, true);
       const roAudit = await roConn.call("audit", { limit: 10 });

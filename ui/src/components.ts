@@ -476,7 +476,7 @@ export class FternStatementElement extends FternElement {
     for (const rawRow of rows) {
       const arr = Array.isArray(rawRow)
         ? rawRow
-        : visibleCols.map((c) => (rawRow as Record<string, unknown>)[c.name]);
+        : cols.map((c) => (rawRow as Record<string, unknown>)[c]);
       const isSub = subIdx >= 0 && (arr[subIdx] === true || arr[subIdx] === "true");
       const fmt = fmtIdx >= 0 ? String(arr[fmtIdx] ?? "") : "";
       const depth = depthIdx >= 0 ? Math.max(0, Number(arr[depthIdx] ?? 0)) : 0;
@@ -703,7 +703,7 @@ export class FternWaterfallElement extends FternElement {
     const detail = env.detail ?? {};
     const summary = env.summary ?? {};
     const cols = (detail.columns as string[]) ?? [];
-    const rows = (detail.first_page as unknown[][]) ?? [];
+    const rows = (detail.first_page as unknown[]) ?? [];
     if (rows.length === 0) {
       card.appendChild(h("div", { class: "ftern-state" }, "No bridge steps returned."));
       return;
@@ -719,11 +719,17 @@ export class FternWaterfallElement extends FternElement {
     );
     const labelCol = labelIdx >= 0 ? labelIdx : 0;
 
-    // Extract step parts and expected total from summary.
-    const steps: Array<{ label: string; raw: unknown }> = rows.map((r) => ({
-      label: String(r[labelCol] ?? ""),
-      raw: r[valueCol],
-    }));
+    // Extract step parts and expected total from summary (supports both array and object rows).
+    const steps: Array<{ label: string; raw: unknown }> = rows.map((r) => {
+      if (Array.isArray(r)) {
+        return { label: String(r[labelCol] ?? ""), raw: r[valueCol] };
+      }
+      const obj = (r ?? {}) as Record<string, unknown>;
+      return {
+        label: String(obj[cols[labelCol]] ?? ""),
+        raw: obj[cols[valueCol]],
+      };
+    });
 
     const expectedTotal =
       summary.total ??
@@ -965,6 +971,11 @@ export class FternScenarioCompareElement extends FternElement {
     if (versionIdx < 0 || valCols.length === 0) {
       // Fallback: render flat table.
       const grid = document.createElement("ftern-query-grid") as FternQueryGridElement;
+      grid.scale = this._scale;
+      grid.signStyle = this._signStyle;
+      grid.actualsThrough = this._actualsThrough;
+      grid.periodOrder = this._periodOrder;
+      grid.knownDims = this._knownDims;
       grid.data = env;
       card.appendChild(grid);
       return;
@@ -1344,9 +1355,9 @@ interface PendingEdit {
  */
 export class FternInputGridElement extends BaseElement {
   private root: ShadowRoot;
-  public connection: FternConnection | null = null;
-  public writeBinding: ComponentBinding | null = null;
-  public queryBinding: ComponentBinding | null = null;
+  private _connection: FternConnection | null = null;
+  private _writeBinding: ComponentBinding | null = null;
+  private _queryBinding: ComponentBinding | null = null;
   public heading = "";
   public viewTitle = "";
   public componentId = "";
@@ -1375,24 +1386,58 @@ export class FternInputGridElement extends BaseElement {
     attachStyles(this.root);
   }
 
+  get connection(): FternConnection | null {
+    return this._connection;
+  }
+  set connection(c: FternConnection | null) {
+    this._connection = c;
+    if (c && this._queryBinding) void this.refresh();
+  }
+
+  get writeBinding(): ComponentBinding | null {
+    return this._writeBinding;
+  }
+  set writeBinding(b: ComponentBinding | null) {
+    this._writeBinding = b;
+    if (this._connection && this._queryBinding) void this.refresh();
+  }
+
+  /** Alias for `writeBinding` so generic bindings work uniformly. */
+  get binding(): ComponentBinding | null {
+    return this._writeBinding;
+  }
+  set binding(b: ComponentBinding | null) {
+    this.writeBinding = b;
+  }
+
+  get queryBinding(): ComponentBinding | null {
+    return this._queryBinding;
+  }
+  set queryBinding(b: ComponentBinding | null) {
+    this._queryBinding = b;
+    if (b && this._connection) void this.refresh();
+  }
+
   private get effectiveReadOnly(): boolean {
     return this.readOnly || this.serverReadOnly;
   }
 
   async refresh(): Promise<void> {
-    if (!this.connection || !this.queryBinding) {
+    if (!this._connection || !this._queryBinding) {
       this.render();
       return;
     }
     // Learn read-only status from `tools` (§8).
     const [toolsEnv, headEnv, dataEnv] = await Promise.all([
-      this.connection.call("tools", {}),
-      this.connection.call("head", {}),
-      this.connection.call(this.queryBinding.verb, this.queryBinding.args ?? {}),
+      this._connection.call("tools", {}),
+      this._connection.call("head", {}),
+      this._connection.call(this._queryBinding.verb, this._queryBinding.args ?? {}),
     ]);
-    if (toolsEnv.ok && Array.isArray(toolsEnv.verbs)) {
-      const hasWrite = (toolsEnv.verbs as Array<{ name?: string }>).some((v) => v.name === "write");
-      if (!hasWrite) this.serverReadOnly = true;
+    if (toolsEnv.ok) {
+      const hasWrite =
+        Array.isArray(toolsEnv.verbs) &&
+        (toolsEnv.verbs as Array<{ name?: string }>).some((v) => v.name === "write");
+      this.serverReadOnly = toolsEnv.read_only === true || (Array.isArray(toolsEnv.verbs) && !hasWrite);
     }
     if (headEnv.ok && typeof headEnv.seq === "number") {
       this.headSeq = headEnv.seq;
@@ -1627,7 +1672,15 @@ export class FternInputGridElement extends BaseElement {
       prevBox.appendChild(h("strong", {}, `Dry-run preview: ${changed} cell(s) would change`));
       const measures = (this.previewEnv.preview as Array<{ measure: string; before: string; after: string }>) ?? [];
       for (const m of measures) {
-        prevBox.appendChild(h("div", {}, `${m.measure}: ${m.before} → ${m.after}`));
+        const beforeFmt = formatAmount(m.before, { scale: this.scale, signStyle: this.signStyle }) || "∅";
+        const afterFmt = formatAmount(m.after, { scale: this.scale, signStyle: this.signStyle }) || "∅";
+        prevBox.appendChild(
+          h(
+            "div",
+            { title: `Exact: ${m.before ?? "blank"} → ${m.after ?? "blank"}` },
+            `${m.measure}: ${beforeFmt} → ${afterFmt}`,
+          ),
+        );
       }
       card.appendChild(prevBox);
     }
@@ -1675,6 +1728,9 @@ export class FternViewElement extends BaseElement {
   private periodsData: FternEnvelope | null = null;
   private checkData: FternEnvelope | null = null;
   private lineageRequest: { measure: string; version?: string; cell: Record<string, string> } | null = null;
+  private drawerSlot: HTMLElement | null = null;
+  /** Set to false when the host app renders its own lineage inspector from `ftern-select`. */
+  public inlineLineage = true;
 
   constructor() {
     super();
@@ -1825,6 +1881,54 @@ export class FternViewElement extends BaseElement {
           picker.value = String(this.paramValues[p.name] ?? "");
           picker.render();
           bar.appendChild(picker);
+        } else if (p.kind === "period_range") {
+          const rangeVal = Array.isArray(this.paramValues[p.name])
+            ? (this.paramValues[p.name] as string[])
+            : ["", ""];
+          const fromKey = String(rangeVal[0] ?? periods[0]?.value ?? "");
+          const toKey = String(rangeVal[1] ?? periods[periods.length - 1]?.value ?? fromKey);
+          const wrapRange = h("span", { class: "ftern-picker-label" });
+          wrapRange.appendChild(h("span", { class: "ftern-meta" }, p.label || p.name));
+          const fromSel = h("select", { class: "ftern-select", "aria-label": `${p.label || p.name} from` });
+          const toSel = h("select", { class: "ftern-select", "aria-label": `${p.label || p.name} to` });
+          for (const optDef of periods) {
+            const o1 = h("option", { value: optDef.value }, optDef.label);
+            if (optDef.value === fromKey) o1.selected = true;
+            fromSel.appendChild(o1);
+            const o2 = h("option", { value: optDef.value }, optDef.label);
+            if (optDef.value === toKey) o2.selected = true;
+            toSel.appendChild(o2);
+          }
+          const emitRange = () => {
+            let f = fromSel.value;
+            let t = toSel.value;
+            const fi = periods.findIndex((x) => x.value === f);
+            const ti = periods.findIndex((x) => x.value === t);
+            if (fi >= 0 && ti >= 0 && fi > ti) {
+              t = f;
+              toSel.value = t;
+            }
+            this.paramValues[p.name] = [f, t];
+            void this.load();
+          };
+          fromSel.addEventListener("change", emitRange);
+          toSel.addEventListener("change", emitRange);
+          wrapRange.append(fromSel, h("span", { class: "ftern-meta" }, "→"), toSel);
+          bar.appendChild(wrapRange);
+        } else if (p.kind === "boolean") {
+          const checked = this.paramValues[p.name] === true;
+          const cb = h("input", {
+            type: "checkbox",
+            "aria-label": p.label || p.name,
+            checked,
+          });
+          cb.addEventListener("change", () => {
+            this.paramValues[p.name] = cb.checked;
+            void this.load();
+          });
+          bar.appendChild(
+            h("label", { class: "ftern-picker-label" }, cb, h("span", { class: "ftern-meta" }, p.label || p.name)),
+          );
         } else if (p.kind === "enum" && p.values) {
           const picker = document.createElement("ftern-member-picker") as FternMemberPickerElement;
           picker.paramName = p.name;
@@ -1901,9 +2005,8 @@ export class FternViewElement extends BaseElement {
           if (res.query && typeof res.query === "object") {
             el.queryBinding = { verb: "query", args: res.query as Record<string, unknown> };
           }
-          el.connection = this._connection;
           el.addEventListener("ftern-committed", () => void this.load());
-          void el.refresh();
+          el.connection = this._connection;
           rowEl.appendChild(el);
         } else {
           const tag = `ftern-${compSpec.type.replace(/_/g, "-")}`;
@@ -1926,8 +2029,13 @@ export class FternViewElement extends BaseElement {
       wrap.appendChild(rowEl);
     }
 
-    // Lineage drawer on value click (§5.8).
+    // Dedicated lineage drawer slot so opening/closing lineage never tears down sibling cards (§5.8).
+    this.drawerSlot = h("div", { class: "ftern-drawer-slot" });
+    wrap.appendChild(this.drawerSlot);
+    this.renderLineageDrawer();
+
     wrap.addEventListener("ftern-select", (ev) => {
+      if (!this.inlineLineage) return;
       const d = (ev as CustomEvent<Record<string, unknown>>).detail;
       if (typeof d.measure === "string" && d.cell && typeof d.cell === "object") {
         this.lineageRequest = {
@@ -1935,38 +2043,9 @@ export class FternViewElement extends BaseElement {
           version: typeof d.version === "string" ? d.version : activeVerName,
           cell: d.cell as Record<string, string>,
         };
-        this.render();
+        this.renderLineageDrawer();
       }
     });
-
-    if (this.lineageRequest && this._connection) {
-      const drawer = h("div", { class: "ftern-drawer" });
-      const closeBtn = h("button", { class: "ftern-btn", type: "button" }, "Close Lineage");
-      closeBtn.addEventListener("click", () => {
-        this.lineageRequest = null;
-        this.render();
-      });
-      drawer.appendChild(
-        h(
-          "div",
-          { class: "ftern-header" },
-          h("strong", {}, `Explain: ${this.lineageRequest.measure}`),
-          closeBtn,
-        ),
-      );
-      const lin = document.createElement("ftern-lineage") as FternLineageElement;
-      lin.binding = {
-        verb: "explain",
-        args: {
-          measure: this.lineageRequest.measure,
-          version: this.lineageRequest.version,
-          cell: this.lineageRequest.cell,
-        },
-      };
-      lin.connection = this._connection;
-      drawer.appendChild(lin);
-      wrap.appendChild(drawer);
-    }
 
     // Always render one workspace stamp (§5.7).
     const stamp = document.createElement("ftern-stamp") as FternStampElement;
@@ -1976,6 +2055,38 @@ export class FternViewElement extends BaseElement {
     wrap.appendChild(stamp);
 
     this.root.appendChild(wrap);
+  }
+
+  private renderLineageDrawer(): void {
+    if (!this.drawerSlot) return;
+    clearNode(this.drawerSlot);
+    if (!this.inlineLineage || !this.lineageRequest || !this._connection) return;
+    const drawer = h("div", { class: "ftern-drawer" });
+    const closeBtn = h("button", { class: "ftern-btn", type: "button" }, "Close Lineage");
+    closeBtn.addEventListener("click", () => {
+      this.lineageRequest = null;
+      this.renderLineageDrawer();
+    });
+    drawer.appendChild(
+      h(
+        "div",
+        { class: "ftern-header" },
+        h("strong", {}, `Explain: ${this.lineageRequest.measure}`),
+        closeBtn,
+      ),
+    );
+    const lin = document.createElement("ftern-lineage") as FternLineageElement;
+    lin.binding = {
+      verb: "explain",
+      args: {
+        measure: this.lineageRequest.measure,
+        version: this.lineageRequest.version,
+        cell: this.lineageRequest.cell,
+      },
+    };
+    lin.connection = this._connection;
+    drawer.appendChild(lin);
+    this.drawerSlot.appendChild(drawer);
   }
 }
 

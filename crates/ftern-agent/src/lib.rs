@@ -197,7 +197,12 @@ impl Agent {
                 Ok(json!({"seq": seq, "model_hash": model_hash, "at": at}))
             }
             "tools" => Ok(json!({
-                "verbs": VERBS.iter().map(|(n, d, w)| json!({"name": n, "description": d, "writes": w, "input_schema": schema::input_schema(n)})).collect::<Vec<_>>(),
+                "read_only": self.read_only,
+                "verbs": VERBS
+                    .iter()
+                    .filter(|(n, _, _)| !(self.read_only && matches!(*n, "hold" | "version" | "model_apply" | "data")))
+                    .map(|(n, d, w)| json!({"name": n, "description": d, "writes": w, "input_schema": schema::input_schema(n)}))
+                    .collect::<Vec<_>>(),
                 "operators": OPERATORS.iter().map(|(n, id, ex)| json!({"name": n, "identity": id, "example": serde_json::from_str::<J>(ex).unwrap_or(J::Null)})).collect::<Vec<_>>(),
                 "guide": USAGE_GUIDE,
                 "spec_version": ftern_types::SPEC_VERSION,
@@ -323,12 +328,12 @@ impl Agent {
             "view_check" => {
                 let spec = a.get("spec").ok_or_else(|| Error::new(Code::Type, "argument `spec` is required"))?;
                 let params = a.get("params");
-                Ok(view::check_view(&self.ws, spec, params))
+                Ok(view::check_view_with_mode(&self.ws, spec, params, self.read_only))
             }
             "view" => {
                 let spec = a.get("spec").ok_or_else(|| Error::new(Code::Type, "argument `spec` is required"))?;
                 let params = a.get("params");
-                let checked = view::check_view(&self.ws, spec, params);
+                let checked = view::check_view_with_mode(&self.ws, spec, params, self.read_only);
                 if checked["summary"]["valid"] != J::Bool(true) {
                     let first = checked["diagnostics"].as_array().and_then(|d| d.first());
                     let code = match first.and_then(|d| d["code"].as_str()) {
