@@ -53,7 +53,7 @@ ws.export_statement("income_statement_v1", "is.xlsx", book="mgmt",
 - `ws.calc_backend` defaults to `("auto", 10_000)` (hybrid native + DuckDB SQL
   pushdown); override with `ws.use_calc_backend(mode, min_rows)` or persist
   with `ws.set_calc_backend(mode, min_rows)`.
-- `ws.call(verb, **args)` reaches any agent verb directly.
+- `ws.call(verb, **args)` reaches any agent verb directly (including `runs`, `periods`, `audit`, `diff`, `view_check`, and `view`).
 - Template functions: `templates`, `add_template`, `test_template`,
   `remove_template` (see [templates](templates.md)).
 
@@ -92,7 +92,9 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/ft
 
 The browser build has the Tern language (`check`, `format`, `stdlib`) and the
 in-memory engine (`new Model(src)` with `write`, `query`, `explain`, `recalc`,
-`variance` and `pvm`). The ledger, statements and storage need DuckDB, so they
+`variance`, `pvm` and `nodes`). Pair it with `wasmConnection(model)` from the
+[UI components kit](ui.md) to render verified `<ftern-*>` components completely
+offline in the browser. The ledger, statements and storage need DuckDB, so they
 are native only. Publishing to npm is planned.
 
 ## Rust

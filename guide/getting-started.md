@@ -74,6 +74,7 @@ Each reply opens with a summary that says whether the identity held
 ## Next
 
 - Write your own model: [the Tern language](tern-language.md).
-- Load actuals: [ledger and statements](ledger-and-statements.md).
+- Load actuals: [ledger and statements](ledger-and-statements.md) or sync from QuickBooks Online / Xero with [ERP connectors](connectors.md).
 - Work in Excel: [Excel and files](excel.md).
+- Build verified web views and MCP Apps: [UI components and MCP Apps](ui.md).
 - Connect an AI assistant: [agents, MCP and HTTP](agents.md).

@@ -281,6 +281,20 @@ ftern explain [OPTIONS] <MEASURE>
 | `--version <version>` |  |
 | `--depth <depth>` | [default: 2] |
 
+### `ftern diff`
+
+Compare two versions or two `as_recorded` instants: changed inputs, formulas and measure impacts
+
+```
+ftern diff [OPTIONS] <LEFT> [RIGHT]
+```
+
+| Option | Meaning |
+|---|---|
+| `--as-recorded-left <as_recorded_left>` | Optional UTC ISO-8601 instant for the left side |
+| `--as-recorded-right <as_recorded_right>` | Optional UTC ISO-8601 instant for the right side |
+| `--limit <limit>` | Maximum rows per section [default: 100] |
+
 ### `ftern sql`
 
 One guarded read-only SELECT
